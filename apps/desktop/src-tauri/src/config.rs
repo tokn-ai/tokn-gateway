@@ -121,7 +121,7 @@ pub fn address() -> Result<SocketAddr> {
         ListenerPlan::ForwardProxy(_) => None,
       })
       .find(|address| address.ip().is_loopback() && address.port() != 0)
-      .context("Configure a loopback llm_api listener to manage the gateway from Tokn Desktop"),
+      .context("Configure a loopback llm_api listener to manage the gateway from Tokn Gateway"),
   }
 }
 

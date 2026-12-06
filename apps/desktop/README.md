@@ -1,4 +1,4 @@
-# Tokn Desktop
+# Tokn Gateway desktop app
 
 A macOS-first local control panel built with Tauri 2, React and TypeScript.
 
@@ -12,9 +12,10 @@ pnpm desktop
 ```
 
 `pnpm desktop` builds the repository's gateway, prepares the Tauri sidecar, then
-launches the app. `pnpm bundle` builds a release gateway and an unsigned `.app`
-under `src-tauri/target/release/bundle/macos`. Signing/notarization and distribution
-are not configured yet. Builds currently target the host's macOS architecture.
+launches the app. `pnpm bundle` builds a release gateway and an unsigned
+`Tokn Gateway.app` under `src-tauri/target/release/bundle/macos`. Signing/notarization
+and distribution are not configured yet. Builds currently target the host's macOS
+architecture.
 
 The desktop Rust crate has its own workspace and lockfile so headless gateway
 builds do not require WebKit/GTK or other desktop libraries.
@@ -27,7 +28,7 @@ builds do not require WebKit/GTK or other desktop libraries.
 - **Gateway** groups operations in three sections. Frontend shows the listener process, configured listeners, and
   the default API base URL. Backend shows registered workers, their traffic
   weights, and in-flight requests. Management starts and stops the gateway
-  process owned by Tokn Desktop and reloads configuration through the private
+  process owned by the app and reloads configuration through the private
   control socket.
 - **Accounts:** search a full-width list grouped by provider; open an account in
   a floating panel with Settings, Credentials, and Usage tabs. Edit labels and shared
@@ -86,18 +87,18 @@ The app starts its bundled gateway with `serve` and reports readiness once the
 worker registers with its frontend and the API passes a health check. Stop and
 Quit close the supervision pipe so the gateway drains its worker and shuts down
 the frontend it started. An unexpected desktop exit also closes the pipe.
-Desktop leaves an existing frontend and its workers under their original owner's
+The app leaves an existing frontend and its workers under their original owner's
 control. If an externally started worker takes over the desktop frontend, the
 app's worker retires and Management reports external ownership. The frontend and
-replacement worker continue serving after Desktop stops or quits.
+replacement worker continue serving after the app stops or quits.
 When an external candidate is attached, Stop retires the desktop worker and the
 frontend continues serving through the candidate.
 Apply uses the same local control operation as `tokn-gateway reload` on managed
 and external frontends started with the selected configuration. A frontend with
 one active worker can reload from a shared configuration source. During a rollout,
 or after a restart-only change, the frontend reports a conflict. Gateway logs use
-the configuration's existing logging setup. Desktop
-shows the last 8 KiB of stderr when the managed gateway exits unexpectedly.
+the configuration's existing logging setup. The app shows the last 8 KiB of
+stderr when the managed gateway exits unexpectedly.
 The webview has no shell or filesystem plugin permissions.
 
 ## Isolated local testing

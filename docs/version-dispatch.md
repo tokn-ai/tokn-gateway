@@ -89,9 +89,10 @@ configuration stays active.
 Changing listener addresses, authentication mode, or TLS requires a restart, as does
 adding the legacy proxy to a running frontend.
 
-Tokn Desktop runs the bundled `tokn-gateway serve` and holds a private pipe to
-the child it starts. Closing Desktop or pressing Stop releases that ownership.
-The frontend closes its listening sockets when Desktop owns it exclusively.
+The Tokn Gateway desktop app runs the bundled `tokn-gateway serve` and holds a
+private pipe to the child it starts. Closing the app or pressing Stop releases
+that ownership. The frontend closes its listening sockets when the app owns it
+exclusively.
 If an independent worker has joined, the frontend stays available for it.
 
 ## Worker states and Ctrl-C
