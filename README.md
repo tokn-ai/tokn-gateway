@@ -1,8 +1,8 @@
-# tokn
+# Tokn Gateway
 
 Local, account-aware LLM gateway for OpenAI-compatible clients.
 
-`tokn` runs a local HTTP API and optional MITM forward proxy, routes requests
+Tokn Gateway runs a local HTTP API and optional MITM forward proxy, routes requests
 across configured provider accounts, and records local usage/session/request
 history. GitHub Copilot is still the default provider, but the gateway now also
 supports OpenAI, ChatGPT Codex, OpenCode Go, DeepSeek, llama.cpp, Z.ai, and
@@ -383,8 +383,8 @@ maintenance on older days can run alongside current request-history writes.
 
 ### Inspect request history
 
-Open **Activity** in [Tokn Desktop](apps/desktop/README.md) to browse persisted
-requests and sessions. The inspector is part of the desktop app; the former
+Open **Activity** in the [Tokn Gateway desktop app](apps/desktop/README.md) to
+browse persisted requests and sessions. The former
 `tokn-gateway inspect` command and standalone web server have been removed.
 The viewer reads existing request-day databases, `sessions.db`, and `usage.db`
 locally, including while the gateway is stopped. For an indexed pack, it opens
@@ -1006,8 +1006,8 @@ Persistent intercepted CONNECT connections stay open across switches.
 Ctrl-C marks the attached worker exiting and promotes an available stale worker;
 existing requests finish before exit. Press Ctrl-C again to exit immediately.
 
-Tokn Desktop also runs `tokn-gateway serve`. Stop retires the app's worker and
-releases the frontend's listening ports when Desktop owns it exclusively. If an
+The desktop app also runs `tokn-gateway serve`. Stop retires the app's worker and
+releases the frontend's listening ports when the app owns it exclusively. If an
 independent worker has joined, the frontend stays up to serve it.
 
 Use `worker start --ab-test` or `serve --ab-test` to ramp a new worker from
@@ -1052,7 +1052,7 @@ See [SDK usage](docs/sdk.md) and [SDK releases](docs/sdk-release.md).
 
 ## Desktop app
 
-A macOS-first desktop app is available in [apps/desktop](apps/desktop/README.md).
+The [Tokn Gateway desktop app](apps/desktop/README.md) runs on macOS.
 It shows local gateway activity, manages an app-owned gateway process, and edits
 validated routing configuration. Run `pnpm desktop` from that directory.
 

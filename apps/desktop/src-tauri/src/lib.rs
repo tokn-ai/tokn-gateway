@@ -39,7 +39,7 @@ pub fn run() {
       Ok(())
     })
     .build(tauri::generate_context!())
-    .expect("Failed to build Tokn Desktop")
+    .expect("Failed to build Tokn Gateway")
     .run(move |app, event| {
       if let tauri::RunEvent::ExitRequested { api, .. } = event {
         if !exiting.swap(true, Ordering::SeqCst) {

@@ -60,7 +60,7 @@ pub enum Cmd {
   /// Reload the running gateway configuration
   #[cfg(unix)]
   Reload,
-  /// Print the current frontend and workers for Tokn Desktop.
+  /// Print the current frontend and workers for the desktop app.
   #[cfg(unix)]
   #[command(hide = true)]
   RuntimeStatus,

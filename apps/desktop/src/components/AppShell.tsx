@@ -109,7 +109,7 @@ export function AppShell() {
             <span />
             <span />
           </span>
-          <span className="brand-wordmark">Tokn</span>
+          <span className="brand-wordmark">Tokn Gateway</span>
         </div>
         <div className="window-actions">
           <ThemePicker />
