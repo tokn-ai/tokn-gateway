@@ -309,32 +309,10 @@ td button {
 }
 
 .brand-symbol {
-  display: flex;
-  justify-content: center;
-  align-items: center;
+  display: block;
   flex-shrink: 0;
-  gap: 2px;
-  width: 22px;
-  height: 22px;
-  border-radius: 5px;
-  background: var(--ui-primary);
-  color: var(--ui-on-primary);
-}
-
-.brand-symbol span {
-  width: 2px;
-  height: 8px;
-  border-radius: 1px;
-  background: currentColor;
-  transform: skewY(-20deg);
-}
-
-.brand-symbol span:nth-child(2) {
-  height: 12px;
-}
-
-.brand-symbol span:last-child {
-  height: 6px;
+  width: 26px;
+  height: 26px;
 }
 
 .brand-wordmark {
