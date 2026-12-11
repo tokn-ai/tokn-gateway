@@ -17,6 +17,10 @@ launches the app. `pnpm bundle` builds a release gateway and an unsigned
 and distribution are not configured yet. Builds currently target the host's macOS
 architecture.
 
+To regenerate platform icons, run
+`pnpm tauri icon src-tauri/icons/source.svg --output <directory>`. The window
+toolbar uses the same source.
+
 The desktop Rust crate has its own workspace and lockfile so headless gateway
 builds do not require WebKit/GTK or other desktop libraries.
 

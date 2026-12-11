@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from "react";
+import gatewayIcon from "../../src-tauri/icons/source.svg";
 import { Overview } from "../pages/Overview";
 import { Accounts } from "../pages/Accounts";
 import { Routing } from "../pages/Routing";
@@ -104,11 +105,7 @@ export function AppShell() {
       </a>
       <header className="window-toolbar" data-tauri-drag-region>
         <div className="app-brand" data-tauri-drag-region>
-          <span className="brand-symbol" aria-hidden="true">
-            <span />
-            <span />
-            <span />
-          </span>
+          <img className="brand-symbol" src={gatewayIcon} alt="" />
           <span className="brand-wordmark">Tokn Gateway</span>
         </div>
         <div className="window-actions">
