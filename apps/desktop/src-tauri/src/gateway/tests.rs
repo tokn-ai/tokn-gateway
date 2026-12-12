@@ -3,21 +3,87 @@ use nix::{
   sys::signal::{kill, Signal},
   unistd::Pid,
 };
-use std::path::Path;
+use std::{
+  io,
+  net::Ipv4Addr,
+  path::Path,
+  sync::atomic::{AtomicUsize, Ordering},
+};
+use tokio::net::TcpListener;
+
+// Use explicit listener ports below macOS's default ephemeral client range.
+// Outbound test connections cannot then take a candidate before the real
+// frontend binds it. Allocate each candidate once per test run.
+const FIRST_TEST_PORT: u16 = 24_000;
+const TEST_PORT_COUNT: u16 = 8_000;
+static NEXT_TEST_PORT: AtomicUsize = AtomicUsize::new(0);
 
 fn bundled_gateway(home: &Path) -> Command {
   let executable = std::env::var_os("TOKN_DESKTOP_TEST_GATEWAY").expect("gateway binary path");
   let mut command = Command::new(executable);
-  command.env("HOME", home);
+  command.env("TOKN_ROUTER_HOME", home);
   command
 }
 
-async fn free_address() -> SocketAddr {
-  tokio::net::TcpListener::bind("127.0.0.1:0")
-    .await
-    .unwrap()
-    .local_addr()
-    .unwrap()
+fn next_test_address() -> SocketAddr {
+  let next = NEXT_TEST_PORT.fetch_add(1, Ordering::Relaxed);
+  let port_count = usize::from(TEST_PORT_COUNT);
+  assert!(next < port_count, "no fixture listener ports were available");
+  // Start at different offsets in concurrent invocations of the test binary.
+  let offset = std::process::id().wrapping_mul(257) as usize % port_count;
+  let port = FIRST_TEST_PORT + ((offset + next) % port_count) as u16;
+  SocketAddr::from((Ipv4Addr::LOCALHOST, port))
+}
+
+async fn reserve_port() -> TcpListener {
+  loop {
+    match TcpListener::bind(next_test_address()).await {
+      Ok(listener) => return listener,
+      Err(error) if error.kind() == io::ErrorKind::AddrInUse => {}
+      Err(error) => panic!("could not reserve a fixture listener: {error}"),
+    }
+  }
+}
+
+async fn start_fixture(gateway: &Gateway, home: &Path) -> Result<(PathBuf, SocketAddr)> {
+  let mut retries = 4;
+  loop {
+    // Let Gateway::start do the first bind. Binding and closing a test socket
+    // here creates an extra handoff before the gateway's own port check.
+    let address = next_test_address();
+    let config = write_config(home, address);
+    let frontend_log = tokn_gateway::supervision::runtime_dir(&config)?.join("frontend.log");
+    let log_len = std::fs::metadata(&frontend_log).map_or(0, |metadata| metadata.len() as usize);
+    match gateway.start(bundled_gateway(home), config.clone(), address).await {
+      Ok(()) => return Ok((config, address)),
+      Err(error) => {
+        if retries == 0 || !port_collision(&error, &frontend_log, log_len) {
+          return Err(error);
+        }
+        retries -= 1;
+      }
+    }
+  }
+}
+
+fn port_collision(error: &anyhow::Error, frontend_log: &Path, log_len: usize) -> bool {
+  if error
+    .downcast_ref::<io::Error>()
+    .is_some_and(|error| error.kind() == io::ErrorKind::AddrInUse)
+  {
+    return true;
+  }
+  // The frontend is a subprocess, so a second bind failure is only visible
+  // in its log. Inspect newly appended lines from this fixture's latest launch.
+  let bind_error = format!(
+    "error: {}",
+    io::Error::from_raw_os_error(nix::errno::Errno::EADDRINUSE as i32)
+  );
+  std::fs::read_to_string(frontend_log).is_ok_and(|log| {
+    log
+      .get(log_len..)
+      .is_some_and(|new_lines| new_lines.lines().any(|line| line == bind_error))
+  })
 }
 
 fn write_config(home: &Path, address: SocketAddr) -> PathBuf {
@@ -74,7 +140,7 @@ async fn worker_id(address: SocketAddr) -> String {
 
 async fn wait_port_released(address: SocketAddr) {
   tokio::time::timeout(Duration::from_secs(10), async {
-    while tokio::net::TcpListener::bind(address).await.is_err() {
+    while TcpListener::bind(address).await.is_err() {
       tokio::time::sleep(Duration::from_millis(25)).await;
     }
   })
@@ -126,17 +192,14 @@ impl Drop for TestFrontend {
 #[ignore = "requires TOKN_DESKTOP_TEST_GATEWAY and loopback sockets"]
 async fn bundled_gateway_start_reload_stop() {
   let dir = tempfile::tempdir().unwrap();
-  let address = free_address().await;
-  let config = write_config(dir.path(), address);
   let gateway = Gateway::default();
-  assert!(runtime_status(bundled_gateway(dir.path()), config.clone())
-    .await
-    .unwrap()
-    .is_none());
-  gateway
-    .start(bundled_gateway(dir.path()), config.clone(), address)
-    .await
-    .unwrap();
+  assert!(
+    runtime_status(bundled_gateway(dir.path()), dir.path().join("config.toml"))
+      .await
+      .unwrap()
+      .is_none()
+  );
+  let (config, address) = start_fixture(&gateway, dir.path()).await.unwrap();
   let managed = gateway.status(address).await.unwrap();
   assert_eq!(managed.ownership, "managed");
   let original_worker = worker_id(address).await;
@@ -148,11 +211,14 @@ async fn bundled_gateway_start_reload_stop() {
   assert_eq!(runtime.main_worker_id.as_deref(), Some(original_worker.as_str()));
   assert_eq!(runtime.workers.len(), 1);
   assert!(matches!(runtime.workers[0].state, WorkerState::Current));
-  let document = crate::config::read_at(&config).unwrap();
-  crate::config::save_at(
+  let document = crate::config::read_workspace(&config).unwrap();
+  crate::config::save_workspace(
     &config,
     &document.revision,
-    "[defaults]\n[profiles.applied]\nroute = 'default'\n",
+    vec![crate::config::ConfigEdit {
+      section: "profiles".into(),
+      toml: "[profiles.applied]\nroute = 'default'\n".into(),
+    }],
   )
   .unwrap();
   let client = client().unwrap();
@@ -180,33 +246,21 @@ async fn bundled_gateway_start_reload_stop() {
     .await
     .unwrap()
     .is_none());
-  tokio::net::TcpListener::bind(address)
-    .await
-    .expect("stop releases the API port");
+  TcpListener::bind(address).await.expect("stop releases the API port");
 }
 
 #[tokio::test]
 #[ignore = "requires TOKN_DESKTOP_TEST_GATEWAY and loopback sockets"]
 async fn bundled_gateway_preserves_an_existing_frontend_and_worker() {
   let dir = tempfile::tempdir().unwrap();
-  let original = free_address().await;
-  let config = write_config(dir.path(), original);
   let owner = Gateway::default();
-  owner
-    .start(bundled_gateway(dir.path()), config, original)
-    .await
-    .unwrap();
+  let (_, original) = start_fixture(&owner, dir.path()).await.unwrap();
   let original_worker = worker_id(original).await;
 
   // Editing the bind leaves the old frontend on its original port. The new
   // port passes Desktop's TCP preflight, but the control socket is occupied.
-  let next = free_address().await;
-  let config = write_config(dir.path(), next);
   let desktop = Gateway::default();
-  let error = desktop
-    .start(bundled_gateway(dir.path()), config, next)
-    .await
-    .unwrap_err();
+  let error = start_fixture(&desktop, dir.path()).await.unwrap_err();
   let message = format!("{error:#}");
   assert!(
     message.contains("frontend already owns this configuration"),
@@ -216,20 +270,15 @@ async fn bundled_gateway_preserves_an_existing_frontend_and_worker() {
   assert_eq!(desktop.status(original).await.unwrap().ownership, "external");
   assert_eq!(worker_id(original).await, original_worker);
   owner.stop().await.unwrap();
-  assert!(tokio::net::TcpListener::bind(original).await.is_ok());
+  assert!(TcpListener::bind(original).await.is_ok());
 }
 
 #[tokio::test]
 #[ignore = "requires TOKN_DESKTOP_TEST_GATEWAY and loopback sockets"]
 async fn bundled_gateway_releases_the_frontend_if_the_managed_process_is_killed() {
   let home = tempfile::tempdir().unwrap();
-  let address = free_address().await;
-  let config = write_config(home.path(), address);
   let gateway = Gateway::default();
-  gateway
-    .start(bundled_gateway(home.path()), config.clone(), address)
-    .await
-    .unwrap();
+  let (config, address) = start_fixture(&gateway, home.path()).await.unwrap();
   let _cleanup = TestFrontend::capture(&config);
   gateway
     .child
@@ -259,13 +308,8 @@ async fn bundled_gateway_stop_with_an_external_candidate_preserves_service() {
 
 async fn exercise_external_worker(candidate: bool) {
   let home = tempfile::tempdir().unwrap();
-  let address = free_address().await;
-  let config = write_config(home.path(), address);
   let desktop = Gateway::default();
-  desktop
-    .start(bundled_gateway(home.path()), config.clone(), address)
-    .await
-    .unwrap();
+  let (config, address) = start_fixture(&desktop, home.path()).await.unwrap();
   let frontend = TestFrontend::capture(&config);
   let original = worker_id(address).await;
   let mut command = bundled_gateway(home.path());
@@ -325,7 +369,8 @@ async fn exercise_external_worker(candidate: bool) {
     .await
     .unwrap()
     .contains("generation"));
-  write_config(home.path(), free_address().await);
+  let replacement = reserve_port().await;
+  write_config(home.path(), replacement.local_addr().unwrap());
   let conflict = reload(bundled_gateway(home.path()), config)
     .await
     .unwrap_err()
@@ -342,7 +387,7 @@ async fn exercise_external_worker(candidate: bool) {
 
 #[tokio::test]
 async fn refuses_an_external_listener_and_stop_does_not_close_it() {
-  let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let listener = reserve_port().await;
   let address = listener.local_addr().unwrap();
   let gateway = Gateway::default();
   assert!(gateway

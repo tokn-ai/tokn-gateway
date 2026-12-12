@@ -51,12 +51,32 @@ pub async fn read_gateway_configuration() -> Result<config::GatewayConfiguration
   blocking(config::gateway_configuration).await
 }
 #[tauri::command]
-pub async fn read_routing() -> Result<config::RoutingDocument, String> {
-  blocking(|| config::read_at(&config::path()?)).await
+pub async fn read_configuration() -> Result<config::ConfigDocument, String> {
+  blocking(|| config::read_workspace(&config::path()?)).await
 }
 #[tauri::command(rename_all = "snake_case")]
-pub async fn save_routing(revision: String, routing_toml: String) -> Result<config::RoutingDocument, String> {
-  blocking(move || config::save_at(&config::path()?, &revision, &routing_toml)).await
+pub async fn validate_configuration(revision: String, edits: Vec<config::ConfigEdit>) -> Result<(), String> {
+  blocking(move || config::validate_workspace(&config::path()?, &revision, edits)).await
+}
+#[tauri::command(rename_all = "snake_case")]
+pub async fn save_configuration(
+  revision: String,
+  edits: Vec<config::ConfigEdit>,
+) -> Result<config::ConfigDocument, String> {
+  blocking(move || config::save_workspace(&config::path()?, &revision, edits)).await
+}
+#[tauri::command(rename_all = "snake_case")]
+pub async fn inspect_configuration_section(section: String, toml: String) -> Result<config::ConfigSection, String> {
+  blocking(move || config::inspect_workspace_section(&section, &toml)).await
+}
+#[tauri::command(rename_all = "snake_case")]
+pub async fn edit_configuration_field(
+  section: String,
+  toml: String,
+  path: Vec<String>,
+  value: String,
+) -> Result<config::ConfigSection, String> {
+  blocking(move || config::edit_workspace_field(&section, &toml, &path, &value)).await
 }
 #[tauri::command]
 pub async fn read_usage() -> Result<Vec<data::UsageSummary>, String> {

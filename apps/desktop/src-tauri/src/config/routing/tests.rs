@@ -1,4 +1,5 @@
 use super::*;
+use crate::config::{read_workspace, save_workspace, ConfigDocument, ConfigEdit};
 
 fn value<'a>(fields: &'a [RoutingSummaryField], label: &str) -> &'a str {
   &fields
@@ -8,11 +9,15 @@ fn value<'a>(fields: &'a [RoutingSummaryField], label: &str) -> &'a str {
     .value
 }
 
-fn read(contents: &str) -> super::super::RoutingDocument {
+fn read(contents: &str) -> ConfigDocument {
   let directory = tempfile::tempdir().unwrap();
   let path = directory.path().join("config.toml");
   std::fs::write(&path, contents).unwrap();
-  super::super::read_at(&path).unwrap()
+  read_workspace(&path).unwrap()
+}
+
+fn section_toml<'a>(document: &'a ConfigDocument, id: &str) -> &'a str {
+  &document.sections.iter().find(|section| section.id == id).unwrap().toml
 }
 
 #[test]
@@ -34,7 +39,13 @@ openai = 10
   );
   assert!(document.overview_error.is_none());
   let overview = document.overview.unwrap();
-  assert_eq!(overview.model_score_count, 1);
+  assert_eq!(overview.model_scores.len(), 1);
+  let rule = &overview.model_scores[0];
+  assert_eq!(rule.pattern, "gpt-*");
+  assert_eq!(rule.section, r#"model_scores."gpt-*""#);
+  assert_eq!(rule.scores[0].provider, "openai");
+  assert_eq!(rule.scores[0].score, 10);
+  assert_eq!(rule.scores[0].source.path, document.config_path);
   assert_eq!(overview.profiles.len(), 1);
   assert_eq!(overview.routes.len(), 1);
   let profile = &overview.profiles[0];
@@ -156,6 +167,7 @@ mode = "exact"
 accounts = ["primary-account"]
 [model_scores."gpt-*"]
 openai = 1
+deepseek = -4
 [copilot]
 api_key = "never-expose-this-credential"
 "#,
@@ -172,16 +184,33 @@ mode = "fuzzy"
 accounts = ["fragment-account"]
 [model_scores."gpt-*"]
 openai = 7
+codex = 5
 [model_scores."claude-*"]
 openai = 2
 "#,
   )
   .unwrap();
-  let document = super::super::read_at(&path).unwrap();
+  let trailing_fragment = fragments.join("scores.toml");
+  std::fs::write(&trailing_fragment, "[model_scores.\"gpt-*\"]\nopenai = 12\n").unwrap();
+  let document = read_workspace(&path).unwrap();
   assert!(document.overview_error.is_none(), "{:?}", document.overview_error);
   let overview = document.overview.unwrap();
   assert!(overview.routes.is_empty());
-  assert_eq!(overview.model_score_count, 2);
+  assert_eq!(overview.model_scores.len(), 2);
+  let rule = overview
+    .model_scores
+    .iter()
+    .find(|rule| rule.pattern == "gpt-*")
+    .unwrap();
+  for (provider, value, source) in [
+    ("openai", 12, &trailing_fragment),
+    ("deepseek", -4, &path),
+    ("codex", 5, &fragment),
+  ] {
+    let score = rule.scores.iter().find(|score| score.provider == provider).unwrap();
+    assert_eq!(score.score, value);
+    assert_eq!(score.source.path, source.display().to_string());
+  }
   let profile = overview.profiles.iter().find(|profile| profile.id == "coding").unwrap();
   assert_eq!(profile.route_kind, "fuzzy");
   assert_eq!(profile.source.path, fragment.display().to_string());
@@ -201,10 +230,10 @@ fn invalid_semantics_do_not_hide_the_editor_or_change_its_file() {
   let path = directory.path().join("config.toml");
   let contents = "schema_version = 2\n[listeners.local]\nkind = 'llm_api'\nbind = '127.0.0.1:4141'\nclient_auth = 'none'\n[profiles.broken]\nroute = 'missing'\n";
   std::fs::write(&path, contents).unwrap();
-  let document = super::super::read_at(&path).unwrap();
+  let document = read_workspace(&path).unwrap();
   assert!(document.overview.is_none());
-  assert!(document.overview_error.unwrap().contains("missing"));
-  assert!(document.routing_toml.contains("[profiles.broken]"));
+  assert!(document.overview_error.as_deref().unwrap().contains("missing"));
+  assert!(section_toml(&document, "profiles").contains("[profiles.broken]"));
   assert_eq!(std::fs::read_to_string(&path).unwrap(), contents);
 }
 
@@ -278,12 +307,12 @@ fn invalid_legacy_overlay_keeps_the_primary_editor_available() {
   std::fs::create_dir(&fragments).unwrap();
   let fragment = fragments.join("codex-cli.toml");
   std::fs::write(&fragment, "[profiles.coding]\nmode = 'exact'\n").unwrap();
-  let document = super::super::read_at(&path).unwrap();
+  let document = read_workspace(&path).unwrap();
   assert!(document.overview.is_none());
-  let error = document.overview_error.unwrap();
+  let error = document.overview_error.as_deref().unwrap();
   assert!(error.contains(&fragment.display().to_string()));
   assert!(error.contains("agent_id"));
-  assert!(document.routing_toml.contains("primary-account"));
+  assert!(section_toml(&document, "defaults").contains("primary-account"));
   assert_eq!(std::fs::read_to_string(&path).unwrap(), contents);
 }
 
@@ -298,11 +327,17 @@ fn malformed_fragment_errors_hide_source_lines_on_read_and_save() {
   let fragment = fragments.join("scores.toml");
   std::fs::write(&fragment, "key = 'private-fragment-value' invalid\n").unwrap();
 
-  let document = super::super::read_at(&path).unwrap();
+  let document = read_workspace(&path).unwrap();
   let read_error = document.overview_error.expect("malformed fragment");
-  let save_error = super::super::save_at(&path, &document.revision, "")
-    .err()
-    .expect("malformed fragment must block saves");
+  let save_error = save_workspace(
+    &path,
+    &document.revision,
+    vec![ConfigEdit {
+      section: "defaults".into(),
+      toml: "[defaults]\naccounts = ['changed']\n".into(),
+    }],
+  )
+  .expect_err("malformed fragment must block saves");
   for error in [read_error, format!("{save_error:#}")] {
     assert!(error.contains(&fragment.display().to_string()));
     assert!(!error.contains("private-fragment-value"));
@@ -352,22 +387,33 @@ operation = "preserve"
 "#,
   )
   .unwrap();
-  let original = super::super::read_at(&path).unwrap();
+  let original = read_workspace(&path).unwrap();
   assert_eq!(original.overview.as_ref().unwrap().routes[0].target, "openai");
-  let saved = super::super::save_at(
+  let saved = save_workspace(
     &path,
     &original.revision,
-    r#"[profiles.work]
+    vec![
+      ConfigEdit {
+        section: "profiles".into(),
+        toml: r#"[profiles.work]
 route = "second"
 [profiles.work.account_pool]
 accounts = ["after"]
-[routes.second]
+"#
+        .into(),
+      },
+      ConfigEdit {
+        section: "routes".into(),
+        toml: r#"[routes.second]
 kind = "managed"
 providers = ["deepseek"]
 provider = { kind = "fixed", provider = "deepseek" }
 model = { kind = "qualified", namespace = "provider" }
 operation = "translate_compatible"
-"#,
+"#
+        .into(),
+      },
+    ],
   )
   .unwrap();
   assert!(saved.overview_error.is_none());

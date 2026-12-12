@@ -1,7 +1,7 @@
 //! Read-only summaries of the exact configuration snapshot shown by the editor.
 use anyhow::{Context, Result};
 use serde::Serialize;
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 use tokn_config::{files::ConfigFragments, ConfigSchema, RouteMode};
 use tokn_policy::{
   AccountSelectionStrategy, GatewayPlan, ManagedRetry, ModelSelector, OperationPolicy, ProviderSelector,
@@ -13,7 +13,7 @@ use toml_edit::DocumentMut;
 pub struct RoutingOverview {
   pub profiles: Vec<RoutingProfileSummary>,
   pub routes: Vec<RoutingRouteSummary>,
-  pub model_score_count: usize,
+  pub model_scores: Vec<RoutingModelScoreSummary>,
 }
 
 #[derive(Debug, Serialize)]
@@ -49,6 +49,20 @@ pub struct RoutingRouteSummary {
   pub used_by: Vec<String>,
 }
 
+#[derive(Debug, Serialize)]
+pub struct RoutingModelScoreSummary {
+  pub pattern: String,
+  pub section: String,
+  pub scores: Vec<RoutingProviderScore>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RoutingProviderScore {
+  pub provider: String,
+  pub score: i32,
+  pub source: RoutingSource,
+}
+
 pub(super) fn summarize(
   path: &Path,
   contents: &str,
@@ -79,6 +93,36 @@ fn source(path: &Path, section: String, generated: bool) -> RoutingSource {
     section,
     generated,
   }
+}
+
+fn model_scores<'a>(
+  entries: &BTreeMap<String, BTreeMap<String, i32>>,
+  primary: &'a Path,
+  fragment_source: impl Fn(&str, &str) -> Option<&'a Path>,
+) -> Vec<RoutingModelScoreSummary> {
+  entries
+    .iter()
+    .map(|(pattern, scores)| {
+      let section = section("model_scores", pattern);
+      let scores = scores
+        .iter()
+        .map(|(provider, score)| RoutingProviderScore {
+          provider: provider.clone(),
+          score: *score,
+          source: source(
+            fragment_source(pattern, provider).unwrap_or(primary),
+            section.clone(),
+            false,
+          ),
+        })
+        .collect();
+      RoutingModelScoreSummary {
+        pattern: pattern.clone(),
+        section,
+        scores,
+      }
+    })
+    .collect()
 }
 
 fn join_names(values: impl Iterator<Item = impl AsRef<str>>, empty: &str) -> String {
@@ -199,7 +243,7 @@ fn v2_summary(path: &Path, contents: &str) -> Result<RoutingOverview> {
   Ok(RoutingOverview {
     profiles,
     routes,
-    model_score_count: raw.model_scores.len(),
+    model_scores: model_scores(&raw.model_scores, path, |_, _| None),
   })
 }
 
@@ -359,7 +403,9 @@ fn legacy_summary(
   Ok(RoutingOverview {
     profiles,
     routes: Vec::new(),
-    model_score_count: config.model_scores.len(),
+    model_scores: model_scores(&config.model_scores, path, |pattern, provider| {
+      snapshot.model_score_source(pattern, provider)
+    }),
   })
 }
 

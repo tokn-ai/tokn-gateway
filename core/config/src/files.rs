@@ -48,6 +48,7 @@ impl ConfigFragments {
       agents: BTreeMap::new(),
       profiles: BTreeMap::new(),
       model_scores: BTreeMap::new(),
+      model_score_providers: BTreeMap::new(),
     };
     let mut profile_owners = BTreeMap::new();
     for (path, contents) in self.iter() {
@@ -55,6 +56,13 @@ impl ConfigFragments {
       record_sources(&mut snapshot.agents, &fragment.agents, path);
       record_sources(&mut snapshot.profiles, &fragment.profiles, path);
       record_sources(&mut snapshot.model_scores, &fragment.model_scores, path);
+      for (pattern, scores) in &fragment.model_scores {
+        snapshot
+          .model_score_providers
+          .entry(pattern.clone())
+          .or_default()
+          .extend(scores.keys().cloned().map(|provider| (provider, path)));
+      }
       apply_config_fragment(&mut snapshot.config, path, fragment, &mut profile_owners)?;
     }
     snapshot.config.validate()?;
@@ -75,6 +83,7 @@ pub struct LegacyConfigSnapshot<'a> {
   agents: BTreeMap<String, &'a Path>,
   profiles: BTreeMap<String, &'a Path>,
   model_scores: BTreeMap<String, &'a Path>,
+  model_score_providers: BTreeMap<String, BTreeMap<String, &'a Path>>,
 }
 
 impl LegacyConfigSnapshot<'_> {
@@ -87,6 +96,11 @@ impl LegacyConfigSnapshot<'_> {
       _ => return None,
     };
     sources.get(name).copied()
+  }
+
+  /// Return the last fragment that set this provider's effective score for a pattern.
+  pub fn model_score_source(&self, pattern: &str, provider: &str) -> Option<&Path> {
+    self.model_score_providers.get(pattern)?.get(provider).copied()
   }
 }
 

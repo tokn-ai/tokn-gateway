@@ -1,0 +1,168 @@
+.configuration-page {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+
+.configuration-page .page-heading {
+  margin: 0;
+}
+
+.configuration-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 24px;
+  padding: 14px 16px;
+  border: 1px solid var(--ui-border);
+  border-radius: 12px;
+  background: var(--ui-surface);
+}
+
+.configuration-file {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+
+.configuration-status,
+.configuration-origin,
+.configuration-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.configuration-status {
+  font-size: 13px;
+  font-weight: 630;
+}
+
+.configuration-state-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ui-accent);
+}
+
+.configuration-origin,
+.configuration-message,
+.configuration-fragments {
+  font-size: 12px;
+  color: var(--ui-muted);
+}
+
+.configuration-origin code,
+.configuration-fragments code {
+  overflow-wrap: anywhere;
+}
+
+.configuration-schema {
+  border-radius: 6px;
+  padding: 1px 6px;
+  background: var(--ui-surface-raised);
+}
+
+.configuration-message {
+  margin: 0;
+  color: var(--ui-accent);
+}
+
+.configuration-message-muted {
+  color: var(--ui-muted);
+}
+
+.configuration-fragments {
+  border: 1px solid var(--ui-border);
+  border-radius: 10px;
+  background: var(--ui-surface);
+  padding: 8px 12px;
+}
+
+.configuration-fragments summary {
+  cursor: pointer;
+  color: var(--ui-text);
+}
+
+.configuration-fragments ul {
+  margin-bottom: 0;
+  padding-inline-start: 20px;
+}
+
+.configuration-editor {
+  border: 1px solid var(--ui-border);
+  border-radius: 10px;
+  background: var(--ui-surface);
+  overflow: hidden;
+  min-width: 0;
+}
+
+.configuration-editor-bar,
+.configuration-editor-footer {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 13px;
+  font-size: 12px;
+  color: var(--ui-muted);
+  background: var(--ui-surface-raised);
+}
+
+.configuration-editor-bar span:first-child {
+  color: var(--ui-text);
+  font-weight: 600;
+}
+
+.configuration-editor-body {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  min-width: 0;
+}
+
+.configuration-editor-gutter,
+.configuration-editor textarea {
+  box-sizing: border-box;
+  min-height: 270px;
+  height: min(46vh, 520px);
+  padding: 12px;
+  font:
+    13px / 22px ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+  tab-size: 2;
+  white-space: pre;
+}
+
+.configuration-editor-gutter {
+  min-width: 38px;
+  padding: 12px 9px;
+  text-align: end;
+  color: var(--ui-muted);
+  background: var(--ui-surface-raised);
+  overflow: hidden;
+  border-inline-end: 1px solid var(--ui-border);
+}
+
+.configuration-editor textarea {
+  width: 100%;
+  border: 0;
+  border-radius: 0;
+  background: var(--ui-surface);
+  color: var(--ui-text);
+  resize: none;
+}
+
+.configuration-editor textarea:focus-visible {
+  outline-offset: -2px;
+}
+
+.configuration-editor-footer {
+  justify-content: flex-end;
+}
+
+.configuration-discard-actions {
+  justify-content: flex-end;
+}

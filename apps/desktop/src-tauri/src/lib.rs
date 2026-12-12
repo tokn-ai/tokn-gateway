@@ -1,6 +1,7 @@
 mod accounts;
 mod commands;
 mod config;
+mod config_apply;
 mod data;
 mod gateway;
 mod inspect;
@@ -20,8 +21,12 @@ pub fn run() {
       commands::start_gateway,
       commands::stop_gateway,
       commands::reload_gateway,
-      commands::read_routing,
-      commands::save_routing,
+      commands::read_configuration,
+      commands::validate_configuration,
+      commands::save_configuration,
+      commands::inspect_configuration_section,
+      commands::edit_configuration_field,
+      config_apply::apply_configuration,
       accounts::list_accounts,
       accounts::account_providers,
       accounts::edit_account,

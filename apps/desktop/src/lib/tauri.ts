@@ -10,7 +10,9 @@ import type {
   GatewayConfiguration,
   GatewayRuntime,
   DailyActivity,
-  RoutingDocument,
+  ConfigDocument,
+  ConfigEdit,
+  ConfigSection,
   AccountSummary,
   UsageSummary,
   InspectQuery,
@@ -25,11 +27,26 @@ export const api = {
   start: () => invoke<void>("start_gateway"),
   stop: () => invoke<void>("stop_gateway"),
   reload: () => invoke<string>("reload_gateway"),
-  routing: () => invoke<RoutingDocument>("read_routing"),
-  saveRouting: (document: RoutingDocument, routing_toml: string) =>
-    invoke<RoutingDocument>("save_routing", {
-      revision: document.revision,
-      routing_toml,
+  readConfiguration: () => invoke<ConfigDocument>("read_configuration"),
+  validateConfiguration: (revision: string, edits: ConfigEdit[]) =>
+    invoke<void>("validate_configuration", { revision, edits }),
+  saveConfiguration: (revision: string, edits: ConfigEdit[]) =>
+    invoke<ConfigDocument>("save_configuration", { revision, edits }),
+  applyConfiguration: (revision: string) =>
+    invoke<string>("apply_configuration", { revision }),
+  inspectConfigurationSection: (section: string, toml: string) =>
+    invoke<ConfigSection>("inspect_configuration_section", { section, toml }),
+  editConfigurationField: (
+    section: string,
+    toml: string,
+    path: string[],
+    value: string,
+  ) =>
+    invoke<ConfigSection>("edit_configuration_field", {
+      section,
+      toml,
+      path,
+      value,
     }),
   accountProviders: () => invoke<AccountProvider[]>("account_providers"),
   editAccount: (edit: AccountEdit) => invoke<void>("edit_account", { edit }),
