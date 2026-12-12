@@ -1,6 +1,6 @@
 :root {
   color-scheme: light;
-  --ui-background: #f8f7fa;
+  --ui-background: #f6f5f9;
   --ui-chrome: #fdfcfe;
   --ui-surface: #ffffff;
   --ui-surface-raised: #f6f4f8;
@@ -9,9 +9,9 @@
   --ui-border-strong: #d1cbda;
   --ui-text: #292333;
   --ui-muted: #6f697b;
-  --ui-accent: #70528e;
+  --ui-accent: #7446a0;
   --ui-accent-strong: #573675;
-  --ui-accent-surface: #eee8f5;
+  --ui-accent-surface: #eee6f8;
   --ui-accent-soft: #f6f2fa;
   --ui-primary: var(--ui-accent);
   --ui-primary-hover: #583d74;
@@ -26,14 +26,6 @@
   --ui-error-surface: #fff1f2;
   --ui-error-border: #f3ccd0;
   --ui-shadow: #30233e12;
-  --rail-start: #372a46;
-  --rail-end: #261e32;
-  --rail-text: #e3dbec;
-  --rail-muted: #beb0cf;
-  --rail-selected: #59426f;
-  --rail-ink: #fffbff;
-  --rail-hover: #ffffff12;
-  --rail-focus: #dbbeff;
 }
 
 :root[data-theme="dark"] {
@@ -63,7 +55,4 @@
   --ui-error-surface: #40262f;
   --ui-error-border: #683945;
   --ui-shadow: #00000044;
-  --rail-start: #282031;
-  --rail-end: #1b1622;
-  --rail-selected: #4a375e;
 }

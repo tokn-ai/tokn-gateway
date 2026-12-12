@@ -1,8 +1,14 @@
-import { Check, ChevronRight, Copy } from "lucide-react";
+import { Check, ChevronDown, Copy } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useGateway } from "../lib/gateway";
 
-export function GatewayIndicator({ onOpen }: { onOpen: () => void }) {
+export function GatewayIndicator({
+  active,
+  onOpen,
+}: {
+  active: boolean;
+  onOpen: () => void;
+}) {
   const { data, error } = useGateway();
   const [feedback, setFeedback] = useState("");
   const state = error ? "unavailable" : (data?.state ?? "checking");
@@ -44,12 +50,15 @@ export function GatewayIndicator({ onOpen }: { onOpen: () => void }) {
         type="button"
         className="gateway-shortcut"
         onClick={onOpen}
-        title="View gateway and process ownership"
+        title="Gateway and process ownership (⌘3)"
+        aria-label={"Gateway · " + label + " " + owner}
+        aria-expanded={active}
+        aria-keyshortcuts="Meta+3 Control+3"
       >
         <span className="gateway-light" data-state={state} />
         <span className="gateway-state-label">{label}</span>
         {!error && owner && <span className="gateway-scope">{owner}</span>}
-        <ChevronRight size={13} aria-hidden="true" />
+        <ChevronDown size={13} aria-hidden="true" />
       </button>
       {address && (
         <button

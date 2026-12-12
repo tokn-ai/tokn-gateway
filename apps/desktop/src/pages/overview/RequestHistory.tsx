@@ -1,139 +1,194 @@
-import { useMemo, useState } from "react";
-import { LoaderCircle } from "lucide-react";
-import type { DailyActivity } from "../../lib/types";
-import { ErrorMessage, number } from "../../components/Feedback";
+import { useState } from "react";
+import { ArrowUpRight, LoaderCircle, ScanSearch } from "lucide-react";
+import type { DailyActivity, RequestPage } from "../../lib/types";
+import { ErrorMessage } from "../../components/Feedback";
+import { readInspector } from "../../inspect/api";
 import { ActivityCalendar } from "./ActivityCalendar";
-import { activity_day_count, buildActivityCalendar } from "./activity-calendar";
+import { activity_day_count } from "./activity-calendar";
+import { VolumeChart } from "./VolumeChart";
+import { errorSample, earlierDay } from "./trends";
 
 const periods = [7, 30, activity_day_count] as const;
-const weekday = new Intl.DateTimeFormat(undefined, {
-  weekday: "short",
-  timeZone: "UTC",
-});
-const date = new Intl.DateTimeFormat(undefined, {
-  dateStyle: "medium",
-  timeZone: "UTC",
-});
-const short_date = new Intl.DateTimeFormat(undefined, {
-  day: "numeric",
-  timeZone: "UTC",
-});
+const sample_limit = 100;
 
 interface HistoryProps {
   rows?: DailyActivity[];
+  today: string;
   error: string;
-  onOpenDay: (day: string) => void;
+  onOpenDay: (day: string, errors_only?: boolean) => void;
 }
 
-export function RequestHistory({ rows, error, onOpenDay }: HistoryProps) {
-  const [range, setRange] = useState<number>(7);
-  const [preview, setPreview] = useState<string>();
-  const today = new Date().toISOString().slice(0, 10);
-  const days = useMemo(
-    () => buildActivityCalendar(rows ?? [], new Date(today)).days.slice(-range),
-    [rows, today, range],
-  );
-  const peak = Math.max(...days.map((day) => day.requests));
-  const total = days.reduce((sum, day) => sum + day.requests, 0);
-  const current = days.find((day) => day.day === preview);
-  const is_week = range === 7;
+export function RequestHistory({
+  rows,
+  today,
+  error,
+  onOpenDay,
+}: HistoryProps) {
+  const [range, setRange] = useState<(typeof periods)[number]>(7);
+  const [day, setDay] = useState(today);
+  const attempts = rows?.find((row) => row.day === day)?.requests;
   return (
     <section className="request-history" aria-labelledby="history-title">
-      <header className="overview-section-heading">
-        <div>
-          <h2 id="history-title">Requests by day</h2>
-          <p className="usage-period">
-            {rows && (
+      <div className="trend-history-body">
+        <header className="overview-section-heading">
+          <h2 id="history-title">Request volume</h2>
+          <div
+            className="usage-range"
+            role="group"
+            aria-label="Activity period"
+          >
+            {periods.map((period) => (
+              <button
+                key={period}
+                type="button"
+                aria-pressed={range === period}
+                onClick={() => setRange(period)}
+              >
+                {period} days
+              </button>
+            ))}
+          </div>
+        </header>
+        {error && (
+          <ErrorMessage
+            error={
+              rows ? "Showing previously loaded activity. " + error : error
+            }
+          />
+        )}
+        {!rows ? (
+          <div className="activity-state" role="status">
+            {error ? (
+              "Request activity is unavailable."
+            ) : (
               <>
-                {total.toLocaleString()} {total === 1 ? "attempt" : "attempts"}{" "}
-                ·{" "}
+                <LoaderCircle size={18} className="overview-spinning" />
+                Loading activity…
               </>
             )}
-            Last {range} days · UTC
-          </p>
+          </div>
+        ) : range === activity_day_count ? (
+          <ActivityCalendar
+            rows={rows}
+            today={today}
+            selected_day={day}
+            onSelect={setDay}
+          />
+        ) : (
+          <VolumeChart
+            key={range}
+            rows={rows}
+            today={today}
+            range={range}
+            selected_day={day}
+            onSelect={setDay}
+          />
+        )}
+      </div>
+      <aside className="trend-log" aria-labelledby="trend-log-title">
+        <header>
+          <h2 id="trend-log-title">Errors</h2>
+          <span>UTC</span>
+        </header>
+        <div className="trend-date">
+          <input
+            type="date"
+            aria-label="Request log date in UTC"
+            min={earlierDay(today, activity_day_count - 1)}
+            max={today}
+            value={day}
+            onChange={(event) => {
+              const value = event.currentTarget.value;
+              if (value && event.currentTarget.validity.valid) setDay(value);
+            }}
+          />
+          <button
+            type="button"
+            disabled={day === today}
+            onClick={() => setDay(today)}
+          >
+            Today
+          </button>
         </div>
-        <div className="usage-range" role="group" aria-label="Activity period">
-          {periods.map((period) => (
-            <button
-              key={period}
-              type="button"
-              aria-pressed={range === period}
-              onClick={() => {
-                setRange(period);
-                setPreview(undefined);
-              }}
-            >
-              {period} days
-            </button>
-          ))}
+        {attempts !== undefined && (
+          <span className="trend-attempts">
+            {attempts.toLocaleString()} recorded model{" "}
+            {attempts === 1 ? "attempt" : "attempts"}
+            {day === today ? " so far" : ""}
+          </span>
+        )}
+        <LogSample key={day + "-" + attempts} day={day} />
+        <div className="trend-log-links">
+          <button type="button" onClick={() => onOpenDay(day)}>
+            Open day <ArrowUpRight size={13} aria-hidden="true" />
+          </button>
+          <button type="button" onClick={() => onOpenDay(day, true)}>
+            Open errors <ArrowUpRight size={13} aria-hidden="true" />
+          </button>
         </div>
-      </header>
-      {error && (
-        <ErrorMessage
-          error={rows ? "Showing previously loaded activity. " + error : error}
-        />
-      )}
-      {!rows ? (
-        <div className="activity-state" role="status">
-          {error ? (
-            "Request activity is unavailable."
-          ) : (
-            <>
-              <LoaderCircle size={18} className="overview-spinning" />
-              Loading activity…
-            </>
-          )}
-        </div>
-      ) : range === activity_day_count ? (
-        <ActivityCalendar rows={rows} onOpenDay={onOpenDay} />
-      ) : !total ? (
-        <div className="activity-state" role="status">
-          No model requests recorded in the last {range} days.
-        </div>
-      ) : (
-        <div
-          className="request-bars"
-          onMouseLeave={() => setPreview(undefined)}
-        >
-          {days.map(({ day, requests }, index) => {
-            const stamp = new Date(day);
-            const label = `${date.format(stamp)} · ${requests.toLocaleString()} ${requests === 1 ? "attempt" : "attempts"}`;
-            return (
-              <button
-                className="request-bar"
-                type="button"
-                key={day}
-                aria-label={requests ? `Open activity for ${label}` : label}
-                disabled={!requests}
-                onMouseEnter={() => setPreview(day)}
-                onFocus={() => setPreview(day)}
-                onBlur={() => setPreview(undefined)}
-                onClick={() => onOpenDay(day)}
-                title={label}
-              >
-                {is_week && <span>{number(requests)}</span>}
-                <span className="bar-track">
-                  <span style={{ height: `${(100 * requests) / peak}%` }} />
-                </span>
-                <time dateTime={day}>
-                  {is_week
-                    ? index === 6
-                      ? "Today"
-                      : weekday.format(stamp)
-                    : short_date.format(stamp)}
-                </time>
-              </button>
-            );
-          })}
-        </div>
-      )}
-      {rows && total > 0 && range !== activity_day_count && (
-        <p className="chart-caption">
-          {current
-            ? `${date.format(new Date(current.day))} · ${current.requests.toLocaleString()} ${current.requests === 1 ? "attempt" : "attempts"}`
-            : "Select a day to inspect its requests."}
-        </p>
-      )}
+      </aside>
     </section>
+  );
+}
+
+// Usage attempts and request logs come from different stores. Always compute
+// the failure rate from one bounded log read, never the usage count above it.
+function LogSample({ day }: { day: string }) {
+  const [sample, setSample] = useState<ReturnType<typeof errorSample>>();
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  async function analyze() {
+    setLoading(true);
+    setError("");
+    try {
+      const page = await readInspector<RequestPage>(
+        `/api/requests?day=${day}&limit=${sample_limit}`,
+      );
+      setSample(errorSample(page));
+    } catch (reason) {
+      setSample(undefined);
+      setError(String(reason));
+    } finally {
+      setLoading(false);
+    }
+  }
+  return (
+    <div className="trend-sample">
+      <div role="status">
+        {loading ? (
+          "Reading request log…"
+        ) : error ? (
+          <ErrorMessage error={error} />
+        ) : sample ? (
+          sample.count ? (
+            <>
+              <strong>
+                {((100 * sample.errors) / sample.count).toLocaleString(
+                  undefined,
+                  { maximumFractionDigits: 1 },
+                )}
+                % errors
+              </strong>
+              <span>
+                {sample.errors} of {sample.partial ? "newest " : ""}
+                {sample.count} log {sample.count === 1 ? "entry" : "entries"} ·{" "}
+                {sample.http_429} with HTTP 429
+              </span>
+            </>
+          ) : (
+            "No request log entries for this date."
+          )
+        ) : (
+          <>
+            Check the newest {sample_limit} log entries for errors and HTTP 429
+            responses.
+          </>
+        )}
+      </div>
+      <button type="button" disabled={loading} onClick={() => void analyze()}>
+        <ScanSearch size={15} aria-hidden="true" />
+        {sample ? "Check again" : error ? "Try again" : "Analyze errors"}
+      </button>
+    </div>
   );
 }

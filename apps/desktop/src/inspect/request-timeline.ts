@@ -8,6 +8,15 @@ interface Bucket {
   selected: boolean;
 }
 
+export function investigationTarget(
+  requests: readonly RequestSummary[],
+): RequestSummary | undefined {
+  return (
+    requests.find((request) => requestOutcome(request).tone === "error") ??
+    requests[0]
+  );
+}
+
 // The inspector pages newest first. Plot just the loaded rows, oldest on the
 // left, without implying anything about the rest of the UTC storage day.
 export function requestTimeline(

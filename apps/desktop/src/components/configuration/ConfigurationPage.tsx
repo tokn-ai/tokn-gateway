@@ -80,6 +80,52 @@ export function ConfigurationSections({
   );
 }
 
+export function DraftActions({ apply_help }: { apply_help?: string }) {
+  const workspace = useConfigurationWorkspace();
+  const {
+    document,
+    dirty,
+    busy,
+    field_pending,
+    can_apply,
+    apply_block_reason,
+  } = workspace;
+  if (!document) return null;
+  return (
+    <>
+      <button
+        type="button"
+        disabled={busy || field_pending || !dirty}
+        onClick={() => void workspace.validate()}
+      >
+        <CheckCircle2 size={15} aria-hidden="true" />
+        Validate
+      </button>
+      <button
+        type="button"
+        className={dirty ? "primary" : undefined}
+        disabled={busy || field_pending || !dirty}
+        onClick={() => void workspace.save()}
+      >
+        <Save size={15} aria-hidden="true" />
+        Save all changes
+      </button>
+      <button
+        type="button"
+        className={
+          can_apply && workspace.apply_state === "saved" ? "primary" : undefined
+        }
+        disabled={busy || !can_apply}
+        aria-describedby={!busy && apply_block_reason ? apply_help : undefined}
+        onClick={() => void workspace.apply()}
+      >
+        <Upload size={15} aria-hidden="true" />
+        Apply to gateway
+      </button>
+    </>
+  );
+}
+
 export function ConfigurationPage({
   title,
   children,
@@ -124,41 +170,7 @@ export function ConfigurationPage({
           >
             <RefreshCw size={15} aria-hidden="true" />
           </button>
-          {document && (
-            <>
-              <button
-                type="button"
-                disabled={busy || field_pending || !dirty}
-                onClick={() => void workspace.validate()}
-              >
-                <CheckCircle2 size={15} aria-hidden="true" />
-                Validate
-              </button>
-              <button
-                type="button"
-                className={dirty ? "primary" : undefined}
-                disabled={busy || field_pending || !dirty}
-                onClick={() => void workspace.save()}
-              >
-                <Save size={15} aria-hidden="true" />
-                Save all changes
-              </button>
-              <button
-                type="button"
-                className={
-                  can_apply && apply_state === "saved" ? "primary" : undefined
-                }
-                disabled={busy || !can_apply}
-                aria-describedby={
-                  !busy && apply_block_reason ? apply_help : undefined
-                }
-                onClick={() => void workspace.apply()}
-              >
-                <Upload size={15} aria-hidden="true" />
-                Apply to gateway
-              </button>
-            </>
-          )}
+          <DraftActions apply_help={apply_help} />
         </div>
       </PageHeading>
       <ErrorMessage error={workspace.error ?? ""} />
@@ -167,9 +179,9 @@ export function ConfigurationPage({
           <div className="configuration-summary" role="status">
             <dl>
               <div>
-                <dt>
+                <dt title="Configuration file">
                   <FileText size={14} aria-hidden="true" />
-                  Configuration file
+                  <span className="sr-only">Configuration file</span>
                   <span className="configuration-schema">
                     {document.schema === "v2" ? "v2" : "Legacy"}
                   </span>
@@ -181,7 +193,7 @@ export function ConfigurationPage({
               <div>
                 <dt>
                   <PencilLine size={14} aria-hidden="true" />
-                  Unsaved sections
+                  <span className="sr-only">Unsaved sections</span>
                 </dt>
                 <dd className={dirty ? "has-changes" : undefined}>
                   {draftSummary(document.sections, drafts)}
@@ -190,7 +202,7 @@ export function ConfigurationPage({
               <div>
                 <dt>
                   <Server size={14} aria-hidden="true" />
-                  Gateway
+                  <span className="sr-only">Gateway</span>
                 </dt>
                 <dd
                   className={

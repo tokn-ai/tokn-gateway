@@ -1,9 +1,14 @@
 import inspectorStyles from "./styles.css?inline";
-import { LitElement, html, nothing, unsafeCSS } from "lit";
+import { LitElement, html, nothing, unsafeCSS, type PropertyValues } from "lit";
 import { guard } from "lit/directives/guard.js";
 import { InspectorError, readInspector, isAbortError } from "./api";
-import { eventDetail, formatTimestamp, requestKey } from "./format";
-import { requestTimeline } from "./request-timeline";
+import {
+  eventDetail,
+  formatTimestamp,
+  requestKey,
+  requestOutcome,
+} from "./format";
+import { investigationTarget, requestTimeline } from "./request-timeline";
 import { renderRequestSnapshot } from "./request-snapshot";
 import "./request-detail";
 import "./request-list";
@@ -28,6 +33,15 @@ import type {
 } from "./types";
 
 const PAGE_LIMIT = 100;
+
+export interface InvestigationChange {
+  request?: RequestSummary;
+  detail?: RequestDetail;
+  view: ViewName;
+  count: number;
+  loading: boolean;
+  filtered: boolean;
+}
 
 function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
@@ -206,6 +220,42 @@ class InspectApp extends LitElement {
 
   static styles = unsafeCSS(inspectorStyles);
 
+  protected updated(changed: PropertyValues<this>) {
+    const requests = this.active_view === "requests";
+    if (
+      changed.has("active_view") ||
+      changed.has("selected_request") ||
+      changed.has("selected_request_detail") ||
+      changed.has("requests") ||
+      changed.has("request_list_state") ||
+      changed.has("applied_filters") ||
+      changed.has("sessions") ||
+      changed.has("sessions_loading") ||
+      changed.has("session_search_query")
+    ) {
+      this.dispatchEvent(
+        new CustomEvent<InvestigationChange>("investigation-change", {
+          bubbles: true,
+          composed: true,
+          detail: {
+            request: requests ? this.selected_request : undefined,
+            detail: requests ? this.selected_request_detail : undefined,
+            view: this.active_view,
+            count: requests
+              ? this.requests.length
+              : this.filteredSessions().length,
+            loading: requests
+              ? this.request_list_state === "loading"
+              : this.sessions_loading,
+            filtered: requests
+              ? this.hasAppliedFilters()
+              : !!this.session_search_query.trim(),
+          },
+        }),
+      );
+    }
+  }
+
   connectedCallback() {
     super.connectedCallback();
     this.restoreUrlState();
@@ -275,7 +325,7 @@ class InspectApp extends LitElement {
   }
 
   private get singlePane() {
-    return this.clientWidth <= 680;
+    return this.clientWidth <= 620;
   }
 
   private syncUrl(mode: Exclude<HistoryMode, null> = "replace") {
@@ -335,7 +385,7 @@ class InspectApp extends LitElement {
 
   private async loadInitialData() {
     const workflow_id = ++this.navigation_workflow_id;
-    await this.loadUrlState(workflow_id);
+    await this.loadUrlState(workflow_id, true);
   }
 
   private async restoreFromHistory() {
@@ -355,7 +405,7 @@ class InspectApp extends LitElement {
     await this.loadUrlState(workflow_id);
   }
 
-  private async loadUrlState(workflow_id: number) {
+  private async loadUrlState(workflow_id: number, initial = false) {
     const requested_request_id = this.requested_request_id;
     const requested_request_row_id = this.requested_request_row_id;
     if (this.active_view === "sessions") {
@@ -384,21 +434,32 @@ class InspectApp extends LitElement {
     if (!loaded || workflow_id !== this.navigation_workflow_id) {
       return;
     }
-    if (requested_request_id && this.selected_day) {
-      const summary = this.requests.find(
-        (request) =>
-          request.request_id === requested_request_id &&
-          (!requested_request_row_id ||
-            request.row_id === requested_request_row_id),
-      );
+    if (!this.selected_day) return;
+    // Opening the app should surface the latest problem. History entries without
+    // a selection (including a closed detail) must restore the summary instead.
+    const summary = requested_request_id
+      ? this.requests.find(
+          (request) =>
+            request.request_id === requested_request_id &&
+            (!requested_request_row_id ||
+              request.row_id === requested_request_row_id),
+        )
+      : initial
+        ? investigationTarget(this.requests)
+        : undefined;
+    const id = requested_request_id ?? summary?.request_id;
+    if (id) {
       await this.loadRequestDetail(
         this.selected_day,
-        requested_request_id,
-        requested_request_row_id ?? summary?.row_id,
+        id,
+        summary?.row_id ?? requested_request_row_id,
         summary,
         false,
-        null,
+        "replace",
       );
+      if (summary && workflow_id === this.navigation_workflow_id) {
+        this.revealRequest(summary);
+      }
     }
   }
 
@@ -1128,6 +1189,7 @@ class InspectApp extends LitElement {
     preserve: boolean,
     history_mode: HistoryMode = "push",
     requested_node_id?: string,
+    request_id?: string,
   ): Promise<boolean> {
     this.session_detail_controller?.abort();
     this.session_node_controller?.abort();
@@ -1172,15 +1234,13 @@ class InspectApp extends LitElement {
         if (node_load_id !== this.session_node_load_id) {
           return true;
         }
-        if (requested_node_id) {
-          const selected_node = detail.nodes.find(
-            (node) => node.node_id === requested_node_id,
-          );
-          void this.loadSessionNode(
-            selected_node ?? requested_node_id,
-            false,
-            "replace",
-          );
+        const selected_node =
+          requested_node_id ??
+          (request_id
+            ? detail.nodes.find((node) => node.request_id === request_id)
+            : undefined);
+        if (selected_node) {
+          void this.loadSessionNode(selected_node, false, "replace");
         } else {
           this.selected_session_node_id = undefined;
           this.selected_session_node_detail = undefined;
@@ -1358,13 +1418,35 @@ class InspectApp extends LitElement {
   }
 
   private async openSession(session_id: string) {
-    ++this.navigation_workflow_id;
+    const workflow_id = ++this.navigation_workflow_id;
+    const request_id = this.selected_request_id;
     this.setActiveView("sessions", false, null);
     await this.ensureSessionsLoaded();
+    if (workflow_id !== this.navigation_workflow_id) return;
     const session = this.sessions.find(
       (candidate) => candidate.session_id === session_id,
     );
-    await this.loadSession(session_id, session, false, "push");
+    const loaded = await this.loadSession(
+      session_id,
+      session,
+      false,
+      "push",
+      undefined,
+      request_id,
+    );
+    if (!loaded || !this.selected_session_node_id) return;
+    await this.updateComplete;
+    const session_view = this.renderRoot.querySelector<LitElement>(
+      "session-detail-view",
+    );
+    await session_view?.updateComplete;
+    if (workflow_id === this.navigation_workflow_id) {
+      session_view
+        ?.querySelector<HTMLElement>(
+          ".session-node-trigger[aria-expanded=true]",
+        )
+        ?.scrollIntoView({ block: "start" });
+    }
   }
 
   private async openRequestFromSession(node: SessionNodeSummary) {
@@ -1468,6 +1550,10 @@ class InspectApp extends LitElement {
 
   private jumpToRequest(request: RequestSummary, focus_row = false) {
     void this.selectRequest(request);
+    this.revealRequest(request, focus_row);
+  }
+
+  private revealRequest(request: RequestSummary, focus_row = false) {
     const row = this.renderRoot.querySelector<HTMLButtonElement>(
       `request-list [data-request-key="${CSS.escape(requestKey(request))}"]`,
     );
@@ -1493,25 +1579,14 @@ class InspectApp extends LitElement {
     buttons[next]?.focus();
   }
 
-  private renderTimeline() {
-    const timeline = requestTimeline(this.requests, this.selectedKey);
+  private renderTimeline(timeline: ReturnType<typeof requestTimeline>) {
     if (!timeline) return nothing;
-    const { first, last, buckets, peak, errors } = timeline;
+    const { first, last, buckets, peak } = timeline;
     const time = (ts: number) => formatTimestamp(ts, this.timezone, true);
     const tab_stop =
       buckets.find((bucket) => bucket.selected) ?? buckets.at(-1);
     return html`
       <section class="timeline" aria-label="Loaded request activity">
-        <div class="timeline-summary">
-          <strong>${this.requests.length.toLocaleString()} loaded</strong>
-          <span class=${errors ? "has-errors" : ""}
-            >${errors.toLocaleString()}
-            ${errors === 1 ? "error" : "errors"}</span
-          >
-        </div>
-        <time title=${formatTimestamp(first, this.timezone)}
-          >${time(first)}</time
-        >
         <div
           class="timeline-bars"
           role="toolbar"
@@ -1538,6 +1613,9 @@ class InspectApp extends LitElement {
             </button>`;
           })}
         </div>
+        <time title=${formatTimestamp(first, this.timezone)}
+          >${time(first)}</time
+        >
         <time title=${formatTimestamp(last, this.timezone)}>${time(last)}</time>
       </section>
     `;
@@ -1595,7 +1673,7 @@ class InspectApp extends LitElement {
             <span class="chevron-right" aria-hidden="true"></span>
           </button>
         </div>
-        <span title="Request databases are grouped by UTC date">UTC</span>
+        <span title="Request databases are grouped by UTC date">UTC day</span>
       </div>
     `;
   }
@@ -1610,8 +1688,8 @@ class InspectApp extends LitElement {
         aria-label="Request filters"
         @submit=${this.submitFilters}
       >
+        ${this.renderDayPicker()}
         <div class="toolbar-primary">
-          ${this.renderDayPicker()}
           <label class="search-field">
             <span class="visually-hidden">Search requests</span>
             <span class="search-icon" aria-hidden="true"></span>
@@ -1619,22 +1697,16 @@ class InspectApp extends LitElement {
               type="search"
               .value=${this.search_query}
               ?disabled=${!has_day}
-              placeholder="Search request, session, model…"
+              placeholder="Search requests…"
+              title="Search by request, session or model"
               @input=${(event: Event) => (this.search_query = (event.target as HTMLInputElement).value)}
             />
           </label>
           <button
             type="button"
-            class="secondary-button errors-filter"
-            aria-pressed=${String(this.errors_only)}
-            ?disabled=${!has_day}
-            @click=${this.toggleErrors}
-          >
-            <span aria-hidden="true">!</span> Errors only
-          </button>
-          <button
-            type="button"
             class="secondary-button filter-toggle"
+            aria-label="Filters"
+            title="Filter by provider, URL path and status"
             aria-controls="request-filters"
             aria-expanded=${String(this.filters_open)}
             ?disabled=${!has_day}
@@ -1654,7 +1726,7 @@ class InspectApp extends LitElement {
               <circle cx="8" cy="6" r="2"></circle>
               <circle cx="13" cy="14" r="2"></circle>
             </svg>
-            Filters${filter_count ? html`<span class="filter-count">${filter_count}</span>` : nothing}
+            ${filter_count ? html`<span class="filter-count">${filter_count}</span>` : nothing}
           </button>
         </div>
         <div
@@ -1709,29 +1781,63 @@ class InspectApp extends LitElement {
               @input=${(event: Event) => (this.status_filter = (event.target as HTMLInputElement).value)}
             />
           </label>
-          ${
-            this.hasAppliedFilters() || this.filtersChanged()
-              ? html`<button
-                  type="button"
-                  class="text-button"
-                  @click=${this.clearFilters}
-                >
-                  Clear all
-                </button>`
-              : nothing
-          }
         </div>
-        <button
-          type="submit"
-          class="primary-button request-filter-submit"
-          aria-label="Apply request filters"
-          ?disabled=${!has_day || !this.filtersChanged()}
+        <div
+          class="filter-actions"
+          ?hidden=${!this.filtersChanged() && !this.hasAppliedFilters()}
         >
-          Apply
-        </button>
+          <button type="button" class="text-button" @click=${this.clearFilters}>
+            Clear all
+          </button>
+          <button
+            type="submit"
+            class="primary-button request-filter-submit"
+            aria-label="Apply request filters"
+            ?disabled=${!has_day || !this.filtersChanged()}
+          >
+            Apply
+          </button>
+        </div>
         ${this.request_days_error ? html`<p class="toolbar-warning" role="status">Request dates: ${this.request_days_error}</p>` : nothing}
         ${this.request_url_paths_error ? html`<p class="toolbar-warning" role="status">URL paths: ${this.request_url_paths_error}</p>` : nothing}
-        ${guard([this.requests, this.selectedKey, this.timezone], () => this.renderTimeline())}
+        ${guard(
+          [
+            this.requests,
+            this.selectedKey,
+            this.timezone,
+            this.errors_only,
+            has_day,
+          ],
+          () => {
+            const timeline = requestTimeline(this.requests, this.selectedKey);
+            const errors =
+              timeline?.errors ??
+              this.requests.filter(
+                (row) => requestOutcome(row).tone === "error",
+              ).length;
+            return html`
+              <div class="timeline-summary">
+                <strong>${this.requests.length.toLocaleString()} loaded</strong>
+                <button
+                  type="button"
+                  class="errors-filter"
+                  aria-label="Errors only"
+                  title="Show only failed requests"
+                  aria-pressed=${String(this.errors_only)}
+                  ?disabled=${!has_day}
+                  @click=${this.toggleErrors}
+                >
+                  <span aria-hidden="true"
+                    >${this.errors_only ? "✓" : "!"}</span
+                  >
+                  ${errors.toLocaleString()}
+                  ${errors === 1 ? "error" : "errors"}
+                </button>
+              </div>
+              ${this.renderTimeline(timeline)}
+            `;
+          },
+        )}
       </form>
     `;
   }
@@ -1743,12 +1849,6 @@ class InspectApp extends LitElement {
         class="list-pane"
         aria-busy=${String(this.request_list_state === "loading")}
       >
-        <header class="list-pane-header">
-          <strong
-            >${has_content ? `${this.requests.length.toLocaleString()}${this.next_cursor ? "+" : ""} ${this.requests.length === 1 && !this.next_cursor ? "request" : "requests"}` : "Requests"}</strong
-          >
-          ${has_content ? html`<span>Newest first</span>` : nothing}
-        </header>
         ${
           this.request_list_state === "loading"
             ? html`
@@ -1962,8 +2062,7 @@ class InspectApp extends LitElement {
     const title = requests_view ? "Refresh requests" : "Refresh sessions";
     return html`
       <header class="activity-header">
-        <h1>Activity</h1>
-        <nav class="view-navigation" aria-label="Activity views">
+        <nav class="view-navigation" aria-label="Investigation history">
           <button
             type="button"
             aria-current=${requests_view ? "page" : "false"}
@@ -1980,27 +2079,6 @@ class InspectApp extends LitElement {
           </button>
         </nav>
         <div class="activity-tools">
-          <div
-            class="timezone-toggle"
-            role="group"
-            aria-label="Timestamp timezone"
-            title="Change how timestamps are displayed"
-          >
-            <button
-              type="button"
-              aria-pressed=${String(this.timezone === "local")}
-              @click=${() => this.setTimezone("local")}
-            >
-              Local time
-            </button>
-            <button
-              type="button"
-              aria-pressed=${String(this.timezone === "utc")}
-              @click=${() => this.setTimezone("utc")}
-            >
-              UTC
-            </button>
-          </div>
           <button
             type="button"
             class="icon-button refresh-button"
@@ -2016,66 +2094,108 @@ class InspectApp extends LitElement {
     `;
   }
 
+  private renderEmptyDetail() {
+    if (this.request_list_state === "loading") {
+      return html`<div class="detail-state" role="status">
+        <span class="spinner" aria-hidden="true"></span>
+        Reading request history…
+      </div>`;
+    }
+    const failed = this.request_list_state === "error";
+    return html`<div class="detail-state idle-state">
+      <span class="detail-mark" aria-hidden="true"></span>
+      <strong
+        >${failed ? "Request history unavailable" : "No exchange selected"}</strong
+      >
+      <p>
+        ${
+          failed
+            ? "Try refreshing requests or choose another date."
+            : this.hasAppliedFilters() || this.selected_day
+              ? "Change the date or filters to find a request."
+              : "Send a request through the gateway to inspect it here."
+        }
+      </p>
+    </div>`;
+  }
+
   render() {
     const has_selection =
       this.active_view === "requests"
         ? Boolean(this.selected_request_id)
         : this.requested_session_id !== undefined;
-    const empty =
-      !has_selection &&
-      (this.active_view === "requests"
-        ? !this.requests.length
-        : !this.sessions.length);
     return html`
-      ${this.renderHeader()}
-      <div class="activity-body">
-        ${
-          this.active_view === "requests"
-            ? this.renderRequestToolbar()
-            : this.renderSessionToolbar()
-        }
-        <section
-          class="viewer-grid ${this.active_view === "requests" ? "request-view" : "session-view"} ${has_selection ? "has-selection" : ""} ${empty ? "no-rows" : ""}"
+      <section class="viewer-grid ${has_selection ? "has-selection" : ""}">
+        <aside
+          class="sidebar"
+          aria-label=${this.active_view === "requests" ? "Request list" : "Session list"}
         >
-          <aside
-            class="sidebar"
-            aria-label=${this.active_view === "requests" ? "Request list" : "Session list"}
-          >
+          ${this.renderHeader()}
+          <div class="list-controls">
+            ${this.active_view === "requests" ? this.renderRequestToolbar() : this.renderSessionToolbar()}
+          </div>
+          <div class="history-scroll">
             ${this.active_view === "requests" ? this.renderRequestSidebar() : this.renderSessionsSidebar()}
-          </aside>
-          <article
-            class="detail-pane"
-            aria-label=${this.active_view === "sessions" ? "Session detail" : has_selection ? "Request detail" : "Request summary"}
-          >
-            ${
-              this.active_view === "sessions"
-                ? this.renderSessionDetail()
-                : !has_selection
-                  ? guard([this.requests, this.timezone], () =>
+          </div>
+          <div class="list-settings">
+            <span>Newest first</span>
+            <div
+              class="timezone-toggle"
+              role="group"
+              aria-label="Timestamp timezone"
+              title="Change how timestamps are displayed"
+            >
+              <button
+                type="button"
+                aria-pressed=${String(this.timezone === "local")}
+                @click=${() => this.setTimezone("local")}
+              >
+                Local time
+              </button>
+              <button
+                type="button"
+                aria-pressed=${String(this.timezone === "utc")}
+                @click=${() => this.setTimezone("utc")}
+              >
+                UTC
+              </button>
+            </div>
+          </div>
+        </aside>
+        <article
+          class="detail-pane"
+          aria-label=${this.active_view === "sessions" ? "Session detail" : has_selection ? "Request detail" : "Request summary"}
+        >
+          ${
+            this.active_view === "sessions"
+              ? this.renderSessionDetail()
+              : !has_selection
+                ? !this.requests.length
+                  ? this.renderEmptyDetail()
+                  : guard([this.requests, this.timezone], () =>
                       renderRequestSnapshot(
                         this.requests,
                         this.timezone,
                         (request) => this.jumpToRequest(request, true),
                       ),
                     )
-                  : html`
-                      <request-detail-view
-                        .detail=${this.selected_request_detail}
-                        .summary=${this.selected_request}
-                        .state=${this.request_detail_state}
-                        .error_message=${this.request_detail_error}
-                        .active_tab=${this.active_detail_tab}
-                        .timezone=${this.timezone}
-                        @detail-retry=${this.retryRequestDetail}
-                        @detail-close=${() => void this.closeRequestDetail()}
-                        @detail-tab-change=${(event: Event) => this.setDetailTab(eventDetail<DetailTab>(event))}
-                        @open-session=${(event: Event) => void this.openSession(eventDetail<string>(event))}
-                      ></request-detail-view>
-                    `
-            }
-          </article>
-        </section>
-      </div>
+                : html`
+                    <request-detail-view
+                      .detail=${this.selected_request_detail}
+                      .summary=${this.selected_request}
+                      .state=${this.request_detail_state}
+                      .error_message=${this.request_detail_error}
+                      .active_tab=${this.active_detail_tab}
+                      .timezone=${this.timezone}
+                      @detail-retry=${this.retryRequestDetail}
+                      @detail-close=${() => void this.closeRequestDetail()}
+                      @detail-tab-change=${(event: Event) => this.setDetailTab(eventDetail<DetailTab>(event))}
+                      @open-session=${(event: Event) => void this.openSession(eventDetail<string>(event))}
+                    ></request-detail-view>
+                  `
+          }
+        </article>
+      </section>
     `;
   }
 }

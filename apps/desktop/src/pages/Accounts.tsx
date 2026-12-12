@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import { useRef, useState } from "react";
 import {
   ChevronDown,
@@ -36,16 +37,31 @@ function hasChanges(account: AccountSummary, draft?: AccountDraft) {
   );
 }
 
-export function Accounts() {
+export function useAccountDirectory() {
   const accounts = useResource(api.accounts);
-  const directory = useRef<HTMLDivElement>(null);
   const [selected, setSelected] = useState<{
     id: string;
     tab: AccountTab;
   } | null>(null);
+  const [message, setMessage] = useState("");
+  function open(id: string, tab: AccountTab) {
+    setMessage("");
+    setSelected({ id, tab });
+  }
+  return { accounts, selected, setSelected, open, message, setMessage };
+}
+export type AccountDirectory = ReturnType<typeof useAccountDirectory>;
+
+export function Accounts({
+  directory_state,
+}: {
+  directory_state: AccountDirectory;
+}) {
+  const { accounts, selected, setSelected, open, message, setMessage } =
+    directory_state;
+  const directory = useRef<HTMLDivElement>(null);
   const [adding, setAdding] = useState(false);
   const [working, setWorking] = useState(false);
-  const [message, setMessage] = useState("");
   const [search, setSearch] = useState("");
   const [provider_filter, setProviderFilter] = useState("");
   const [activation_filter, setActivationFilter] = useState<
@@ -302,41 +318,41 @@ export function Accounts() {
           total_count={all_accounts.length}
           draft_ids={draft_ids}
           working={working}
-          onOpen={(id, tab) => {
-            setMessage("");
-            setSelected({ id, tab });
-          }}
+          onOpen={open}
         />
       )}
-      {account && selected && (
-        <Modal
-          title={account.label || account.id}
-          description={`${account.provider} · ${account.username || account.id}`}
-          class_name="account-panel"
-          return_focus={directory}
-          busy={working}
-          onClose={() => setSelected(null)}
-        >
-          <AccountDetails
-            key={account.id}
-            initial_tab={selected.tab}
-            account={account}
-            working={working}
-            message={message}
-            load_error={accounts.error}
-            draft={
-              drafts.get(account.id) ?? {
-                label: account.label ?? "",
-                activation: activationOf(account),
+      {account &&
+        selected &&
+        createPortal(
+          <Modal
+            title={account.label || account.id}
+            description={`${account.provider} · ${account.username || account.id}`}
+            class_name="account-panel"
+            return_focus={directory}
+            busy={working}
+            onClose={() => setSelected(null)}
+          >
+            <AccountDetails
+              key={account.id}
+              initial_tab={selected.tab}
+              account={account}
+              working={working}
+              message={message}
+              load_error={accounts.error}
+              draft={
+                drafts.get(account.id) ?? {
+                  label: account.label ?? "",
+                  activation: activationOf(account),
+                }
               }
-            }
-            onDraftChange={(draft) => updateDraft(account.id, draft)}
-            onSaved={saved}
-            onChecked={accounts.refresh}
-            onBusyChange={setWorking}
-          />
-        </Modal>
-      )}
+              onDraftChange={(draft) => updateDraft(account.id, draft)}
+              onSaved={saved}
+              onChecked={accounts.refresh}
+              onBusyChange={setWorking}
+            />
+          </Modal>,
+          document.body,
+        )}
     </div>
   );
 }

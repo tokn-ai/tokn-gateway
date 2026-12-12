@@ -1,6 +1,10 @@
 import { strict as assert } from "node:assert";
 import { formatMilliseconds, requestKey, requestOutcome } from "./format";
-import { loadedRequestSummary, requestTimeline } from "./request-timeline";
+import {
+  investigationTarget,
+  loadedRequestSummary,
+  requestTimeline,
+} from "./request-timeline";
 import type { RequestSummary } from "./types";
 
 function row(ts: number, fields: Partial<RequestSummary> = {}): RequestSummary {
@@ -36,6 +40,9 @@ const failure = row(59_000, {
 });
 const earlier = row(58_990, { request_error: "timed out" });
 const earliest = row(0);
+assert.equal(investigationTarget([]), undefined);
+assert.equal(investigationTarget([latest, earliest]), latest);
+assert.equal(investigationTarget([latest, failure, earlier]), failure);
 const timeline = requestTimeline(
   [latest, failure, earlier, earliest],
   requestKey(earliest),

@@ -24,6 +24,20 @@ import {
   readRequestClassification,
 } from "./request-classification";
 
+const reason: Record<string, string> = {
+  400: "Bad request",
+  401: "Unauthorized",
+  403: "Forbidden",
+  404: "Not found",
+  408: "Request timeout",
+  413: "Content too large",
+  429: "Too many requests",
+  500: "Internal server error",
+  502: "Bad gateway",
+  503: "Service unavailable",
+  504: "Gateway timeout",
+};
+
 const DETAIL_TABS: { id: DetailTab; label: string }[] = [
   { id: "overview", label: "Overview" },
   { id: "client", label: "Client" },
@@ -193,6 +207,8 @@ export class RequestDetailView extends LitElement {
       ["Storage day", this.detail?.day],
       ["Endpoint", request.endpoint],
       ["Streaming", stream],
+      ["Provider", request.provider_id ?? this.summary?.provider_id],
+      ["Account", request.account_id ?? this.summary?.account_id],
     ];
     if (classification) {
       metadata.push(
@@ -413,33 +429,43 @@ export class RequestDetailView extends LitElement {
   }
 
   private renderSummary(request: Record<string, unknown>) {
-    const latency = nestedValue(request, "ctx_json", "latency_ms");
-    const fields = [
-      ["Model", stringField(request, "model") ?? this.summary?.model],
-      [
-        "Provider",
-        stringField(request, "provider_id") ?? this.summary?.provider_id,
-      ],
-      [
-        "Account",
-        stringField(request, "account_id") ?? this.summary?.account_id,
-      ],
-      [
-        "Latency",
-        typeof latency === "number" ? formatMilliseconds(latency) : latency,
-      ],
-    ];
+    const elapsed = nestedValue(request, "ctx_json", "latency_ms");
+    const first = nestedValue(request, "ctx_json", "latency_header_ms");
+    const percent =
+      typeof elapsed === "number" &&
+      elapsed > 0 &&
+      typeof first === "number" &&
+      first >= 0 &&
+      first <= elapsed
+        ? (first / elapsed) * 100
+        : undefined;
     return html`
-      <dl class="request-summary">
-        ${fields.map(
-          ([label, value]) => html`
-            <div>
-              <dt>${label}</dt>
-              <dd title=${displayValue(value)}>${displayValue(value)}</dd>
-            </div>
-          `,
-        )}
-      </dl>
+      <section class="request-summary" aria-label="Response timing">
+        <span
+          >First response
+          <strong
+            >${formatMilliseconds(typeof first === "number" ? first : undefined)}</strong
+          ></span
+        >
+        ${
+          percent === undefined
+            ? nothing
+            : html`
+                <div
+                  class="timing-track"
+                  title="First response as a share of total time"
+                >
+                  <span style=${`width:${percent}%`}></span>
+                </div>
+              `
+        }
+        <span
+          >Total
+          <strong
+            >${formatMilliseconds(typeof elapsed === "number" ? elapsed : undefined)}</strong
+          ></span
+        >
+      </section>
     `;
   }
 
@@ -522,6 +548,22 @@ export class RequestDetailView extends LitElement {
         null,
     });
     const timestamp = numberField(request, "ts") ?? this.summary?.ts;
+    const model = stringField(request, "model") ?? this.summary?.model;
+    const provider_status =
+      numberField(request, "outbound_resp_status") ??
+      this.summary?.outbound_resp_status;
+    const failed = outcome.tone === "error";
+    const provider_failed = provider_status != null && provider_status >= 400;
+    const title = failed
+      ? (reason[outcome.label] ?? "Request failed")
+      : model || endpoint;
+    const failure_message =
+      error ||
+      (provider_failed
+        ? `The provider returned HTTP ${provider_status}.`
+        : outcome.label === "ERR"
+          ? "An error was recorded without a response status."
+          : `The gateway recorded HTTP ${outcome.label}.`);
     return html`
       <section class="detail-content">
         <header class="detail-header">
@@ -533,14 +575,10 @@ export class RequestDetailView extends LitElement {
             ← Requests
           </button>
           <div class="detail-title">
-            <div class="detail-outcome">
-              <span class="status ${outcome.tone}" title=${outcome.title}
-                >${outcome.label}</span
-              >
+            <div class="exchange-meta">
               ${timestamp !== undefined ? html`<time>${formatTimestamp(timestamp, this.timezone)}${this.timezone === "utc" ? " UTC" : ""}</time>` : nothing}
+              <span title=${request_id}>${request_id}</span>
             </div>
-            <h2><span>${method}</span> ${endpoint}</h2>
-            <p class="muted" title=${request_id}>${request_id}</p>
           </div>
           <div class="detail-actions">
             ${
@@ -592,8 +630,33 @@ export class RequestDetailView extends LitElement {
               `
             : nothing
         }
+        <div class="exchange-heading">
+          <div class="detail-outcome">
+            <span class="status ${outcome.tone}" title=${outcome.title}
+              >${outcome.label}</span
+            >
+            <h2>${title}</h2>
+          </div>
+          <div class="exchange-path">
+            ${model && failed ? html`<strong>${model}</strong>` : nothing}
+            <code>${method} ${endpoint}</code>
+          </div>
+        </div>
+        ${
+          failed
+            ? html` <div class="request-error">
+                <div>${failure_message}</div>
+                <button
+                  type="button"
+                  @click=${() => this.selectTab(provider_failed ? "provider" : "client")}
+                >
+                  ${provider_failed ? "Inspect provider response" : "Inspect client response"}
+                  <span aria-hidden="true">→</span>
+                </button>
+              </div>`
+            : nothing
+        }
         ${this.renderSummary(request)}
-        ${error ? html`<div class="request-error" role="alert">${error}</div>` : nothing}
         <div
           class="detail-tabs"
           role="tablist"
@@ -611,7 +674,7 @@ export class RequestDetailView extends LitElement {
                 tabindex=${this.active_tab === tab.id ? "0" : "-1"}
                 @click=${() => this.selectTab(tab.id)}
               >
-                ${tab.label}
+                ${tab.id === "overview" && isLlmRequest(request) ? "Conversation" : tab.label}
               </button>
             `,
           )}

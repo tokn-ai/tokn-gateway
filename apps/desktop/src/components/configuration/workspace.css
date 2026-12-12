@@ -1,6 +1,6 @@
 .configuration-page {
   display: grid;
-  gap: 16px;
+  gap: 12px;
   min-width: 0;
   grid-template-columns: minmax(0, 1fr);
   container-type: inline-size;
@@ -23,46 +23,33 @@
 }
 
 .configuration-summary {
-  background: var(--ui-surface);
-  border: 1px solid var(--ui-border);
-  border-radius: 12px;
+  color: var(--ui-muted);
   font-size: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--ui-border);
 }
-
 .configuration-summary dl {
-  display: grid;
-  grid-template-columns: minmax(0, 1.5fr) minmax(185px, 1fr) minmax(
-      178px,
-      0.8fr
-    );
-  padding-block: 12px;
+  display: flex;
+  gap: 14px;
   margin: 0;
 }
-
-.configuration-summary dl > div {
-  min-width: 0;
-  padding-inline: 16px;
-}
-
-.configuration-summary dl > div + div {
-  border-inline-start: 1px solid var(--ui-border);
-}
-
+.configuration-summary dl > div,
 .configuration-summary dt {
   display: flex;
   align-items: center;
   gap: 6px;
-  color: var(--ui-muted);
-  line-height: 18px;
 }
-
+.configuration-summary dl > div:first-child {
+  min-width: 0;
+  margin-right: auto;
+}
+.configuration-summary dl > div + div {
+  flex-shrink: 0;
+}
 .configuration-summary dd {
-  margin: 4px 0 0;
-  font-size: 13px;
-  font-weight: 550;
-  overflow-wrap: anywhere;
+  min-width: 0;
+  margin: 0;
 }
-
 .configuration-summary .has-changes {
   color: var(--ui-warning);
 }
@@ -88,8 +75,7 @@
 
 .configuration-summary p {
   margin: 0;
-  padding: 8px 16px;
-  border-top: 1px solid var(--ui-border);
+  padding: 6px 0 0;
   color: var(--ui-accent);
   overflow-wrap: anywhere;
 }
@@ -165,6 +151,7 @@
   }
 
   .configuration-summary dl {
+    display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     row-gap: 10px;
   }

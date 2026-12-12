@@ -24,17 +24,48 @@ toolbar uses the same source.
 The desktop Rust crate has its own workspace and lockfile so headless gateway
 builds do not require WebKit/GTK or other desktop libraries.
 
-## What the app manages
+## Investigate an exchange
 
-- **Activity** opens first. Browse requests by UTC day, filter for errors,
-  or jump to the latest error or a model's latest request. The timeline and
-  summary cover only the requests loaded so far. Selecting a time interval
-  opens its latest error, or its latest request if there were no errors.
-  Inspect messages, tool definitions, headers and bodies, or switch to Sessions
-  to browse conversation trees and usage. History is read-only.
-- **Usage** shows request and token totals by model for the past 24 hours.
-  Choose a 7-day or 30-day chart, or view the 365-day calendar with current
-  and longest streaks. Select an active UTC day to open its request log.
+**Investigate** opens the latest failure among the loaded requests, or the
+newest request if none failed. An explicit request or session link takes
+precedence. Pick a UTC day, search, or jump to a time on the request timeline.
+The timeline and summary cover the entries loaded so far.
+
+1. Read the conversation, response timing and any error in the center.
+   Open the client or provider tab for headers and bodies. **Open session**
+   takes you to the corresponding conversation node when available.
+2. **Request path** shows the recorded provider, model and account.
+   Open **Status & quota** to check the account on demand. Changing an
+   account's active, fallback or disabled state affects every profile that
+   uses the account.
+3. Compare the recorded exchange with the saved policy. The app looks for
+   recorded identifiers or an unambiguous API path. When that information is
+   missing, choose a profile manually. **Edit policy** opens the corresponding
+   TOML section beside the conversation. A saved policy can differ from what
+   ran previously or what the gateway currently has loaded.
+4. Retry in the original tool. For a failure with a session ID, **Check for
+   later requests** looks for a newer entry in that session on the same UTC
+   day. It cannot establish whether a later request was a retry. History
+   stays read-only and the desktop app never resends a request.
+
+## Explore routing and trends
+
+- **Routing** maps saved profiles to routes, targets and account selections.
+  Select a shared route to see which profiles use it. Choose a profile to
+  copy its API address or jump to its source. Inspect model scores or edit
+  section-level TOML for defaults, profiles, routes, scores, retries and proxy
+  routing rules. Legacy configurations expose their corresponding sections.
+- **Trends** compares completed 7-day or 30-day UTC periods and includes a
+  365-day calendar. **Analyze errors** reads up to the newest 100 log entries
+  for the selected date. Open the day's errors in Investigate for details.
+  Model totals cover the past 24 hours. Selecting a model searches the
+  chosen UTC log day.
+
+## Manage the gateway
+
+Open these controls from the toolbar. Closing the panel returns to your
+previous workspace and selection.
+
 - **Gateway** shows the default API base URL, configured listeners, frontend
   process, registered workers, traffic weights and in-flight requests.
   Start and stop the gateway process owned by the app or reload the saved
@@ -54,29 +85,24 @@ builds do not require WebKit/GTK or other desktop libraries.
   failures clearly distinguish saved credentials from unapplied runtime changes.
   Token refreshes are persisted before quota probes, including when quota fails.
   Quota checks are on demand and report unsupported/unavailable separately from zero.
-- **Routing** shows how saved profiles connect to routes and targets.
-  Inspect model scores and the source of each setting.
-  Edit section-level TOML for the default policy, profiles, routes, scores, retries,
-  and proxy routing rules. Legacy configurations expose their corresponding sections.
 - **Configuration** provides controls and section-level TOML for listeners,
   providers and service settings. Stored credentials stay in their original locations.
 
-Routing and Configuration share a draft and saved-file revision. Both pages
-show which sections have unsaved edits. **Validate** checks the combined draft.
+The inline policy editor, Routing and Configuration share a draft and saved-file
+revision. **Validate** checks the combined draft.
 **Save all changes** uses a locked, atomic write that preserves untouched sections.
 If the file changes on disk, refresh can keep drafts for sections that are unchanged.
 **Apply to gateway** reloads the saved file through the gateway's private control
 socket. The app reports changes that require a restart and retains the saved file
 if reload fails.
 
-Activity reads live daily databases first. After pruning, it can browse
+Investigate reads live daily databases first. After pruning, it can browse
 Zstandard and XZ archives offline using private temporary SQLite snapshots.
-Opening Activity never creates or migrates a database. Its Lit components use
+Opening Investigate never creates or migrates a database. Its Lit components use
 isolated styles and native Tauri commands. They load headers and bodies on
 demand without running a separate inspector listener.
 
-Pages load on their first visit and retain their state and scroll position when
-switching pages. Use Command/Ctrl + 1 for Usage and Command/Ctrl + 2 for Activity.
+Use Command/Ctrl + 1 for Trends and Command/Ctrl + 2 for Investigate.
 Shortcuts 3 through 6 open Gateway, Accounts, Routing and Configuration in order.
 Shortcuts work when focus is outside an editor and no dialog is open.
 
@@ -140,12 +166,12 @@ TOKN_DESKTOP_TEST_GATEWAY="$(pwd)/../../target/debug/tokn-gateway" \
 ```
 
 `tokn-gateway inspect` and the standalone `tokn-router-inspect` crate have been
-removed. Use the desktop **Activity** screen instead. The inspector's existing
+removed. Use the desktop **Investigate** workspace instead. The inspector's existing
 frontend checks now run from this package; native tests are still run locally.
 UI navigation discards cancelled native query results; a database read already
 in progress finishes on a blocking worker rather than interrupting SQLite.
 
-Use the toolbar to collapse the sidebar. It also switches to icons in narrower
-windows. Appearance is at the bottom of the sidebar. System follows the operating
-system, while Light and Dark override it. The preference is saved locally and
-applies to every page.
+Use **Request context** in the toolbar to give the conversation more room.
+Appearance is at the top of the Gateway, Accounts and Configuration panels.
+System follows the operating system. Light and Dark override it. The preference
+is saved locally and applies to every workspace.
