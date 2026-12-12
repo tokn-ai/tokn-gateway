@@ -1,298 +1,231 @@
-import { useEffect, useRef, useState } from "react";
+import { useId, useState } from "react";
+import { Code2, List } from "lucide-react";
+import { ConfigurationPage } from "../components/configuration/ConfigurationPage";
+import { TomlEditor } from "../components/configuration/TomlEditor";
+import { ErrorMessage } from "../components/Feedback";
 import {
-  ArrowLeft,
-  ArrowRight,
-  FileCode2,
-  Info,
-  LoaderCircle,
-  RefreshCw,
-  Save,
-} from "lucide-react";
-import { api } from "../lib/tauri";
-import { useResource } from "../lib/useResource";
-import { Empty, ErrorMessage, PageHeading } from "../components/Feedback";
-import { Modal } from "../components/Modal";
-import { RoutingBrowser } from "../components/routing/RoutingBrowser";
-import { RoutingEditor } from "../components/routing/RoutingEditor";
+  RoutingBrowser,
+  isRoutingBrowseSection,
+  type RoutingSelection,
+} from "../components/routing/RoutingBrowser";
+import { useConfigurationWorkspace } from "../lib/configuration";
 import "./routing.css";
 
-type ApplyState = "unknown" | "pending" | "applied" | "unconfirmed";
+const section_details: Record<string, { label: string; description: string }> =
+  {
+    defaults: {
+      label: "Defaults",
+      description: "Choose the policy for the default API endpoint.",
+    },
+    profiles: {
+      label: "Profiles",
+      description: "Connect API paths and account selections to routes.",
+    },
+    routes: {
+      label: "Routes",
+      description: "Choose how requests reach providers and models.",
+    },
+    model_scores: {
+      label: "Model scores",
+      description: "Set provider preferences for exact model IDs and patterns.",
+    },
+    retry_policies: {
+      label: "Retries",
+      description: "Define shared retry policies for routes.",
+    },
+    bindings: {
+      label: "Proxy bindings",
+      description:
+        "Route decoded proxy requests. The first matching rule wins.",
+    },
+    connect_rules: {
+      label: "CONNECT rules",
+      description: "Control how the forward proxy handles CONNECT requests.",
+    },
+    pool: {
+      label: "Account pool",
+      description: "Configure account rotation and session affinity.",
+    },
+    agents: {
+      label: "Agent bindings",
+      description: "Choose a routing profile for each agent.",
+    },
+    model_families: {
+      label: "Model families",
+      description: "Group interchangeable models used in legacy routing.",
+    },
+  };
+
+const array_sections = new Set(["bindings", "connect_rules", "model_families"]);
+
+function sectionLabel(section: string) {
+  return array_sections.has(section) ? `[[${section}]]` : `[${section}]`;
+}
 
 export function Routing() {
-  const resource = useResource(api.routing);
-  const page = useRef<HTMLDivElement>(null);
-  const [draft, setDraft] = useState("");
-  const [operation, setOperation] = useState<"saving" | "applying" | null>(
-    null,
+  const { document, drafts, updateDraft, busy, loading } =
+    useConfigurationWorkspace();
+  const [selected_section, setSelectedSection] = useState("profiles");
+  const [selection, setSelection] = useState<RoutingSelection>();
+  const [queries, setQueries] = useState<Record<string, string>>({});
+  const [source_section, setSourceSection] = useState<string>();
+  const [editing, setEditing] = useState(false);
+  const heading_id = useId();
+
+  const sections = document?.sections.filter(
+    (section) => section.area === "routing",
   );
-  const [apply_state, setApplyState] = useState<ApplyState>("unknown");
-  const [error, setError] = useState("");
-  const [message, setMessage] = useState("");
-  const [view, setView] = useState<"browse" | "editor">("browse");
-  const [confirm_reload, setConfirmReload] = useState(false);
+  const section =
+    sections?.find((item) => item.id === selected_section) ?? sections?.[0];
+  const metadata = section && section_details[section.id];
+  const overview = document?.overview;
+  const browse_section =
+    section && isRoutingBrowseSection(section.id) ? section.id : null;
+  const can_browse = browse_section && overview;
+  const show_editor = editing || !can_browse;
+  const disabled = busy || loading;
 
-  useEffect(() => {
-    if (resource.data) {
-      setDraft(resource.data.routing_toml);
-    }
-  }, [resource.data]);
-
-  const dirty = !!resource.data && draft !== resource.data.routing_toml;
-  const busy = operation !== null;
-  const document = resource.data;
-  const editing = view === "editor";
-
-  useEffect(() => {
-    if (editing) page.current?.scrollIntoView({ block: "start" });
-  }, [editing]);
-
-  const status = (() => {
-    if (operation === "saving") return "Validating and saving…";
-    if (operation === "applying") return "Applying to gateway…";
-    if (resource.loading) return "Reading configuration…";
-    if (resource.error) return "Showing the last loaded policy";
-    if (dirty) return editing ? "Unsaved changes" : "Unsaved editor draft";
-    switch (apply_state) {
-      case "pending":
-        return "Saved to disk · ready to apply";
-      case "applied":
-        return message || "Gateway reloaded";
-      case "unconfirmed":
-        return "Saved to disk · apply unconfirmed";
-      case "unknown":
-        return "Saved configuration";
-    }
-  })();
-
-  async function save() {
-    if (!document || !dirty || busy || resource.loading) return;
-    setOperation("saving");
-    setError("");
-    setMessage("");
-    try {
-      resource.setData(await api.saveRouting(document, draft));
-      setApplyState("pending");
-    } catch (error) {
-      setError(String(error));
-    } finally {
-      setOperation(null);
-    }
+  function selectSection(id: string, next_selection?: RoutingSelection) {
+    setSelectedSection(id);
+    setSelection(next_selection);
+    if (next_selection) setQueries((previous) => ({ ...previous, [id]: "" }));
+    setEditing(false);
+    setSourceSection(undefined);
   }
 
-  async function apply() {
-    if (!document || dirty || busy || resource.loading || resource.error)
-      return;
-    setOperation("applying");
-    setError("");
-    setMessage("");
-    try {
-      setMessage(await api.reload());
-      setApplyState("applied");
-    } catch (error) {
-      setApplyState("unconfirmed");
-      setError(String(error));
-    } finally {
-      setOperation(null);
-    }
-  }
-
-  async function readFromDisk() {
-    if (busy || resource.loading) return;
-    setError("");
-    setMessage("");
-    setApplyState("unknown");
-    await resource.refresh();
+  function editSection(id: string, source?: string) {
+    setSelectedSection(id);
+    setSourceSection(source);
+    setEditing(true);
   }
 
   return (
-    <div className="routing-page" ref={page}>
-      <PageHeading title="Routing">
-        <div className="actions routing-page-actions">
-          <button
-            type="button"
-            className="routing-refresh"
-            disabled={busy || resource.loading}
-            aria-label="Reload configuration from disk"
-            title="Reload configuration from disk"
-            onClick={() =>
-              dirty ? setConfirmReload(true) : void readFromDisk()
-            }
-          >
-            <RefreshCw size={15} aria-hidden="true" />
-          </button>
-          {document && (
-            <button
-              type="button"
-              disabled={busy || resource.loading}
-              onClick={() => setView(editing ? "browse" : "editor")}
-            >
-              {editing ? (
-                <ArrowLeft size={15} aria-hidden="true" />
-              ) : (
-                <FileCode2 size={15} aria-hidden="true" />
-              )}
-              {editing ? "Browse policy" : dirty ? "Open draft" : "Edit policy"}
-            </button>
-          )}
-        </div>
-      </PageHeading>
-
-      <ErrorMessage error={error || resource.error} />
-
-      {!!document?.overlay_paths.length && (
-        <details className="routing-overlay">
-          <summary>
-            <Info size={15} aria-hidden="true" />
-            {document.overlay_paths.length}{" "}
-            {document.overlay_paths.length === 1
-              ? "fragment can"
-              : "fragments can"}{" "}
-            override this policy
-          </summary>
-          <p>
-            The editor changes the primary file. Fragments may override its
-            profiles and model scores.
-          </p>
-          <ul>
-            {document.overlay_paths.map((path) => (
-              <li key={path}>
-                <code>{path}</code>
-              </li>
+    <ConfigurationPage title="Routing">
+      {document && section && (
+        <div className="routing-workspace">
+          <nav className="routing-sections" aria-label="Routing sections">
+            {sections?.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                aria-current={item.id === section.id ? "true" : undefined}
+                onClick={() => selectSection(item.id)}
+              >
+                <span>{section_details[item.id]?.label ?? item.id}</span>
+                {drafts[item.id] !== undefined &&
+                  drafts[item.id] !== item.toml && <small>Draft</small>}
+              </button>
             ))}
-          </ul>
-        </details>
-      )}
-      {document ? (
-        <>
-          <div className="routing-save-bar">
-            <div className="routing-save-state" role="status">
-              <span
-                className={`routing-state-dot ${dirty || apply_state === "pending" || apply_state === "unconfirmed" ? "routing-state-pending" : apply_state === "applied" ? "routing-state-applied" : ""}`}
-                aria-hidden="true"
-              />
-              {status}
-            </div>
-            <div className="routing-save-actions">
-              {editing && (
+          </nav>
+
+          <section className="routing-section" aria-labelledby={heading_id}>
+            <header className="routing-section-heading">
+              <div>
+                <h2 id={heading_id}>{metadata?.label ?? section.id}</h2>
+                {metadata && <p>{metadata.description}</p>}
+              </div>
+              {can_browse && (
                 <button
                   type="button"
-                  className={dirty ? "primary" : ""}
-                  disabled={busy || !dirty || resource.loading}
-                  onClick={() => void save()}
+                  className="routing-view-button"
+                  disabled={disabled}
+                  onClick={() => {
+                    if (show_editor) {
+                      setEditing(false);
+                      setSourceSection(undefined);
+                    } else {
+                      editSection(section.id);
+                    }
+                  }}
                 >
-                  {operation === "saving" ? (
-                    <LoaderCircle
-                      size={15}
-                      className="routing-spinning"
-                      aria-hidden="true"
-                    />
+                  {show_editor ? (
+                    <List size={15} aria-hidden="true" />
                   ) : (
-                    <Save size={15} aria-hidden="true" />
+                    <Code2 size={15} aria-hidden="true" />
                   )}
-                  {operation === "saving" ? "Saving…" : "Validate & save"}
+                  {show_editor
+                    ? "Browse saved policy"
+                    : drafts[section.id] !== undefined &&
+                        drafts[section.id] !== section.toml
+                      ? "Open draft"
+                      : "Edit TOML"}
                 </button>
               )}
-              <button
-                type="button"
-                className={!dirty && apply_state === "pending" ? "primary" : ""}
-                disabled={busy || dirty || resource.loading || !!resource.error}
-                onClick={() => void apply()}
-              >
-                {operation === "applying" ? (
-                  <LoaderCircle
-                    size={15}
-                    className="routing-spinning"
-                    aria-hidden="true"
-                  />
-                ) : (
-                  <ArrowRight size={15} aria-hidden="true" />
+            </header>
+
+            {browse_section && !overview && document.overview_error && (
+              <ErrorMessage error={document.overview_error} />
+            )}
+
+            {show_editor ? (
+              <div className="routing-source-editor">
+                <div className="routing-source-context">
+                  <code>
+                    {source_section
+                      ? `[${source_section}]`
+                      : sectionLabel(section.id)}
+                  </code>
+                  {!section.present && (
+                    <span>Absent from the saved configuration</span>
+                  )}
+                </div>
+                {section.protected_paths.length > 0 && (
+                  <p>Protected values are preserved when you save.</p>
                 )}
-                {operation === "applying" ? "Applying…" : "Apply to gateway"}
-              </button>
-            </div>
-          </div>
-          <div hidden={editing}>
-            {document.overview ? (
-              <RoutingBrowser
-                overview={document.overview}
-                schema={document.schema}
-                config_path={document.config_path}
-                disabled={busy || resource.loading}
-                onEdit={() => setView("editor")}
-              />
-            ) : (
-              <div className="routing-overview-unavailable">
-                <h2>Routing summary unavailable</h2>
-                <p>Correct and save the policy to rebuild this list.</p>
-                <ErrorMessage
-                  error={
-                    document.overview_error ||
-                    "The saved policy could not be summarized."
+                <TomlEditor
+                  label={`${metadata?.label ?? section.id} TOML`}
+                  value={drafts[section.id] ?? section.toml}
+                  onChange={(value) => updateDraft(section.id, value)}
+                  disabled={disabled}
+                  focus_key={
+                    editing ? (source_section ?? section.id) : undefined
                   }
                 />
-                <button type="button" onClick={() => setView("editor")}>
-                  Edit policy
-                </button>
               </div>
+            ) : (
+              overview &&
+              browse_section && (
+                <RoutingBrowser
+                  key={browse_section}
+                  section={browse_section}
+                  overview={overview}
+                  schema={document.schema}
+                  config_path={document.config_path}
+                  disabled={disabled}
+                  query={queries[browse_section] ?? ""}
+                  onQueryChange={(value) =>
+                    setQueries((previous) => ({
+                      ...previous,
+                      [browse_section]: value,
+                    }))
+                  }
+                  selection={selection}
+                  onSelect={setSelection}
+                  onFollow={selectSection}
+                  onEdit={editSection}
+                />
+              )
             )}
-          </div>
-          <div hidden={!editing}>
-            <RoutingEditor
-              document={document}
-              draft={draft}
-              visible={editing}
-              disabled={busy || resource.loading}
-              onChange={(value) => {
-                setDraft(value);
-                setMessage("");
-              }}
-            />
-          </div>
-        </>
-      ) : (
-        <Empty>
-          {resource.loading ? (
-            <span className="routing-loading" role="status">
-              <LoaderCircle
-                size={17}
-                className="routing-spinning"
-                aria-hidden="true"
-              />
-              Loading routing configuration…
-            </span>
-          ) : (
-            <button type="button" onClick={() => void readFromDisk()}>
-              <RefreshCw size={15} aria-hidden="true" /> Try again
-            </button>
-          )}
-        </Empty>
+
+            {document.overlay_paths.length > 0 && (
+              <details className="routing-fragments">
+                <summary>Legacy configuration fragments</summary>
+                <p>
+                  Fragments can supply profiles, agent bindings, and model
+                  scores.
+                </p>
+                <ul>
+                  {document.overlay_paths.map((path) => (
+                    <li key={path}>
+                      <code>{path}</code>
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
+          </section>
+        </div>
       )}
-      {confirm_reload && (
-        <Modal
-          title="Reload routing configuration?"
-          onClose={() => setConfirmReload(false)}
-        >
-          <p className="routing-confirm-description">
-            This replaces your unsaved routing draft with the file on disk. Your
-            draft is kept if the file cannot be read.
-          </p>
-          <div className="actions routing-confirm-actions">
-            <button type="button" onClick={() => setConfirmReload(false)}>
-              Keep editing
-            </button>
-            <button
-              type="button"
-              className="danger"
-              onClick={() => {
-                setConfirmReload(false);
-                void readFromDisk();
-              }}
-            >
-              Discard draft & reload
-            </button>
-          </div>
-        </Modal>
-      )}
-    </div>
+    </ConfigurationPage>
   );
 }

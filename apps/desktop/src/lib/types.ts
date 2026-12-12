@@ -33,19 +33,42 @@ export interface DailyActivity {
   day: string;
   requests: number;
 }
-export interface RoutingDocument {
-  config_path: string;
-  revision: string;
-  routing_toml: string;
-  schema: string;
-  overlay_paths: string[];
-  overview: RoutingOverview | null;
-  overview_error: string | null;
-}
 export interface RoutingOverview {
   profiles: RoutingProfileSummary[];
   routes: RoutingRouteSummary[];
-  model_score_count: number;
+  model_scores: {
+    pattern: string;
+    section: string;
+    scores: { provider: string; score: number; source: RoutingSource }[];
+  }[];
+}
+export interface ConfigDocument {
+  config_path: string;
+  revision: string;
+  fragment_revision: string;
+  schema: "v2" | "legacy";
+  overlay_paths: string[];
+  sections: ConfigSection[];
+  overview: RoutingOverview | null;
+  overview_error: string | null;
+}
+export interface ConfigSection {
+  id: string;
+  area: "routing" | "configuration";
+  toml: string;
+  present: boolean;
+  protected_paths: string[];
+  fields: ConfigField[];
+}
+export interface ConfigField {
+  path: string[];
+  label: string;
+  kind: "boolean" | "integer" | "text";
+  value: string | null;
+}
+export interface ConfigEdit {
+  section: string;
+  toml: string;
 }
 export interface RoutingSource {
   path: string;

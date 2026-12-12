@@ -1,12 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import {
-  ArrowRight,
-  ChevronRight,
-  FileCode2,
-  GitBranch,
-  Search,
-} from "lucide-react";
-import { Modal } from "../Modal";
+import { useEffect, useId, useRef } from "react";
+import { ArrowRight, ChevronRight, Code2, Search } from "lucide-react";
 import type {
   RoutingOverview,
   RoutingProfileSummary,
@@ -16,455 +9,496 @@ import type {
 } from "../../lib/types";
 import "./RoutingBrowser.css";
 
+type BrowseSection = "defaults" | "profiles" | "routes" | "model_scores";
+type ModelScoreRule = RoutingOverview["model_scores"][number];
+
+export interface RoutingSelection {
+  key: string;
+  focus_detail?: boolean;
+}
+
+type Entry =
+  | { kind: "profile"; key: string; profile: RoutingProfileSummary }
+  | { kind: "route"; key: string; route: RoutingRouteSummary }
+  | { kind: "model_score"; key: string; rule: ModelScoreRule };
+
 interface RoutingBrowserProps {
+  section: BrowseSection;
   overview: RoutingOverview;
   schema: string;
   config_path: string;
   disabled: boolean;
-  onEdit: () => void;
+  query: string;
+  onQueryChange: (query: string) => void;
+  selection?: RoutingSelection;
+  onSelect: (selection: RoutingSelection) => void;
+  onFollow: (
+    section: "profiles" | "routes",
+    selection: RoutingSelection,
+  ) => void;
+  onEdit: (section: BrowseSection, source?: string) => void;
 }
 
-type Selection = { kind: "profile" | "route"; key: string };
-type BrowserTab = "profiles" | "routes";
+const section_names: Record<BrowseSection, string> = {
+  defaults: "defaults",
+  profiles: "profiles",
+  routes: "routes",
+  model_scores: "model scores",
+};
 
-function resourceKey(resource: { id: string; source: RoutingSource }) {
-  return JSON.stringify([
-    resource.source.path,
-    resource.source.section,
-    resource.id,
-  ]);
+export function isRoutingBrowseSection(
+  section: string,
+): section is BrowseSection {
+  return Object.prototype.hasOwnProperty.call(section_names, section);
+}
+
+function entryKey(
+  kind: "profile" | "route",
+  item: { id: string; source: RoutingSource },
+) {
+  return JSON.stringify([kind, item.id, item.source.path, item.source.section]);
+}
+
+function profileEntry(profile: RoutingProfileSummary): Entry {
+  return { kind: "profile", key: entryKey("profile", profile), profile };
+}
+
+function routeEntry(route: RoutingRouteSummary): Entry {
+  return { kind: "route", key: entryKey("route", route), route };
+}
+
+function entriesFor(
+  section: BrowseSection,
+  overview: RoutingOverview,
+): Entry[] {
+  switch (section) {
+    case "defaults":
+      return [
+        ...overview.profiles
+          .filter(({ source }) => source.section === "defaults")
+          .map(profileEntry),
+        ...overview.routes
+          .filter(({ source }) => source.section === "defaults")
+          .map(routeEntry),
+      ];
+    case "profiles":
+      return overview.profiles.map(profileEntry);
+    case "routes":
+      return overview.routes.map(routeEntry);
+    case "model_scores":
+      return overview.model_scores.map((rule) => ({
+        kind: "model_score",
+        key: `model_score:${rule.pattern}`,
+        rule,
+      }));
+  }
+}
+
+function fileName(path: string) {
+  return path.split(/[\\/]/).at(-1) || path;
 }
 
 function displayKind(kind: string) {
   return kind.replaceAll("_", " ");
 }
 
-function sectionLabel(section: string) {
-  return section.startsWith("[") ? section : `[${section}]`;
+function entryTitle(entry: Entry, section: BrowseSection) {
+  switch (entry.kind) {
+    case "profile":
+      return section === "defaults" ? "Default profile" : entry.profile.id;
+    case "route":
+      return section === "defaults" ? "Default route" : entry.route.id;
+    case "model_score":
+      return entry.rule.pattern;
+  }
 }
 
-function sourceLabel(source: RoutingSource, config_path: string) {
-  if (source.path !== config_path) return "Read-only fragment";
-  if (source.generated) return `Generated from ${sectionLabel(source.section)}`;
-  return sectionLabel(source.section);
+function entrySubtitle(entry: Entry, config_path: string) {
+  if (entry.kind === "model_score") {
+    const providers = entry.rule.scores.map(({ provider }) => provider);
+    return providers.length ? providers.join(", ") : "No provider scores";
+  }
+  const item = entry.kind === "profile" ? entry.profile : entry.route;
+  if (item.source.path !== config_path)
+    return `Fragment · ${fileName(item.source.path)}`;
+  if (item.source.generated) return "From defaults";
+  return entry.kind === "profile"
+    ? (entry.profile.api_path ?? "No API path")
+    : entry.route.target;
 }
 
-function matchesSearch(
-  values: (string | null)[],
-  fields: RoutingSummaryField[],
-  query: string,
+function searchValues(
+  entry: Entry,
+  section: BrowseSection,
+  config_path: string,
 ) {
-  return [...values, ...fields.flatMap((field) => [field.label, field.value])]
-    .join(" ")
-    .toLowerCase()
-    .includes(query);
+  const common = [
+    entryTitle(entry, section),
+    entrySubtitle(entry, config_path),
+  ];
+  if (entry.kind === "model_score") {
+    return [
+      ...common,
+      entry.rule.section,
+      ...entry.rule.scores.flatMap(({ provider, score, source }) => [
+        provider,
+        score,
+        source.path,
+      ]),
+    ];
+  }
+
+  const item = entry.kind === "profile" ? entry.profile : entry.route;
+  const links =
+    entry.kind === "profile"
+      ? [
+          entry.profile.route_id,
+          entry.profile.route_kind,
+          entry.profile.api_path,
+        ]
+      : [entry.route.kind, entry.route.target, ...entry.route.used_by];
+  return [
+    ...common,
+    item.source.section,
+    item.source.path,
+    ...links,
+    ...item.fields.flatMap(({ label, value }) => [label, value]),
+  ];
+}
+
+export function RoutingBrowser({
+  section,
+  overview,
+  schema,
+  config_path,
+  disabled,
+  query,
+  onQueryChange,
+  selection,
+  onSelect,
+  onFollow,
+  onEdit,
+}: RoutingBrowserProps) {
+  const heading = useRef<HTMLHeadingElement>(null);
+  const detail_id = useId();
+  const section_name = section_names[section];
+  const search = query.trim().toLowerCase();
+  const entries = entriesFor(section, overview);
+  const visible = search
+    ? entries.filter((entry) =>
+        searchValues(entry, section, config_path)
+          .join(" ")
+          .toLowerCase()
+          .includes(search),
+      )
+    : entries;
+  const current =
+    visible.find(({ key }) => key === selection?.key) ?? visible[0];
+
+  useEffect(() => {
+    if (selection?.focus_detail && selection.key === current?.key) {
+      heading.current?.focus();
+    }
+  }, [selection, current?.key]);
+
+  return (
+    <div className="routing-browser">
+      {entries.length > 0 && section !== "defaults" && (
+        <div className="routing-browser-toolbar">
+          <label className="routing-browser-search">
+            <Search size={15} aria-hidden="true" />
+            <input
+              type="search"
+              aria-label={`Search ${section_name}`}
+              placeholder={`Search ${section_name}…`}
+              value={query}
+              onChange={(event) => onQueryChange(event.target.value)}
+            />
+          </label>
+          <span className="routing-result-count" role="status">
+            {visible.length === entries.length
+              ? entries.length
+              : `${visible.length} of ${entries.length}`}{" "}
+            {entries.length === 1 ? section_name.slice(0, -1) : section_name}
+          </span>
+        </div>
+      )}
+      {current ? (
+        <div className="routing-browser-split">
+          <ul
+            className="routing-browser-rows"
+            aria-label={`Saved ${section_name}`}
+          >
+            {visible.map((entry) => (
+              <li key={entry.key}>
+                <button
+                  type="button"
+                  className="routing-browser-row"
+                  aria-pressed={current.key === entry.key}
+                  onClick={() => onSelect({ key: entry.key })}
+                >
+                  <span>
+                    <strong>{entryTitle(entry, section)}</strong>
+                    <small>{entrySubtitle(entry, config_path)}</small>
+                  </span>
+                  <ChevronRight size={15} aria-hidden="true" />
+                </button>
+              </li>
+            ))}
+          </ul>
+          <section
+            className="routing-browser-detail"
+            aria-labelledby={detail_id}
+          >
+            <h3 ref={heading} id={detail_id} tabIndex={-1}>
+              {entryTitle(current, section)}
+            </h3>
+            {current.kind === "model_score" ? (
+              <ModelScoreDetails
+                rule={current.rule}
+                config_path={config_path}
+                disabled={disabled}
+                onEdit={onEdit}
+              />
+            ) : (
+              <PolicyDetails
+                entry={current}
+                overview={overview}
+                is_v2={schema === "v2"}
+                config_path={config_path}
+                disabled={disabled}
+                onEdit={onEdit}
+                onFollow={onFollow}
+              />
+            )}
+          </section>
+        </div>
+      ) : (
+        <div className="routing-browser-empty">
+          <h3>
+            {search
+              ? `No ${section_name} match`
+              : `No ${section_name} configured`}
+          </h3>
+          <button
+            type="button"
+            disabled={disabled && !search}
+            onClick={() => (search ? onQueryChange("") : onEdit(section))}
+          >
+            {search ? "Clear search" : "Edit TOML"}
+          </button>
+        </div>
+      )}
+    </div>
+  );
 }
 
 function SummaryFields({ fields }: { fields: RoutingSummaryField[] }) {
   return (
     <dl className="routing-browser-facts">
-      {fields.map((field, index) => (
-        <div key={`${field.label}-${index}`}>
-          <dt>{field.label}</dt>
-          <dd>{field.value || "Not specified"}</dd>
+      {fields.map(({ label, value }) => (
+        <div key={label}>
+          <dt>{label}</dt>
+          <dd>{value || "Not specified"}</dd>
         </div>
       ))}
     </dl>
   );
 }
 
-export function RoutingBrowser({
+function PolicyDetails({
+  entry,
   overview,
-  schema,
-  config_path,
-  disabled,
-  onEdit,
-}: RoutingBrowserProps) {
-  const directory = useRef<HTMLDivElement>(null);
-  const [active_tab, setActiveTab] = useState<BrowserTab>("profiles");
-  const [query, setQuery] = useState("");
-  const [selected, setSelected] = useState<Selection | null>(null);
-  const is_v2 = schema === "v2";
-  const tab = is_v2 ? active_tab : "profiles";
-  const search = query.trim().toLowerCase();
-  const profiles = overview.profiles.filter((profile) =>
-    matchesSearch(
-      [
-        profile.id,
-        profile.route_id,
-        profile.route_kind,
-        profile.api_path,
-        profile.source.section,
-        profile.source.path,
-      ],
-      profile.fields,
-      search,
-    ),
-  );
-  const routes = overview.routes.filter((route) =>
-    matchesSearch(
-      [
-        route.id,
-        route.kind,
-        route.target,
-        route.source.section,
-        route.source.path,
-        ...route.used_by,
-      ],
-      route.fields,
-      search,
-    ),
-  );
-  const profile =
-    selected?.kind === "profile"
-      ? overview.profiles.find((item) => resourceKey(item) === selected.key)
-      : undefined;
-  const route =
-    selected?.kind === "route" && is_v2
-      ? overview.routes.find((item) => resourceKey(item) === selected.key)
-      : undefined;
-  const linked_route = profile?.route_id
-    ? overview.routes.find((item) => item.id === profile.route_id)
-    : undefined;
-  const detail = profile ?? route;
-  const source = detail?.source;
-  const can_edit = source?.path === config_path;
-  const visible_count = tab === "profiles" ? profiles.length : routes.length;
-  const total_count =
-    tab === "profiles" ? overview.profiles.length : overview.routes.length;
-
-  useEffect(() => {
-    if (selected && !detail) setSelected(null);
-  }, [selected, detail]);
-
-  function edit() {
-    setSelected(null);
-    onEdit();
-  }
-
-  return (
-    <div className="routing-browser" ref={directory} tabIndex={-1}>
-      <div className="routing-browser-toolbar">
-        {is_v2 ? (
-          <div
-            className="routing-browser-tabs"
-            role="group"
-            aria-label="Routing resource type"
-          >
-            {(["profiles", "routes"] as const).map((item) => (
-              <button
-                type="button"
-                key={item}
-                aria-pressed={tab === item}
-                disabled={disabled}
-                onClick={() => setActiveTab(item)}
-              >
-                {item === "profiles" ? "Profiles" : "Routes"}
-              </button>
-            ))}
-          </div>
-        ) : (
-          <h2 className="routing-browser-legacy-heading">Profiles</h2>
-        )}
-        <label className="routing-browser-search">
-          <Search size={15} aria-hidden="true" />
-          <input
-            type="search"
-            aria-label={`Search ${tab}`}
-            placeholder={`Search ${tab}…`}
-            value={query}
-            disabled={disabled}
-            onChange={(event) => setQuery(event.target.value)}
-          />
-        </label>
-      </div>
-      <section
-        className="routing-browser-directory"
-        aria-label={`Saved ${tab}`}
-      >
-        {visible_count === 0 ? (
-          <div className="routing-browser-empty">
-            {search ? (
-              <Search size={22} strokeWidth={1.5} aria-hidden="true" />
-            ) : (
-              <GitBranch size={22} strokeWidth={1.5} aria-hidden="true" />
-            )}
-            <h3>{search ? `No ${tab} match` : `No ${tab} configured`}</h3>
-            <p>
-              {search
-                ? "Try a name, endpoint, provider, or route."
-                : tab === "routes"
-                  ? "Define a route, then reference it from a profile."
-                  : "Add a profile to define a routing policy."}
-            </p>
-            <button
-              type="button"
-              disabled={disabled}
-              onClick={search ? () => setQuery("") : edit}
-            >
-              {search ? "Clear search" : "Edit policy"}
-            </button>
-          </div>
-        ) : (
-          <>
-            <div className="routing-browser-columns" aria-hidden="true">
-              <span>{tab === "profiles" ? "Profile" : "Route"}</span>
-              <span>
-                {tab === "profiles" ? (is_v2 ? "Route" : "Mode") : "Target"}
-              </span>
-              <span>{tab === "profiles" ? "API path" : "Used by"}</span>
-              <span />
-            </div>
-            <ul className="routing-browser-rows">
-              {tab === "profiles"
-                ? profiles.map((item) => (
-                    <ProfileRow
-                      key={resourceKey(item)}
-                      profile={item}
-                      is_v2={is_v2}
-                      config_path={config_path}
-                      disabled={disabled}
-                      onOpen={() =>
-                        setSelected({ kind: "profile", key: resourceKey(item) })
-                      }
-                    />
-                  ))
-                : routes.map((item) => (
-                    <RouteRow
-                      key={resourceKey(item)}
-                      route={item}
-                      config_path={config_path}
-                      disabled={disabled}
-                      onOpen={() =>
-                        setSelected({ kind: "route", key: resourceKey(item) })
-                      }
-                    />
-                  ))}
-            </ul>
-          </>
-        )}
-        <footer className="routing-browser-directory-footer">
-          <span>
-            {visible_count === total_count
-              ? total_count
-              : `${visible_count} of ${total_count}`}{" "}
-            {total_count === 1 ? tab.slice(0, -1) : tab}
-          </span>
-          <span>
-            {overview.model_score_count} model score{" "}
-            {overview.model_score_count === 1 ? "rule" : "rules"}
-          </span>
-        </footer>
-      </section>
-      {detail && source && (
-        <Modal
-          key={`${selected?.kind}:${selected?.key}`}
-          title={detail.id}
-          description={`${profile ? "Profile" : "Route"} · ${sectionLabel(source.section)}`}
-          class_name="routing-browser-panel"
-          return_focus={directory}
-          busy={disabled}
-          onClose={() => setSelected(null)}
-        >
-          <div
-            className="routing-browser-panel-body"
-            role="region"
-            aria-label="Routing details"
-            tabIndex={0}
-          >
-            {profile && (
-              <div className="routing-browser-profile-summary">
-                <dl className="routing-browser-facts">
-                  <div>
-                    <dt>{is_v2 ? "Route" : "Routing mode"}</dt>
-                    <dd>
-                      {linked_route ? (
-                        <button
-                          type="button"
-                          className="routing-browser-reference"
-                          disabled={disabled}
-                          onClick={() =>
-                            setSelected({
-                              kind: "route",
-                              key: resourceKey(linked_route),
-                            })
-                          }
-                        >
-                          {profile.route_id}
-                          <ArrowRight size={13} aria-hidden="true" />
-                        </button>
-                      ) : (
-                        profile.route_id || displayKind(profile.route_kind)
-                      )}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt>API path</dt>
-                    <dd>
-                      <code>{profile.api_path ?? "No API mount"}</code>
-                    </dd>
-                  </div>
-                </dl>
-              </div>
-            )}
-            {route && (
-              <SummaryFields
-                fields={[
-                  { label: "Route type", value: displayKind(route.kind) },
-                  { label: "Target", value: route.target },
-                ]}
-              />
-            )}
-            <SummaryFields fields={detail.fields} />
-            {route && (
-              <section
-                className="routing-browser-references"
-                aria-label="Profiles using this route"
-              >
-                <h3>Used by profiles</h3>
-                {route.used_by.length ? (
-                  <div>
-                    {route.used_by.map((id) => {
-                      const referenced_profile = overview.profiles.find(
-                        (item) => item.id === id,
-                      );
-                      return referenced_profile ? (
-                        <button
-                          type="button"
-                          key={resourceKey(referenced_profile)}
-                          className="routing-browser-reference"
-                          disabled={disabled}
-                          onClick={() =>
-                            setSelected({
-                              kind: "profile",
-                              key: resourceKey(referenced_profile),
-                            })
-                          }
-                        >
-                          {id}
-                          <ArrowRight size={13} aria-hidden="true" />
-                        </button>
-                      ) : (
-                        <span key={id}>{id}</span>
-                      );
-                    })}
-                  </div>
-                ) : (
-                  <p>No saved profiles reference this route.</p>
-                )}
-              </section>
-            )}
-            <section
-              className="routing-browser-source"
-              aria-label="Configuration source"
-            >
-              <h3>
-                <FileCode2 size={15} aria-hidden="true" /> Configuration source
-              </h3>
-              <code>{sectionLabel(source.section)}</code>
-              <p className="routing-browser-source-path">{source.path}</p>
-              {source.generated && is_v2 && (
-                <p>Generated from the default policy.</p>
-              )}
-              {!can_edit && (
-                <p>
-                  This entry comes from a configuration fragment. Edit that file
-                  to change it.
-                </p>
-              )}
-            </section>
-          </div>
-          <footer className="routing-browser-panel-footer">
-            {can_edit && (
-              <button type="button" disabled={disabled} onClick={edit}>
-                <FileCode2 size={15} aria-hidden="true" /> Edit policy
-              </button>
-            )}
-            {!can_edit && <span>Read-only source</span>}
-          </footer>
-        </Modal>
-      )}
-    </div>
-  );
-}
-
-function ProfileRow({
-  profile,
   is_v2,
   config_path,
   disabled,
-  onOpen,
+  onEdit,
+  onFollow,
 }: {
-  profile: RoutingProfileSummary;
+  entry: Exclude<Entry, { kind: "model_score" }>;
+  overview: RoutingOverview;
   is_v2: boolean;
   config_path: string;
   disabled: boolean;
-  onOpen: () => void;
+  onEdit: RoutingBrowserProps["onEdit"];
+  onFollow: RoutingBrowserProps["onFollow"];
 }) {
+  const profile = entry.kind === "profile" ? entry.profile : null;
+  const route = entry.kind === "route" ? entry.route : null;
+  const linked_route = profile?.route_id
+    ? overview.routes.find(({ id }) => id === profile.route_id)
+    : undefined;
+  const item = entry.kind === "profile" ? entry.profile : entry.route;
+  const source = item.source;
+  const source_section =
+    source.section === "defaults"
+      ? "defaults"
+      : entry.kind === "profile"
+        ? "profiles"
+        : "routes";
+  const fields = route
+    ? [
+        { label: "Route type", value: displayKind(route.kind) },
+        { label: "Target", value: route.target },
+        ...route.fields,
+      ]
+    : item.fields;
+
   return (
-    <li>
-      <button
-        type="button"
-        className="routing-browser-row"
-        disabled={disabled}
-        aria-haspopup="dialog"
-        aria-label={`Open profile ${profile.id}, ${sectionLabel(profile.source.section)}. ${profile.route_id ? `Route ${profile.route_id}. ` : ""}${profile.api_path ?? "No API mount"}.`}
-        onClick={onOpen}
-      >
-        <span className="routing-browser-identity">
-          <strong>{profile.id}</strong>
-          <span>{sourceLabel(profile.source, config_path)}</span>
-        </span>
-        <span className="routing-browser-cell">
-          <span>{profile.route_id || displayKind(profile.route_kind)}</span>
-          {is_v2 && profile.route_id && (
-            <small>{displayKind(profile.route_kind)}</small>
+    <>
+      {profile && (
+        <dl className="routing-browser-facts">
+          <div>
+            <dt>{is_v2 ? "Route" : "Routing mode"}</dt>
+            <dd>
+              {linked_route ? (
+                <button
+                  type="button"
+                  className="routing-browser-reference"
+                  onClick={() =>
+                    onFollow("routes", {
+                      key: entryKey("route", linked_route),
+                      focus_detail: true,
+                    })
+                  }
+                >
+                  {linked_route.id} <ArrowRight size={13} aria-hidden="true" />
+                </button>
+              ) : (
+                profile.route_id || displayKind(profile.route_kind)
+              )}
+            </dd>
+          </div>
+          <div>
+            <dt>API path</dt>
+            <dd>
+              {profile.api_path ? (
+                <code>{profile.api_path}</code>
+              ) : (
+                "No API path"
+              )}
+            </dd>
+          </div>
+        </dl>
+      )}
+      <SummaryFields fields={fields} />
+      {route && (
+        <div className="routing-browser-links">
+          <h4>Used by profiles</h4>
+          {route.used_by.length > 0 ? (
+            <ul>
+              {route.used_by.map((id) => {
+                const target = overview.profiles.find((item) => item.id === id);
+                return (
+                  <li key={id}>
+                    {target ? (
+                      <button
+                        type="button"
+                        className="routing-browser-reference"
+                        onClick={() =>
+                          onFollow("profiles", {
+                            key: entryKey("profile", target),
+                            focus_detail: true,
+                          })
+                        }
+                      >
+                        {id} <ArrowRight size={13} aria-hidden="true" />
+                      </button>
+                    ) : (
+                      id
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          ) : (
+            <p>No saved profiles use this route.</p>
           )}
-        </span>
-        <span className="routing-browser-cell routing-browser-path">
-          <code>{profile.api_path ?? "No API mount"}</code>
-        </span>
-        <ChevronRight size={16} aria-hidden="true" />
-      </button>
-    </li>
+        </div>
+      )}
+      <div className="routing-browser-source">
+        <div>
+          <h4>Configuration source</h4>
+          <code>{`[${source.section}]`}</code>
+          <small title={source.path}>{source.path}</small>
+        </div>
+        {source.path === config_path ? (
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => onEdit(source_section, source.section)}
+          >
+            <Code2 size={14} aria-hidden="true" /> Edit source
+          </button>
+        ) : (
+          <small>Read-only fragment</small>
+        )}
+      </div>
+    </>
   );
 }
 
-function RouteRow({
-  route,
+function ModelScoreDetails({
+  rule,
   config_path,
   disabled,
-  onOpen,
+  onEdit,
 }: {
-  route: RoutingRouteSummary;
+  rule: ModelScoreRule;
   config_path: string;
   disabled: boolean;
-  onOpen: () => void;
+  onEdit: RoutingBrowserProps["onEdit"];
 }) {
+  const has_primary_score = rule.scores.some(
+    ({ source }) => source.path === config_path,
+  );
   return (
-    <li>
-      <button
-        type="button"
-        className="routing-browser-row"
-        disabled={disabled}
-        aria-haspopup="dialog"
-        aria-label={`Open route ${route.id}. ${displayKind(route.kind)}. ${route.target}. Used by ${route.used_by.length} ${route.used_by.length === 1 ? "profile" : "profiles"}.`}
-        onClick={onOpen}
-      >
-        <span className="routing-browser-identity">
-          <strong>{route.id}</strong>
-          <span>{sourceLabel(route.source, config_path)}</span>
-        </span>
-        <span className="routing-browser-cell">
-          <span>{route.target}</span>
-          <small>{displayKind(route.kind)}</small>
-        </span>
-        <span className="routing-browser-cell routing-browser-reference-count">
-          {route.used_by.length}{" "}
-          {route.used_by.length === 1 ? "profile" : "profiles"}
-        </span>
-        <ChevronRight size={16} aria-hidden="true" />
-      </button>
-    </li>
+    <>
+      {rule.scores.length ? (
+        <table className="routing-score-table">
+          <caption className="sr-only">
+            Provider scores for {rule.pattern}
+          </caption>
+          <thead>
+            <tr>
+              <th scope="col">Provider</th>
+              <th scope="col">Score</th>
+              <th scope="col">Source file</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rule.scores.map(({ provider, score, source }) => (
+              <tr key={provider}>
+                <th scope="row">{provider}</th>
+                <td>{score}</td>
+                <td title={source.path}>
+                  {fileName(source.path)}
+                  {source.path !== config_path && (
+                    <small>Read-only fragment</small>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : (
+        <p>No provider scores are defined for this pattern.</p>
+      )}
+      <div className="routing-browser-source">
+        <div>
+          <h4>Configuration table</h4>
+          <code>{`[${rule.section}]`}</code>
+        </div>
+        {(has_primary_score || !rule.scores.length) && (
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => onEdit("model_scores", rule.section)}
+          >
+            <Code2 size={14} aria-hidden="true" /> Edit source
+          </button>
+        )}
+      </div>
+    </>
   );
 }

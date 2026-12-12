@@ -1,368 +1,137 @@
-.routing-page {
-  min-width: 0;
+.routing-workspace {
+  display: grid;
+  grid-template-columns: minmax(150px, 184px) minmax(0, 1fr);
+  align-items: start;
+  gap: 22px;
 }
 
-.routing-page-actions {
-  flex-wrap: wrap;
-  justify-content: flex-end;
-}
-
-.routing-overview-unavailable {
-  padding: 22px;
+.routing-sections {
+  display: grid;
+  gap: 3px;
+  padding: 5px;
   border: 1px solid var(--ui-border);
-  border-radius: 12px;
+  border-radius: 10px;
   background: var(--ui-surface);
 }
 
-.routing-overview-unavailable h2 {
-  margin: 0 0 10px;
-  font-size: 17px;
+.routing-sections button {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+  min-height: 35px;
+  padding: 6px 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  text-align: left;
 }
 
-.routing-overview-unavailable > p,
-.routing-confirm-description {
-  margin: 0 0 20px;
+.routing-sections button[aria-current="true"] {
+  border-color: var(--ui-border);
+  background: var(--ui-accent-surface);
+  color: var(--ui-accent);
+}
+
+.routing-sections small {
+  align-self: center;
+  color: var(--ui-warning);
+  font-size: 11px;
+  font-weight: 550;
+}
+
+.routing-section {
+  display: grid;
+  gap: 15px;
+  min-width: 0;
+}
+
+.routing-section-heading {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.routing-section-heading h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 650;
+}
+
+.routing-section-heading p {
+  margin: 4px 0 0;
   color: var(--ui-muted);
   font-size: 13px;
-  line-height: 1.7;
 }
 
-.routing-confirm-actions {
-  justify-content: flex-end;
+.routing-view-button {
+  flex-shrink: 0;
 }
 
-.routing-refresh {
-  padding-inline: 9px;
+.routing-source-editor {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
 }
 
-.routing-overlay {
-  margin-bottom: 14px;
-  padding: 8px 12px;
-  border: 1px solid var(--ui-warning-border);
-  border-radius: 8px;
-  color: var(--ui-warning);
-  background: var(--ui-warning-surface);
+.routing-source-context {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 5px 12px;
+  color: var(--ui-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.routing-source-context code {
+  color: var(--ui-text);
+}
+
+.routing-source-editor > p,
+.routing-fragments p {
+  margin: 0;
+  color: var(--ui-muted);
   font-size: 12px;
 }
 
-.routing-overlay p {
-  margin: 10px 0 5px;
-  color: var(--ui-muted);
+.routing-fragments {
+  padding: 10px 13px;
+  border: 1px solid var(--ui-border);
+  border-radius: 8px;
+  background: var(--ui-surface);
+  font-size: 12px;
 }
 
-.routing-overlay summary {
+.routing-fragments summary {
   cursor: pointer;
-  width: fit-content;
 }
 
-.routing-overlay summary > svg {
-  vertical-align: -3px;
-  margin-inline: 4px;
+.routing-fragments p {
+  margin-top: 7px;
 }
 
-.routing-overlay ul {
-  margin: 6px 0 0;
+.routing-fragments ul {
+  margin: 5px 0 0;
   padding-left: 18px;
   overflow-wrap: anywhere;
 }
 
-.routing-editor {
-  overflow: hidden;
-  border: 1px solid var(--ui-border);
-  border-radius: 12px;
-  background: var(--ui-surface);
-}
-
-.routing-editor-header,
-.routing-editor-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 10px 15px;
-}
-
-.routing-editor-header {
-  border-bottom: 1px solid var(--ui-border);
-}
-
-.routing-file {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-  font-size: 13px;
-}
-
-.routing-file > svg {
-  flex-shrink: 0;
-  color: var(--ui-muted);
-}
-
-.routing-file > strong {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-weight: 550;
-}
-
-.routing-schema,
-.routing-language {
-  color: var(--ui-muted);
-  font-size: 11px;
-}
-
-.routing-schema {
-  padding: 3px 7px;
-  background: var(--ui-surface-raised);
-  border-radius: 5px;
-}
-
-.routing-language {
-  letter-spacing: 0.7px;
-}
-
-.routing-editor-body {
-  display: grid;
-  grid-template-columns: 44px minmax(0, 1fr);
-}
-
-.routing-gutter {
-  position: relative;
-  border-right: 1px solid var(--ui-border);
-  background: var(--ui-surface-raised);
-}
-
-.routing-line-numbers {
-  position: absolute;
-  inset: 0;
-  overflow: hidden;
-  pointer-events: none;
-}
-
-.routing-line-numbers pre,
-.routing-input {
-  margin: 0;
-  padding: 22px 18px;
-  font:
-    12px/23px ui-monospace,
-    SFMono-Regular,
-    Menlo,
-    monospace;
-  tab-size: 2;
-}
-
-.routing-line-numbers pre {
-  padding-right: 13px;
-  padding-left: 5px;
-  text-align: right;
-  color: var(--ui-muted);
-  opacity: 0.65;
-}
-
-.routing-input {
-  display: block;
-  width: 100%;
-  min-width: 0;
-  height: clamp(220px, 48dvh, 560px);
-  min-height: 220px;
-  border: 0;
-  border-radius: 0;
-  outline: none;
-  resize: vertical;
-  background: var(--ui-surface);
-  color: var(--ui-text);
-  white-space: pre;
-}
-
-.routing-input:disabled {
-  color: var(--ui-muted);
-}
-
-.routing-input:focus-visible {
-  outline: none;
-  box-shadow: inset 0 0 0 2px var(--ui-accent);
-}
-
-.routing-input::placeholder {
-  color: var(--ui-muted);
-  opacity: 0.8;
-}
-
-.routing-editor-footer {
-  border-top: 1px solid var(--ui-border);
-  padding: 8px 15px;
-  color: var(--ui-muted);
-  font-size: 11px;
-}
-
-.routing-editor-footer > :last-child {
-  flex-shrink: 0;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-}
-
-.routing-path {
-  margin: 7px 3px 12px;
-  overflow-wrap: anywhere;
-  color: var(--ui-muted);
-  font:
-    11px/1.65 ui-monospace,
-    SFMono-Regular,
-    Menlo,
-    monospace;
-}
-
-.routing-guide {
-  border: 1px solid var(--ui-border);
-  border-radius: 10px;
-  background: var(--ui-surface);
-  margin: 12px 0 18px;
-}
-
-.routing-guide > summary {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 11px 14px;
-  cursor: pointer;
-  list-style: none;
-  color: var(--ui-muted);
-  font-size: 12px;
-}
-
-.routing-guide > summary::-webkit-details-marker {
-  display: none;
-}
-
-.routing-guide > summary > span {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-}
-
-.routing-guide > summary > svg {
-  transition: transform 150ms ease;
-}
-
-.routing-guide[open] > summary > svg {
-  transform: rotate(180deg);
-}
-
-.routing-guide > summary:focus-visible,
-.routing-overlay summary:focus-visible {
-  outline: 2px solid var(--ui-accent);
-  outline-offset: 3px;
-}
-
-.routing-guide-content {
-  padding: 3px 18px 18px;
-  font-size: 12px;
-  color: var(--ui-muted);
-}
-
-.routing-guide-content dl {
-  margin: 0;
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 20px 28px;
-}
-
-.routing-guide-content dt {
-  color: var(--ui-text);
-  font-weight: 550;
-  margin-bottom: 5px;
-}
-
-.routing-guide-content dd {
-  margin: 0;
-  line-height: 1.7;
-}
-
-.routing-save-bar {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 8px 14px;
-  padding: 8px 10px 8px 14px;
-  margin-bottom: 14px;
-  border: 1px solid var(--ui-border);
-  border-radius: 9px;
-  background: var(--ui-surface);
-}
-
-.routing-save-state {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  color: var(--ui-muted);
-  font-size: 12px;
-}
-
-.routing-state-dot {
-  flex-shrink: 0;
-  width: 7px;
-  height: 7px;
-  background: var(--ui-muted);
-  border-radius: 50%;
-}
-
-.routing-state-pending {
-  background: var(--ui-warning);
-}
-
-.routing-state-applied {
-  background: var(--ui-success);
-}
-
-.routing-loading {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.routing-save-actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 6px;
-  margin-left: auto;
-}
-
-.routing-save-actions button {
-  font-size: 12px;
-  white-space: nowrap;
-}
-
-.routing-spinning {
-  animation: routing-spin 1s linear infinite;
-}
-
-@keyframes routing-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-@media (max-width: 700px) {
-  .routing-guide-content dl {
+@media (max-width: 790px) {
+  .routing-workspace {
     grid-template-columns: 1fr;
+    gap: 14px;
   }
 
-  .routing-editor-footer > :first-child {
-    max-width: 220px;
-    line-height: 1.5;
+  .routing-sections {
+    display: flex;
+    flex-wrap: wrap;
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .routing-spinning {
-    animation: none;
-  }
-
-  .routing-guide > summary > svg {
-    transition: none;
+@media (max-width: 470px) {
+  .routing-section-heading {
+    flex-wrap: wrap;
   }
 }

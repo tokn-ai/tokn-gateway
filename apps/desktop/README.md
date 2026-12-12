@@ -48,19 +48,16 @@ builds do not require WebKit/GTK or other desktop libraries.
   failures clearly distinguish saved credentials from unapplied runtime changes.
   Token refreshes are persisted before quota probes, including when quota fails.
   Quota checks are on demand and report unsupported/unavailable separately from zero.
-- **Routing:** browse searchable profiles and routes from the saved configuration,
-  with floating details for account pools, API paths, providers, model selection,
-  retries, and shared route references. Summaries include generated defaults and
-  legacy fragments, with each entry's source shown. They describe the saved
-  policy, not the currently running gateway. Advanced edits the `defaults`,
-  `profiles`, `routes` and `model_scores` sections as TOML; drafts survive switching
-  back to the list. If the summary fails, the loaded TOML remains available in the editor.
-  Save validates the complete candidate with the existing configuration
-  validator (including legacy fragments) and uses a locked, atomic replacement with a revision check.
-  Unrelated sections and their comments are retained. Apply uses the frontend's
-  private control socket. If the gateway cannot confirm the reload, the app reports the
-  error and keeps the saved file. Runtime
-  linking can reject a configuration accepted by the structural compiler.
+- **Routing:** inspect profiles, routes, and model scores with their sources.
+  Edit section-level TOML for the default policy, profiles, routes, scores, retries,
+  and proxy routing rules. Legacy configurations expose their corresponding sections.
+- **Configuration:** edit listener, provider, and service settings through common
+  controls or section-level TOML. Stored credentials stay in their original locations.
+  Routing and Configuration share a draft and saved-file revision. Validate checks the
+  combined draft, and Save uses a locked, atomic write that preserves untouched sections.
+  If the file changes on disk, refresh can keep drafts for sections that are unchanged.
+  Apply reloads the saved file through the gateway's private control socket. The app
+  reports changes that require a restart and retains the saved file if reload fails.
 - **Activity:** the request/session inspector. Browse UTC request days,
   paginate and filter requests, inspect messages and tool definitions, lazily
   load headers and bodies, and browse semantic session trees and usage. The
@@ -77,8 +74,8 @@ Account drafts survive closing the panel, account selection, and filtering; each
 unsaved account is marked in the list. Closing with Escape or the backdrop returns
 to the list. Dismissal is disabled during account operations; successful removal
 returns to the list. Provider quota checks remain on demand. Routing keeps its editor draft until saved or explicitly
-reloaded. Use Command/Ctrl + 1–5 to switch between Home, Activity, Gateway,
-Accounts, and Routing when focus is outside an editor and no dialog is open.
+reloaded. Use Command/Ctrl + 1–6 to switch between Home, Activity, Gateway,
+Accounts, Routing, and Configuration when focus is outside an editor and no dialog is open.
 
 The app uses `~/.tokn/router/config.toml` and the normal auth store. It supports both
 legacy and v2 configuration with a fixed loopback API port. It does not migrate
@@ -107,10 +104,11 @@ The webview has no shell or filesystem plugin permissions.
 
 ## Isolated local testing
 
-Set `TOKN_DESKTOP_CONFIG` to an absolute config path before launching to use
-an isolated gateway configuration. Use temporary persistence paths and a free
-loopback port. Account metadata still comes from the normal auth store; the app
-never changes credentials. Merely launching the app does not start a gateway.
+Set `TOKN_ROUTER_HOME` to an absolute temporary directory before launching to
+isolate the configuration, auth store, and default data paths. The gateway
+sidecar inherits this setting. `TOKN_DESKTOP_CONFIG` can select an explicit file
+within that directory. Use a synthetic configuration with a free loopback port.
+Merely launching the app does not start a gateway.
 
 ```sh
 pnpm build

@@ -2,12 +2,14 @@ import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import gatewayIcon from "../../src-tauri/icons/source.svg";
 import { Overview } from "../pages/Overview";
 import { Accounts } from "../pages/Accounts";
+import { Configuration } from "../pages/Configuration";
 import { Routing } from "../pages/Routing";
 import { Gateway } from "../pages/Gateway";
+import { ConfigurationWorkspaceProvider } from "../lib/configuration";
 import { GatewayProvider } from "../lib/gateway";
 import { ThemePicker } from "./ThemePicker";
 
-type PageId = "overview" | "inspect" | "gateway" | "accounts" | "routing";
+type PageId = (typeof pages)[number]["id"];
 
 const Inspect = lazy(() => import("../pages/Inspect"));
 
@@ -17,6 +19,7 @@ const pages = [
   { id: "gateway", title: "Gateway" },
   { id: "accounts", title: "Accounts" },
   { id: "routing", title: "Routing" },
+  { id: "configuration", title: "Configuration" },
 ] as const;
 
 function initialPage(): PageId {
@@ -126,46 +129,52 @@ export function AppShell() {
           </button>
         ))}
       </nav>
-      <main id="page-content" className="app-workspace" tabIndex={-1}>
-        {pages.map(
-          (page) =>
-            visited.has(page.id) && (
-              <div
-                key={page.id}
-                className={
-                  page.id === "inspect"
-                    ? "page-view page-view-inspect"
-                    : "page-view"
-                }
-                hidden={active !== page.id}
-              >
-                <div className="page-content">
-                  {page.id === "overview" && (
-                    <Overview onNavigate={navigate} onOpenDay={openDay} />
-                  )}
-                  {page.id === "gateway" && (
-                    <GatewayProvider>
-                      <Gateway active={active === "gateway"} />
-                    </GatewayProvider>
-                  )}
-                  {page.id === "accounts" && <Accounts />}
-                  {page.id === "routing" && <Routing />}
-                  {page.id === "inspect" && (
-                    <Suspense
-                      fallback={
-                        <p className="page-loading" role="status">
-                          Loading activity…
-                        </p>
-                      }
-                    >
-                      <Inspect />
-                    </Suspense>
-                  )}
+      <ConfigurationWorkspaceProvider
+        enabled={visited.has("routing") || visited.has("configuration")}
+        active={active === "routing" || active === "configuration"}
+      >
+        <main id="page-content" className="app-workspace" tabIndex={-1}>
+          {pages.map(
+            (page) =>
+              visited.has(page.id) && (
+                <div
+                  key={page.id}
+                  className={
+                    page.id === "inspect"
+                      ? "page-view page-view-inspect"
+                      : "page-view"
+                  }
+                  hidden={active !== page.id}
+                >
+                  <div className="page-content">
+                    {page.id === "overview" && (
+                      <Overview onNavigate={navigate} onOpenDay={openDay} />
+                    )}
+                    {page.id === "gateway" && (
+                      <GatewayProvider>
+                        <Gateway active={active === "gateway"} />
+                      </GatewayProvider>
+                    )}
+                    {page.id === "accounts" && <Accounts />}
+                    {page.id === "routing" && <Routing />}
+                    {page.id === "configuration" && <Configuration />}
+                    {page.id === "inspect" && (
+                      <Suspense
+                        fallback={
+                          <p className="page-loading" role="status">
+                            Loading activity…
+                          </p>
+                        }
+                      >
+                        <Inspect />
+                      </Suspense>
+                    )}
+                  </div>
                 </div>
-              </div>
-            ),
-        )}
-      </main>
+              ),
+          )}
+        </main>
+      </ConfigurationWorkspaceProvider>
     </div>
   );
 }
