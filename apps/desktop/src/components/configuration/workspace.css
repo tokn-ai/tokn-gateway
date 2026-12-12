@@ -1,33 +1,16 @@
 .configuration-page {
   display: grid;
-  gap: 14px;
+  gap: 16px;
   min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  container-type: inline-size;
 }
 
-.configuration-page .page-heading {
+.configuration-page .page-heading,
+.configuration-page .notice {
   margin: 0;
 }
 
-.configuration-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px 24px;
-  padding: 14px 16px;
-  border: 1px solid var(--ui-border);
-  border-radius: 12px;
-  background: var(--ui-surface);
-}
-
-.configuration-file {
-  display: grid;
-  gap: 5px;
-  min-width: 0;
-}
-
-.configuration-status,
-.configuration-origin,
 .configuration-actions {
   display: flex;
   flex-wrap: wrap;
@@ -35,50 +18,90 @@
   gap: 8px;
 }
 
-.configuration-status {
-  font-size: 13px;
-  font-weight: 630;
+.configuration-actions > button:first-child {
+  padding-inline: 9px;
 }
 
-.configuration-state-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--ui-accent);
-}
-
-.configuration-origin,
-.configuration-message,
-.configuration-fragments {
+.configuration-summary {
+  background: var(--ui-surface);
+  border: 1px solid var(--ui-border);
+  border-radius: 12px;
   font-size: 12px;
-  color: var(--ui-muted);
 }
 
-.configuration-origin code,
-.configuration-fragments code {
+.configuration-summary dl {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(185px, 1fr) minmax(
+      178px,
+      0.8fr
+    );
+  padding-block: 12px;
+  margin: 0;
+}
+
+.configuration-summary dl > div {
+  min-width: 0;
+  padding-inline: 16px;
+}
+
+.configuration-summary dl > div + div {
+  border-inline-start: 1px solid var(--ui-border);
+}
+
+.configuration-summary dt {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ui-muted);
+  line-height: 18px;
+}
+
+.configuration-summary dd {
+  margin: 4px 0 0;
+  font-size: 13px;
+  font-weight: 550;
   overflow-wrap: anywhere;
 }
 
+.configuration-summary .has-changes {
+  color: var(--ui-warning);
+}
+
+.configuration-summary code {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  line-height: 20px;
+  font-weight: 400;
+}
+
 .configuration-schema {
-  border-radius: 6px;
-  padding: 1px 6px;
-  background: var(--ui-surface-raised);
-}
-
-.configuration-message {
-  margin: 0;
+  padding-inline: 5px;
+  border-radius: 4px;
+  background: var(--ui-accent-surface);
   color: var(--ui-accent);
+  font-size: 11px;
+  font-weight: 600;
 }
 
-.configuration-message-muted {
+.configuration-summary p {
+  margin: 0;
+  padding: 8px 16px;
+  border-top: 1px solid var(--ui-border);
+  color: var(--ui-accent);
+  overflow-wrap: anywhere;
+}
+
+.configuration-summary .configuration-apply-help {
   color: var(--ui-muted);
 }
 
 .configuration-fragments {
-  border: 1px solid var(--ui-border);
-  border-radius: 10px;
-  background: var(--ui-surface);
-  padding: 8px 12px;
+  font-size: 12px;
+  color: var(--ui-muted);
+  overflow-wrap: anywhere;
 }
 
 .configuration-fragments summary {
@@ -86,9 +109,73 @@
   color: var(--ui-text);
 }
 
+.configuration-fragments p {
+  margin: 6px 0;
+}
+
 .configuration-fragments ul {
-  margin-bottom: 0;
+  margin: 0;
   padding-inline-start: 20px;
+}
+
+.configuration-sections {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 clamp(8px, 1.2vw, 18px);
+  border-bottom: 1px solid var(--ui-border);
+}
+
+.configuration-sections button {
+  min-height: 36px;
+  padding: 4px 3px 10px;
+  gap: 6px;
+  font-size: 13px;
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  color: var(--ui-muted);
+  margin-bottom: -1px;
+}
+
+.configuration-sections button:hover:not(:disabled) {
+  background: transparent;
+  color: var(--ui-text);
+}
+
+.configuration-sections button[aria-current="true"] {
+  color: var(--ui-accent);
+  border-color: currentColor;
+  font-weight: 650;
+}
+
+.configuration-unsaved {
+  width: 7px;
+  height: 7px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--ui-warning);
+}
+
+@container (max-width: 700px) {
+  .configuration-page .page-heading {
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .configuration-summary dl {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    row-gap: 10px;
+  }
+
+  .configuration-summary dl > div:first-child {
+    grid-column: 1 / -1;
+  }
+
+  .configuration-summary dl > div:nth-child(2) {
+    border: none;
+  }
 }
 
 .configuration-editor {

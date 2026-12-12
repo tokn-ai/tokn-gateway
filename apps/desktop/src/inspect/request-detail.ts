@@ -4,8 +4,10 @@ import "./llm-request-overview";
 import "./web-search-detail";
 import {
   displayPath,
+  formatMilliseconds,
   formatTimestamp,
   numberField,
+  requestOutcome,
   stringField,
 } from "./format";
 import type {
@@ -181,7 +183,6 @@ export class RequestDetailView extends LitElement {
     }
 
     const ts = numberField(request, "ts");
-    const latency = nestedValue(request, "ctx_json", "latency_ms");
     const stream = nestedValue(request, "params_json", "stream");
     const classification = readRequestClassification(request);
     const metadata = [
@@ -191,10 +192,6 @@ export class RequestDetailView extends LitElement {
       ],
       ["Storage day", this.detail?.day],
       ["Endpoint", request.endpoint],
-      ["Model", request.model],
-      ["Provider", request.provider_id],
-      ["Account", request.account_id],
-      ["Latency", typeof latency === "number" ? `${latency} ms` : latency],
       ["Streaming", stream],
     ];
     if (classification) {
@@ -415,38 +412,71 @@ export class RequestDetailView extends LitElement {
     }
   }
 
+  private renderSummary(request: Record<string, unknown>) {
+    const latency = nestedValue(request, "ctx_json", "latency_ms");
+    const fields = [
+      ["Model", stringField(request, "model") ?? this.summary?.model],
+      [
+        "Provider",
+        stringField(request, "provider_id") ?? this.summary?.provider_id,
+      ],
+      [
+        "Account",
+        stringField(request, "account_id") ?? this.summary?.account_id,
+      ],
+      [
+        "Latency",
+        typeof latency === "number" ? formatMilliseconds(latency) : latency,
+      ],
+    ];
+    return html`
+      <dl class="request-summary">
+        ${fields.map(
+          ([label, value]) => html`
+            <div>
+              <dt>${label}</dt>
+              <dd title=${displayValue(value)}>${displayValue(value)}</dd>
+            </div>
+          `,
+        )}
+      </dl>
+    `;
+  }
+
   render() {
     if (!this.detail) {
-      if (this.state === "loading") {
+      if (this.state === "loading" || this.state === "error") {
+        const failed = this.state === "error";
         return html`
-          <section class="detail-state" aria-live="polite">
+          <section
+            class=${failed ? "detail-state error-state" : "detail-state"}
+            role=${failed ? "alert" : "status"}
+          >
             <button
               type="button"
-              class="mobile-back-button"
+              class="secondary-button request-back"
               @click=${this.close}
             >
               ← Requests
             </button>
-            <span class="spinner" aria-hidden="true"></span>
-            <p>Loading request detail…</p>
-          </section>
-        `;
-      }
-      if (this.state === "error") {
-        return html`
-          <section class="detail-state error-state" role="alert">
-            <button
-              type="button"
-              class="mobile-back-button"
-              @click=${this.close}
-            >
-              ← Requests
-            </button>
-            <strong>Request detail could not be loaded</strong>
-            <p>${this.error_message}</p>
-            <button type="button" class="primary-button" @click=${this.retry}>
-              Retry
-            </button>
+            ${
+              failed
+                ? html`
+                    <strong>Request detail could not be loaded</strong>
+                    <p>${this.error_message}</p>
+                    <button
+                      type="button"
+                      class="primary-button"
+                      @click=${this.retry}
+                    >
+                      Retry
+                    </button>
+                  `
+                : html`
+                    <span class="spinner" aria-hidden="true"></span>
+                    <p>Loading request detail…</p>
+                  `
+            }
           </section>
         `;
       }
@@ -475,13 +505,40 @@ export class RequestDetailView extends LitElement {
         this.summary?.inbound_req_url ??
         stringField(request, "endpoint"),
     );
+    const error =
+      stringField(request, "request_error") ??
+      this.summary?.request_error ??
+      null;
+    const outcome = requestOutcome({
+      request_error: error,
+      status: numberField(request, "status") ?? this.summary?.status ?? null,
+      inbound_resp_status:
+        numberField(request, "inbound_resp_status") ??
+        this.summary?.inbound_resp_status ??
+        null,
+      outbound_resp_status:
+        numberField(request, "outbound_resp_status") ??
+        this.summary?.outbound_resp_status ??
+        null,
+    });
+    const timestamp = numberField(request, "ts") ?? this.summary?.ts;
     return html`
       <section class="detail-content">
         <header class="detail-header">
-          <button type="button" class="mobile-back-button" @click=${this.close}>
+          <button
+            type="button"
+            class="mobile-back-button request-back"
+            @click=${this.close}
+          >
             ← Requests
           </button>
           <div class="detail-title">
+            <div class="detail-outcome">
+              <span class="status ${outcome.tone}" title=${outcome.title}
+                >${outcome.label}</span
+              >
+              ${timestamp !== undefined ? html`<time>${formatTimestamp(timestamp, this.timezone)}${this.timezone === "utc" ? " UTC" : ""}</time>` : nothing}
+            </div>
             <h2><span>${method}</span> ${endpoint}</h2>
             <p class="muted" title=${request_id}>${request_id}</p>
           </div>
@@ -499,12 +556,21 @@ export class RequestDetailView extends LitElement {
             }
             <button
               type="button"
-              class="icon-button"
+              class="icon-button refresh-button"
               aria-label="Refresh request detail"
               title="Refresh request detail"
               @click=${this.retry}
             >
               ↻
+            </button>
+            <button
+              type="button"
+              class="icon-button close-request"
+              aria-label="Close request detail"
+              title="Close request detail"
+              @click=${this.close}
+            >
+              ×
             </button>
           </div>
         </header>
@@ -526,7 +592,8 @@ export class RequestDetailView extends LitElement {
               `
             : nothing
         }
-        ${request.request_error ? html`<div class="request-error" role="alert">${String(request.request_error)}</div>` : nothing}
+        ${this.renderSummary(request)}
+        ${error ? html`<div class="request-error" role="alert">${error}</div>` : nothing}
         <div
           class="detail-tabs"
           role="tablist"

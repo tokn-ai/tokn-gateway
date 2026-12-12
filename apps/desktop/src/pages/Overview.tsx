@@ -4,8 +4,7 @@ import { ErrorMessage, number } from "../components/Feedback";
 import { api } from "../lib/tauri";
 import { summarizeUsage } from "../lib/usage";
 import { useResource } from "../lib/useResource";
-import { ActivityCalendar } from "./overview/ActivityCalendar";
-import { activity_day_count } from "./overview/activity-calendar";
+import { RequestHistory } from "./overview/RequestHistory";
 import "./overview.css";
 
 const usage_metrics = [
@@ -34,75 +33,43 @@ export function Overview({
     : models.slice(0, model_preview_count);
   const usage_loading = usage.loading && !usage.data;
   const usage_unavailable = !usage.data && Boolean(usage.error);
-  const max_requests = models[0]?.requests ?? 0;
 
   return (
     <div className="overview-page">
-      <section aria-labelledby="activity-title">
-        <div className="overview-section-heading">
+      <section aria-labelledby="usage-title">
+        <header className="page-heading">
           <div>
-            <h1 id="activity-title">Request activity</h1>
+            <h1 id="usage-title">Usage</h1>
             <p className="usage-period">
-              Recorded model request attempts · Last {activity_day_count} days
-              (UTC)
+              Requests and tokens in the last 24 hours
             </p>
           </div>
-          <button
-            className="overview-refresh"
-            type="button"
-            onClick={() => {
-              void activity.refresh();
-              void usage.refresh();
-            }}
-            disabled={refreshing}
-          >
-            <RefreshCw
-              size={14}
-              aria-hidden="true"
-              className={refreshing ? "overview-spinning" : ""}
-            />
-            {refreshing ? "Refreshing…" : "Refresh"}
-          </button>
-        </div>
-        {activity.error && (
-          <ErrorMessage
-            error={`${activity.data ? "Showing previously loaded activity. " : ""}${activity.error}`}
-          />
-        )}
-        {activity.data ? (
-          <ActivityCalendar rows={activity.data} onOpenDay={onOpenDay} />
-        ) : (
-          <div className="activity-card activity-state" role="status">
-            {activity.loading ? (
-              <>
-                <LoaderCircle
-                  size={19}
-                  className="overview-spinning"
-                  aria-hidden="true"
-                />
-                Loading activity…
-              </>
-            ) : (
-              "Request activity is unavailable."
-            )}
+          <div className="actions">
+            <button
+              className="overview-activity"
+              type="button"
+              onClick={() => onNavigate("inspect")}
+            >
+              View activity <ArrowRight size={15} aria-hidden="true" />
+            </button>
+            <button
+              className="overview-refresh"
+              type="button"
+              onClick={() => {
+                void activity.refresh();
+                void usage.refresh();
+              }}
+              disabled={refreshing}
+            >
+              <RefreshCw
+                size={14}
+                aria-hidden="true"
+                className={refreshing ? "overview-spinning" : ""}
+              />
+              {refreshing ? "Refreshing…" : "Refresh"}
+            </button>
           </div>
-        )}
-      </section>
-
-      <section className="usage-section" aria-labelledby="usage-title">
-        <div className="overview-section-heading">
-          <div>
-            <h2 id="usage-title">Usage</h2>
-            <p className="usage-period">Last 24 hours</p>
-          </div>
-          <button
-            className="overview-activity"
-            type="button"
-            onClick={() => onNavigate("inspect")}
-          >
-            View activity <ArrowRight size={15} aria-hidden="true" />
-          </button>
-        </div>
+        </header>
         {usage.error && (
           <ErrorMessage
             error={`${usage.data ? "Showing previously loaded usage. " : ""}${usage.error}`}
@@ -124,10 +91,17 @@ export function Overview({
             </div>
           ))}
         </dl>
-
+      </section>
+      <RequestHistory
+        rows={activity.data}
+        error={activity.error}
+        onOpenDay={onOpenDay}
+      />
+      <section aria-labelledby="models-title">
         <div className="usage-models">
           <div className="usage-models-heading">
-            <h3>Usage by model</h3>
+            <h2 id="models-title">Usage by model</h2>
+            <span>Last 24 hours</span>
           </div>
           {usage_loading ? (
             <div className="usage-placeholder" role="status">
@@ -197,7 +171,7 @@ export function Overview({
                             >
                               <span
                                 style={{
-                                  width: `${max_requests ? (row.requests / max_requests) * 100 : 0}%`,
+                                  width: `${totals.requests ? (row.requests / totals.requests) * 100 : 0}%`,
                                 }}
                               />
                             </span>

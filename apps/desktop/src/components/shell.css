@@ -1,0 +1,224 @@
+.app-shell {
+  --sidebar-width: 188px;
+  display: grid;
+  grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
+  grid-template-rows: 44px minmax(0, 1fr);
+  height: 100dvh;
+  overflow: hidden;
+}
+
+.window-toolbar {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  padding: 0 16px 0 84px;
+  border-bottom: 1px solid var(--ui-border);
+  background: var(--ui-chrome);
+  user-select: none;
+  z-index: 2;
+}
+
+.app-brand,
+.gateway-indicator {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.app-brand > * {
+  pointer-events: none;
+}
+.brand-symbol {
+  width: 28px;
+  height: 28px;
+}
+.brand-wordmark {
+  font-size: 14px;
+  font-weight: 660;
+  letter-spacing: -0.35px;
+}
+
+.window-toolbar button {
+  color: var(--ui-muted);
+  border-color: transparent;
+  background: transparent;
+  min-height: 28px;
+  padding: 4px 7px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.window-toolbar .sidebar-toggle {
+  margin-left: 10px;
+}
+.gateway-indicator {
+  margin-left: auto;
+  position: relative;
+}
+.gateway-state-label {
+  color: var(--ui-text);
+  font-weight: 600;
+}
+.gateway-light {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ui-muted);
+}
+.gateway-light[data-state="running"] {
+  background: var(--ui-success);
+  box-shadow: 0 0 0 3px var(--ui-success-surface);
+}
+.gateway-light[data-state="starting"] {
+  background: var(--ui-warning);
+}
+.gateway-light[data-state="unavailable"] {
+  background: var(--ui-error);
+}
+.gateway-scope::before {
+  content: "·";
+  margin-right: 7px;
+}
+.window-toolbar .endpoint-shortcut {
+  border-color: var(--ui-border);
+  background: var(--ui-surface);
+  font-weight: 450;
+  padding-inline: 9px;
+}
+.endpoint-shortcut code {
+  color: var(--ui-text);
+  font-size: 11px;
+}
+.endpoint-feedback:not(:empty) {
+  position: absolute;
+  top: calc(100% + 7px);
+  right: 0;
+  padding: 6px 10px;
+  border-radius: 7px;
+  background: var(--ui-text);
+  color: var(--ui-surface);
+  font-size: 12px;
+}
+.app-sidebar {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 26px;
+  padding: 22px 12px 16px;
+  min-height: 0;
+  overflow-y: auto;
+  background: linear-gradient(168deg, var(--rail-start), var(--rail-end));
+  color: var(--rail-text);
+  box-shadow: inset -1px 0 #ffffff0a;
+  user-select: none;
+  container: side / inline-size;
+}
+.main-navigation,
+.main-navigation [role="group"] {
+  display: grid;
+  gap: 3px;
+}
+.main-navigation {
+  gap: 26px;
+}
+.sidebar-label {
+  margin: 0 10px 7px;
+  display: block;
+  color: var(--rail-muted);
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 1.35px;
+  text-transform: uppercase;
+}
+.app-sidebar button {
+  min-height: 37px;
+  border: 1px solid transparent;
+  color: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  background: transparent;
+}
+.main-navigation button {
+  gap: 11px;
+  justify-content: flex-start;
+  padding: 8px 10px;
+  position: relative;
+}
+.app-sidebar button:focus-visible {
+  outline-color: var(--rail-focus);
+  outline-offset: 0;
+}
+.app-sidebar button:hover:not(:disabled) {
+  color: var(--rail-ink);
+  background: var(--rail-hover);
+}
+.app-sidebar button[aria-current="page"],
+.app-sidebar button[aria-pressed="true"] {
+  background: var(--rail-selected);
+  border-color: #ffffff12;
+  color: var(--rail-ink);
+  font-weight: 620;
+}
+.main-navigation button[aria-current="page"] svg {
+  color: var(--rail-focus);
+}
+.nav-draft {
+  margin-left: auto;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #ffd090;
+}
+.theme-picker {
+  display: flex;
+  padding: 3px;
+  gap: 2px;
+  background: #130d1e45;
+  border-radius: 9px;
+  border: 1px solid #ffffff15;
+}
+.theme-picker button {
+  min-height: 29px;
+  flex: 1;
+  padding: 4px;
+  border-radius: 5px;
+  color: var(--rail-muted);
+}
+
+.app-shell[data-collapsed="true"] {
+  --sidebar-width: 60px;
+}
+@media (max-width: 1079px) {
+  .app-shell {
+    --sidebar-width: 60px;
+  }
+  .sidebar-toggle {
+    display: none;
+  }
+}
+@container side (width < 100px) {
+  .main-navigation button {
+    justify-content: center;
+    padding-inline: 0;
+    width: 36px;
+  }
+  .main-navigation [role="group"] + [role="group"] {
+    border-top: 1px solid #ffffff20;
+    padding-top: 13px;
+  }
+  .main-navigation {
+    gap: 13px;
+  }
+  .nav-draft {
+    position: absolute;
+    right: 3px;
+    top: 4px;
+  }
+  .sidebar-label,
+  .nav-text {
+    display: none;
+  }
+  .theme-picker {
+    flex-direction: column;
+  }
+}

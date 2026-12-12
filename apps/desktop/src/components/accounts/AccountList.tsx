@@ -1,6 +1,7 @@
 import { useId } from "react";
-import { ChevronRight } from "lucide-react";
+import { ChevronRight, Gauge } from "lucide-react";
 import type { AccountSummary } from "../../lib/types";
+import type { AccountTab } from "./AccountDetails";
 import "./AccountList.css";
 
 interface AccountListProps {
@@ -8,7 +9,7 @@ interface AccountListProps {
   total_count: number;
   draft_ids: ReadonlySet<string>;
   working: boolean;
-  onOpen: (id: string) => void;
+  onOpen: (id: string, tab: AccountTab) => void;
 }
 
 const credential_labels: Record<string, string> = {
@@ -45,21 +46,23 @@ export function AccountList({
 
   return (
     <section className="account-directory" aria-label="Provider accounts">
-      <div className="account-directory-columns" aria-hidden="true">
-        <span>Account</span>
-        <span>Routing</span>
-        <span>Credentials</span>
-        <span />
-      </div>
       {[...groups].map(([provider, group], index) => (
         <section
           className="account-directory-group"
           aria-labelledby={`${list_id}-provider-${index}`}
           key={provider}
         >
-          <h2 id={`${list_id}-provider-${index}`}>
-            {provider || "Unknown provider"}
-          </h2>
+          <header className="account-directory-columns">
+            <h2 id={`${list_id}-provider-${index}`}>
+              <span className="account-provider-symbol" aria-hidden="true">
+                {provider.slice(0, 1).toUpperCase() || "?"}
+              </span>
+              {provider || "Unknown provider"}
+              <span className="account-provider-count">{group.length}</span>
+            </h2>
+            <span aria-hidden="true">Routing</span>
+            <span aria-hidden="true">Credentials</span>
+          </header>
           <ul className="account-directory-rows">
             {group.map((account) => {
               const name = account.label || account.username || account.id;
@@ -85,7 +88,7 @@ export function AccountList({
                     disabled={working}
                     aria-haspopup="dialog"
                     aria-label={`Open ${name}. Account ID ${account.id}. ${activation} routing. ${credential_kind}, ${credential_status.toLowerCase()}.${has_draft ? " Unsaved edits." : ""}`}
-                    onClick={() => onOpen(account.id)}
+                    onClick={() => onOpen(account.id, "settings")}
                   >
                     <span className="account-directory-identity">
                       <span className="account-directory-name-line">
@@ -125,9 +128,20 @@ export function AccountList({
                     </span>
                     <ChevronRight
                       className="account-directory-chevron"
-                      size={16}
+                      size={15}
                       aria-hidden="true"
                     />
+                  </button>
+                  <button
+                    type="button"
+                    className="account-quota-shortcut"
+                    disabled={working}
+                    aria-haspopup="dialog"
+                    aria-label={`Status & quota for ${name}`}
+                    onClick={() => onOpen(account.id, "credentials")}
+                  >
+                    <Gauge size={14} aria-hidden="true" />
+                    Status &amp; quota
                   </button>
                 </li>
               );
@@ -135,11 +149,11 @@ export function AccountList({
           </ul>
         </section>
       ))}
-      <footer className="account-directory-footer" aria-live="polite">
-        {accounts.length === total_count
-          ? `${total_count} ${total_count === 1 ? "account" : "accounts"}`
-          : `${accounts.length} of ${total_count} accounts`}
-      </footer>
+      {accounts.length !== total_count && (
+        <footer className="account-directory-footer" role="status">
+          Showing {accounts.length} of {total_count} accounts
+        </footer>
+      )}
     </section>
   );
 }

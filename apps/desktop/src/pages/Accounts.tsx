@@ -21,6 +21,7 @@ import { AddAccount } from "../components/accounts/AddAccount";
 import {
   AccountDetails,
   type AccountDraft,
+  type AccountTab,
 } from "../components/accounts/AccountDetails";
 import "./accounts.css";
 
@@ -38,7 +39,10 @@ function hasChanges(account: AccountSummary, draft?: AccountDraft) {
 export function Accounts() {
   const accounts = useResource(api.accounts);
   const directory = useRef<HTMLDivElement>(null);
-  const [selected, setSelected] = useState("");
+  const [selected, setSelected] = useState<{
+    id: string;
+    tab: AccountTab;
+  } | null>(null);
   const [adding, setAdding] = useState(false);
   const [working, setWorking] = useState(false);
   const [message, setMessage] = useState("");
@@ -60,7 +64,7 @@ export function Accounts() {
         .toLowerCase()
         .includes(search.trim().toLowerCase()),
   );
-  const account = all_accounts.find((item) => item.id === selected);
+  const account = all_accounts.find((item) => item.id === selected?.id);
   const draft_ids = new Set(
     all_accounts
       .filter((item) => hasChanges(item, drafts.get(item.id)))
@@ -83,7 +87,7 @@ export function Accounts() {
         : "saved";
     if (edit) {
       if (edit.action === "remove") {
-        setSelected("");
+        setSelected(null);
         requestAnimationFrame(() =>
           directory.current?.focus({ preventScroll: true }),
         );
@@ -148,7 +152,14 @@ export function Accounts() {
 
   return (
     <div className="accounts-page" ref={directory} tabIndex={-1}>
-      <PageHeading title="Accounts">
+      <PageHeading
+        title="Accounts"
+        description={
+          all_accounts.length
+            ? `${all_accounts.length} ${all_accounts.length === 1 ? "account" : "accounts"} · ${providers.length} ${providers.length === 1 ? "provider" : "providers"}`
+            : undefined
+        }
+      >
         <div className="actions">
           <button
             type="button"
@@ -291,23 +302,24 @@ export function Accounts() {
           total_count={all_accounts.length}
           draft_ids={draft_ids}
           working={working}
-          onOpen={(id) => {
+          onOpen={(id, tab) => {
             setMessage("");
-            setSelected(id);
+            setSelected({ id, tab });
           }}
         />
       )}
-      {account && (
+      {account && selected && (
         <Modal
           title={account.label || account.id}
           description={`${account.provider} · ${account.username || account.id}`}
           class_name="account-panel"
           return_focus={directory}
           busy={working}
-          onClose={() => setSelected("")}
+          onClose={() => setSelected(null)}
         >
           <AccountDetails
             key={account.id}
+            initial_tab={selected.tab}
             account={account}
             working={working}
             message={message}

@@ -1,7 +1,6 @@
 import { useEffect, useId, useState } from "react";
 import {
   Cable,
-  ChevronRight,
   Code2,
   Network,
   Server,
@@ -9,9 +8,12 @@ import {
   ShieldCheck,
   SlidersHorizontal,
 } from "lucide-react";
-import { ConfigurationPage } from "../components/configuration/ConfigurationPage";
+import {
+  ConfigurationPage,
+  ConfigurationSections,
+} from "../components/configuration/ConfigurationPage";
 import { TomlEditor } from "../components/configuration/TomlEditor";
-import { ErrorMessage } from "../components/Feedback";
+import { Empty, ErrorMessage } from "../components/Feedback";
 import { useConfigurationWorkspace } from "../lib/configuration";
 import { api } from "../lib/tauri";
 import type { ConfigField, ConfigSection } from "../lib/types";
@@ -108,39 +110,15 @@ export function Configuration() {
 
   return (
     <ConfigurationPage title="Configuration">
-      {selected && sections && (
-        <div className="configuration-workbench">
-          <nav
-            className="configuration-sections"
-            aria-label="Configuration sections"
-          >
-            {sections.map((section) => {
-              const { title, icon: Icon } = details(section.id);
-              const draft = workspace.drafts[section.id] ?? section.toml;
-              const dirty = draft !== section.toml;
-              return (
-                <button
-                  key={section.id}
-                  type="button"
-                  aria-current={section.id === selected.id ? "true" : undefined}
-                  aria-label={dirty ? `${title}, unsaved changes` : undefined}
-                  disabled={workspace.busy || workspace.field_pending}
-                  onClick={() => setSelectedId(section.id)}
-                >
-                  <Icon size={16} aria-hidden="true" />
-                  <span>{title}</span>
-                  {dirty ? (
-                    <span
-                      className="configuration-unsaved"
-                      aria-hidden="true"
-                    />
-                  ) : (
-                    <ChevronRight size={14} aria-hidden="true" />
-                  )}
-                </button>
-              );
-            })}
-          </nav>
+      {selected && sections ? (
+        <>
+          <ConfigurationSections
+            title="Configuration"
+            sections={sections}
+            selected={selected.id}
+            describe={details}
+            onSelect={setSelectedId}
+          />
 
           <SectionEditor
             key={selected.id}
@@ -148,7 +126,9 @@ export function Configuration() {
             toml={workspace.drafts[selected.id] ?? selected.toml}
             workspace={workspace}
           />
-        </div>
+        </>
+      ) : (
+        <Empty>No configuration sections are available.</Empty>
       )}
     </ConfigurationPage>
   );
@@ -326,6 +306,7 @@ function SectionEditor({
             <Fields
               section_id={section.id}
               fields={fields}
+              saved_fields={section.fields}
               selected_group={selected_group}
               onSelectGroup={(group) => {
                 setSelectedGroup(group);
@@ -354,6 +335,7 @@ function SectionEditor({
 function Fields({
   section_id,
   fields,
+  saved_fields,
   selected_group,
   onSelectGroup,
   disabled,
@@ -364,6 +346,7 @@ function Fields({
 }: {
   section_id: string;
   fields: ConfigField[];
+  saved_fields: ConfigField[];
   selected_group: string;
   onSelectGroup: (group: string) => void;
   disabled: boolean;
@@ -373,12 +356,22 @@ function Fields({
   onCancel: () => void;
 }) {
   const fieldset_id = useId();
+  const saved = new Map(
+    saved_fields.map((field) => [JSON.stringify(field.path), field]),
+  );
   const groups = new Map<string, { name: string; fields: ConfigField[] }>();
   for (const field of fields) {
     const path = field.path.slice(0, -1);
     const key = JSON.stringify(path);
     const group = groups.get(key) ?? {
-      name: path.map(label).join(" / "),
+      name: path
+        .map((part, index) =>
+          index === 0 &&
+          (section_id === "providers" || section_id === "listeners")
+            ? part
+            : label(part),
+        )
+        .join(" / "),
       fields: [],
     };
     group.fields.push(field);
@@ -393,7 +386,11 @@ function Fields({
   const multiple_groups = options.length > 1;
 
   return (
-    <>
+    <div
+      className={
+        multiple_groups ? "configuration-form grouped" : "configuration-form"
+      }
+    >
       {multiple_groups && (
         <div
           className="configuration-field-groups"
@@ -409,7 +406,10 @@ function Fields({
               disabled={disabled || !!input}
               onClick={() => onSelectGroup(key)}
             >
-              {option.name || "General"}
+              <span>{option.name || "General"}</span>
+              <span className="configuration-group-size" aria-hidden="true">
+                {option.fields.length}
+              </span>
             </button>
           ))}
         </div>
@@ -420,15 +420,18 @@ function Fields({
         disabled={disabled}
       >
         {(group.name || multiple_groups) && (
-          <legend className={multiple_groups ? "sr-only" : undefined}>
-            {group.name || "General"}
-          </legend>
+          <legend className="sr-only">{group.name || "General"}</legend>
+        )}
+        {group.name && (
+          <h3 className="configuration-group-title">{group.name}</h3>
         )}
         {group.fields.map((field) => {
-          const active = input?.key === JSON.stringify(field.path);
+          const key = JSON.stringify(field.path);
+          const active = input?.key === key;
           return (
             <Field
-              key={JSON.stringify(field.path)}
+              key={key}
+              saved={saved.get(key)}
               field={field}
               client_auth={
                 section_id === "listeners" &&
@@ -444,7 +447,7 @@ function Fields({
           );
         })}
       </fieldset>
-    </>
+    </div>
   );
 }
 
@@ -461,6 +464,7 @@ const boolean_options = [
 
 function Field({
   field,
+  saved,
   client_auth,
   disabled,
   input,
@@ -469,6 +473,7 @@ function Field({
   onCancel,
 }: {
   field: ConfigField;
+  saved?: ConfigField;
   client_auth: boolean;
   disabled: boolean;
   input?: string;
@@ -483,16 +488,27 @@ function Field({
     : field.kind === "boolean"
       ? boolean_options
       : null;
+  const saved_label =
+    options?.find(([option]) => option === (saved?.value ?? ""))?.[1] ??
+    saved?.value ??
+    "Unset";
+  const changed = saved && saved.value !== field.value;
   const commit = (next: string) => {
     if (next !== value) onEdit(field, next);
   };
 
   return (
     <div className="configuration-field">
-      <label htmlFor={id}>{field.label}</label>
+      <div className="configuration-field-label">
+        <label htmlFor={id}>{field.label}</label>
+        {changed && (
+          <small id={id + "-saved"}>Saved value · {saved_label}</small>
+        )}
+      </div>
       {options ? (
         <select
           id={id}
+          aria-describedby={changed ? id + "-saved" : undefined}
           disabled={disabled}
           required={client_auth}
           value={options.some(([option]) => option === value) ? value : ""}
@@ -513,6 +529,7 @@ function Field({
         <div className="configuration-field-control">
           <input
             id={id}
+            aria-describedby={changed ? id + "-saved" : undefined}
             type="text"
             inputMode={field.kind === "integer" ? "numeric" : "text"}
             disabled={disabled}

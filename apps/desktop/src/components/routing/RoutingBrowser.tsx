@@ -1,11 +1,18 @@
 import { useEffect, useId, useRef } from "react";
-import { ArrowRight, ChevronRight, Code2, Search } from "lucide-react";
+import {
+  ArrowRight,
+  ChevronRight,
+  Code2,
+  Layers,
+  Route,
+  Search,
+  Server,
+} from "lucide-react";
 import type {
   RoutingOverview,
   RoutingProfileSummary,
   RoutingRouteSummary,
   RoutingSource,
-  RoutingSummaryField,
 } from "../../lib/types";
 import "./RoutingBrowser.css";
 
@@ -28,6 +35,7 @@ interface RoutingBrowserProps {
   schema: string;
   config_path: string;
   disabled: boolean;
+  has_draft: boolean;
   query: string;
   onQueryChange: (query: string) => void;
   selection?: RoutingSelection;
@@ -131,6 +139,7 @@ function searchValues(
   entry: Entry,
   section: BrowseSection,
   config_path: string,
+  routes: Map<string, RoutingRouteSummary>,
 ) {
   const common = [
     entryTitle(entry, section),
@@ -153,6 +162,9 @@ function searchValues(
     entry.kind === "profile"
       ? [
           entry.profile.route_id,
+          entry.profile.route_id
+            ? routes.get(entry.profile.route_id)?.target
+            : undefined,
           entry.profile.route_kind,
           entry.profile.api_path,
         ]
@@ -172,6 +184,7 @@ export function RoutingBrowser({
   schema,
   config_path,
   disabled,
+  has_draft,
   query,
   onQueryChange,
   selection,
@@ -181,12 +194,14 @@ export function RoutingBrowser({
 }: RoutingBrowserProps) {
   const heading = useRef<HTMLHeadingElement>(null);
   const detail_id = useId();
+  const selected_row = useRef<HTMLButtonElement>(null);
   const section_name = section_names[section];
   const search = query.trim().toLowerCase();
   const entries = entriesFor(section, overview);
+  const routes = new Map(overview.routes.map((route) => [route.id, route]));
   const visible = search
     ? entries.filter((entry) =>
-        searchValues(entry, section, config_path)
+        searchValues(entry, section, config_path, routes)
           .join(" ")
           .toLowerCase()
           .includes(search),
@@ -197,14 +212,15 @@ export function RoutingBrowser({
 
   useEffect(() => {
     if (selection?.focus_detail && selection.key === current?.key) {
+      selected_row.current?.scrollIntoView({ block: "nearest" });
       heading.current?.focus();
     }
   }, [selection, current?.key]);
 
   return (
     <div className="routing-browser">
-      {entries.length > 0 && section !== "defaults" && (
-        <div className="routing-browser-toolbar">
+      <div className="routing-browser-toolbar">
+        {entries.length > 0 && section !== "defaults" && (
           <label className="routing-browser-search">
             <Search size={15} aria-hidden="true" />
             <input
@@ -215,14 +231,24 @@ export function RoutingBrowser({
               onChange={(event) => onQueryChange(event.target.value)}
             />
           </label>
-          <span className="routing-result-count" role="status">
-            {visible.length === entries.length
-              ? entries.length
-              : `${visible.length} of ${entries.length}`}{" "}
-            {entries.length === 1 ? section_name.slice(0, -1) : section_name}
-          </span>
-        </div>
-      )}
+        )}
+        <span className="routing-result-count" role="status">
+          {section === "defaults"
+            ? "Saved defaults"
+            : `${visible.length === entries.length ? entries.length : visible.length + " of " + entries.length} saved ${entries.length === 1 ? section_name.slice(0, -1) : section_name}`}
+        </span>
+        {entries.length > 0 && (
+          <button
+            type="button"
+            className="routing-view-button"
+            disabled={disabled}
+            onClick={() => onEdit(section)}
+          >
+            <Code2 size={15} aria-hidden="true" />
+            {has_draft ? "Open draft" : "Edit TOML"}
+          </button>
+        )}
+      </div>
       {current ? (
         <div className="routing-browser-split">
           <ul
@@ -234,6 +260,7 @@ export function RoutingBrowser({
                 <button
                   type="button"
                   className="routing-browser-row"
+                  ref={current.key === entry.key ? selected_row : undefined}
                   aria-pressed={current.key === entry.key}
                   onClick={() => onSelect({ key: entry.key })}
                 >
@@ -265,6 +292,11 @@ export function RoutingBrowser({
                 entry={current}
                 overview={overview}
                 is_v2={schema === "v2"}
+                linked_route={
+                  current.kind === "profile" && current.profile.route_id
+                    ? routes.get(current.profile.route_id)
+                    : undefined
+                }
                 config_path={config_path}
                 disabled={disabled}
                 onEdit={onEdit}
@@ -285,7 +317,7 @@ export function RoutingBrowser({
             disabled={disabled && !search}
             onClick={() => (search ? onQueryChange("") : onEdit(section))}
           >
-            {search ? "Clear search" : "Edit TOML"}
+            {search ? "Clear search" : has_draft ? "Open draft" : "Edit TOML"}
           </button>
         </div>
       )}
@@ -293,23 +325,11 @@ export function RoutingBrowser({
   );
 }
 
-function SummaryFields({ fields }: { fields: RoutingSummaryField[] }) {
-  return (
-    <dl className="routing-browser-facts">
-      {fields.map(({ label, value }) => (
-        <div key={label}>
-          <dt>{label}</dt>
-          <dd>{value || "Not specified"}</dd>
-        </div>
-      ))}
-    </dl>
-  );
-}
-
 function PolicyDetails({
   entry,
   overview,
   is_v2,
+  linked_route,
   config_path,
   disabled,
   onEdit,
@@ -318,6 +338,7 @@ function PolicyDetails({
   entry: Exclude<Entry, { kind: "model_score" }>;
   overview: RoutingOverview;
   is_v2: boolean;
+  linked_route?: RoutingRouteSummary;
   config_path: string;
   disabled: boolean;
   onEdit: RoutingBrowserProps["onEdit"];
@@ -325,10 +346,12 @@ function PolicyDetails({
 }) {
   const profile = entry.kind === "profile" ? entry.profile : null;
   const route = entry.kind === "route" ? entry.route : null;
-  const linked_route = profile?.route_id
-    ? overview.routes.find(({ id }) => id === profile.route_id)
-    : undefined;
   const item = entry.kind === "profile" ? entry.profile : entry.route;
+  const saved_route = route ?? linked_route;
+  const route_label =
+    entry.kind === "profile"
+      ? (entry.profile.route_id ?? displayKind(entry.profile.route_kind))
+      : entry.route.id;
   const source = item.source;
   const source_section =
     source.section === "defaults"
@@ -336,39 +359,52 @@ function PolicyDetails({
       : entry.kind === "profile"
         ? "profiles"
         : "routes";
-  const fields = route
-    ? [
-        { label: "Route type", value: displayKind(route.kind) },
-        { label: "Target", value: route.target },
-        ...route.fields,
-      ]
-    : item.fields;
-
   return (
     <>
-      {profile && (
-        <dl className="routing-browser-facts">
-          <div>
-            <dt>{is_v2 ? "Route" : "Routing mode"}</dt>
-            <dd>
-              {linked_route ? (
-                <button
-                  type="button"
-                  className="routing-browser-reference"
-                  onClick={() =>
-                    onFollow("routes", {
-                      key: entryKey("route", linked_route),
-                      focus_detail: true,
-                    })
-                  }
-                >
-                  {linked_route.id} <ArrowRight size={13} aria-hidden="true" />
-                </button>
-              ) : (
-                profile.route_id || displayKind(profile.route_kind)
-              )}
-            </dd>
-          </div>
+      <ol className="routing-path" aria-label="Saved routing path">
+        {profile && (
+          <li>
+            <span>
+              <Layers size={14} aria-hidden="true" />
+              Profile
+            </span>
+            <strong>{profile.id}</strong>
+          </li>
+        )}
+        <li>
+          <span>
+            <Route size={14} aria-hidden="true" />
+            {is_v2 ? "Route" : "Routing mode"}
+          </span>
+          {linked_route ? (
+            <button
+              type="button"
+              className="routing-browser-reference"
+              onClick={() =>
+                onFollow("routes", {
+                  key: entryKey("route", linked_route),
+                  focus_detail: true,
+                })
+              }
+            >
+              {linked_route.id} <ArrowRight size={13} aria-hidden="true" />
+            </button>
+          ) : (
+            <strong>{route_label}</strong>
+          )}
+        </li>
+        {saved_route && (
+          <li>
+            <span>
+              <Server size={14} aria-hidden="true" />
+              Target
+            </span>
+            <strong>{saved_route.target}</strong>
+          </li>
+        )}
+      </ol>
+      <dl className="routing-browser-facts">
+        {profile && (
           <div>
             <dt>API path</dt>
             <dd>
@@ -379,9 +415,26 @@ function PolicyDetails({
               )}
             </dd>
           </div>
-        </dl>
-      )}
-      <SummaryFields fields={fields} />
+        )}
+        {is_v2 && (
+          <div>
+            <dt>Route type</dt>
+            <dd>
+              {displayKind(
+                entry.kind === "profile"
+                  ? entry.profile.route_kind
+                  : entry.route.kind,
+              )}
+            </dd>
+          </div>
+        )}
+        {item.fields.map(({ label, value }) => (
+          <div key={label}>
+            <dt>{label}</dt>
+            <dd>{value || "Not specified"}</dd>
+          </div>
+        ))}
+      </dl>
       {route && (
         <div className="routing-browser-links">
           <h4>Used by profiles</h4>

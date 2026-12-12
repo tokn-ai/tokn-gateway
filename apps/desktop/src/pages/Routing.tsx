@@ -1,8 +1,11 @@
 import { useId, useState } from "react";
-import { Code2, List } from "lucide-react";
-import { ConfigurationPage } from "../components/configuration/ConfigurationPage";
+import { List } from "lucide-react";
+import {
+  ConfigurationPage,
+  ConfigurationSections,
+} from "../components/configuration/ConfigurationPage";
 import { TomlEditor } from "../components/configuration/TomlEditor";
-import { ErrorMessage } from "../components/Feedback";
+import { Empty, ErrorMessage } from "../components/Feedback";
 import {
   RoutingBrowser,
   isRoutingBrowseSection,
@@ -101,54 +104,35 @@ export function Routing() {
 
   return (
     <ConfigurationPage title="Routing">
-      {document && section && (
-        <div className="routing-workspace">
-          <nav className="routing-sections" aria-label="Routing sections">
-            {sections?.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                aria-current={item.id === section.id ? "true" : undefined}
-                onClick={() => selectSection(item.id)}
-              >
-                <span>{section_details[item.id]?.label ?? item.id}</span>
-                {drafts[item.id] !== undefined &&
-                  drafts[item.id] !== item.toml && <small>Draft</small>}
-              </button>
-            ))}
-          </nav>
-
+      {document && section && sections ? (
+        <>
+          <ConfigurationSections
+            title="Routing"
+            sections={sections}
+            selected={section.id}
+            describe={(id) => ({ title: section_details[id]?.label ?? id })}
+            onSelect={selectSection}
+          />
           <section className="routing-section" aria-labelledby={heading_id}>
-            <header className="routing-section-heading">
+            <header
+              className={show_editor ? "routing-section-heading" : "sr-only"}
+            >
               <div>
                 <h2 id={heading_id}>{metadata?.label ?? section.id}</h2>
                 {metadata && <p>{metadata.description}</p>}
               </div>
-              {can_browse && (
+              {can_browse && show_editor && (
                 <button
                   type="button"
                   className="routing-view-button"
                   disabled={disabled}
                   onClick={() => {
-                    if (show_editor) {
-                      setEditing(false);
-                      setSourceSection(undefined);
-                    } else {
-                      editSection(section.id);
-                    }
+                    setEditing(false);
+                    setSourceSection(undefined);
                   }}
                 >
-                  {show_editor ? (
-                    <List size={15} aria-hidden="true" />
-                  ) : (
-                    <Code2 size={15} aria-hidden="true" />
-                  )}
-                  {show_editor
-                    ? "Browse saved policy"
-                    : drafts[section.id] !== undefined &&
-                        drafts[section.id] !== section.toml
-                      ? "Open draft"
-                      : "Edit TOML"}
+                  <List size={15} aria-hidden="true" />
+                  Browse saved policy
                 </button>
               )}
             </header>
@@ -192,6 +176,7 @@ export function Routing() {
                   schema={document.schema}
                   config_path={document.config_path}
                   disabled={disabled}
+                  has_draft={drafts[section.id] !== undefined}
                   query={queries[browse_section] ?? ""}
                   onQueryChange={(value) =>
                     setQueries((previous) => ({
@@ -206,25 +191,10 @@ export function Routing() {
                 />
               )
             )}
-
-            {document.overlay_paths.length > 0 && (
-              <details className="routing-fragments">
-                <summary>Legacy configuration fragments</summary>
-                <p>
-                  Fragments can supply profiles, agent bindings, and model
-                  scores.
-                </p>
-                <ul>
-                  {document.overlay_paths.map((path) => (
-                    <li key={path}>
-                      <code>{path}</code>
-                    </li>
-                  ))}
-                </ul>
-              </details>
-            )}
           </section>
-        </div>
+        </>
+      ) : (
+        <Empty>No routing sections are available.</Empty>
       )}
     </ConfigurationPage>
   );

@@ -1,7 +1,12 @@
 import { LitElement, html, nothing } from "lit";
 import type { PropertyValues } from "lit";
 import { readInspector, isAbortError } from "./api";
-import { displayPath, formatTimestamp, numberField } from "./format";
+import {
+  displayPath,
+  formatMilliseconds,
+  formatTimestamp,
+  numberField,
+} from "./format";
 import { buildLlmRequestOverview, cacheReadPercent } from "./llm-request";
 import { classificationSourceLabel } from "./request-classification";
 import "./llm-expandable-item";
@@ -29,17 +34,6 @@ function displayValue(value: string | undefined): string {
 
 function formatTokens(value: number | undefined): string {
   return value === undefined ? "—" : value.toLocaleString();
-}
-
-function formatMilliseconds(value: number | undefined): string {
-  if (value === undefined) {
-    return "—";
-  }
-  if (value < 1_000) {
-    return `${Math.round(value).toLocaleString()} ms`;
-  }
-  const seconds = value / 1_000;
-  return `${seconds >= 10 ? seconds.toFixed(1) : seconds.toFixed(2)} s`;
 }
 
 function formatBytes(value: number): string {

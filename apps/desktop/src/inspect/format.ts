@@ -12,7 +12,12 @@ export function formatTimestamp(
   compact = false,
 ): string {
   const options: Intl.DateTimeFormatOptions = compact
-    ? { hour: "2-digit", minute: "2-digit", second: "2-digit" }
+    ? {
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hourCycle: "h23",
+      }
     : { dateStyle: "medium", timeStyle: "medium" };
   if (timezone === "utc") {
     options.timeZone = "UTC";
@@ -63,6 +68,13 @@ export function formatDuration(first_ts: number, last_ts: number): string {
   }
   const days = Math.floor(hours / 24);
   return `${days}d ${hours % 24}h`;
+}
+
+export function formatMilliseconds(value: number | undefined): string {
+  if (value === undefined || !Number.isFinite(value) || value < 0) return "—";
+  if (value < 1_000) return `${Math.round(value).toLocaleString()} ms`;
+  const seconds = value / 1_000;
+  return `${seconds >= 10 ? seconds.toFixed(1) : seconds.toFixed(2)} s`;
 }
 
 export function requestKey(
@@ -127,44 +139,42 @@ export function displayPath(value: string | null | undefined): string {
   }
 }
 
-export function requestOutcome(request: RequestSummary): RequestOutcome {
-  if (request.request_error) {
-    return { label: "ERR", tone: "error", title: request.request_error };
+type OutcomeFields = Pick<
+  RequestSummary,
+  "inbound_resp_status" | "outbound_resp_status" | "status" | "request_error"
+>;
+
+export function requestOutcome(request: OutcomeFields): RequestOutcome {
+  // Match the viewer's errors_only query even when a provider failure and
+  // the final client response have different outcomes.
+  const responses = [
+    ["Client response", request.inbound_resp_status],
+    ["Provider response", request.outbound_resp_status],
+    ["Request", request.status],
+  ] as const;
+  const failed = responses.find(([, code]) => code != null && code >= 400);
+  if (failed || request.request_error != null) {
+    return {
+      label: failed ? String(failed[1]) : "ERR",
+      tone: "error",
+      title:
+        [failed && failed.join(" · "), request.request_error]
+          .filter(Boolean)
+          .join(" — ") || "Request error",
+    };
   }
-  const status =
-    request.inbound_resp_status ??
-    request.outbound_resp_status ??
-    request.status;
-  if (status === null) {
+  const response = responses.find(([, code]) => code != null);
+  if (!response || response[1] == null) {
     return {
       label: "—",
       tone: "neutral",
       title: "No response status persisted",
     };
   }
-  const source =
-    request.inbound_resp_status !== null
-      ? "Client response"
-      : request.outbound_resp_status !== null
-        ? "Provider response"
-        : "Request";
-  if (status >= 400) {
-    return {
-      label: String(status),
-      tone: "error",
-      title: `${source}: ${status}`,
-    };
-  }
-  if (status >= 300) {
-    return {
-      label: String(status),
-      tone: "warning",
-      title: `${source}: ${status}`,
-    };
-  }
+  const [source, status] = response;
   return {
     label: String(status),
-    tone: "success",
+    tone: status >= 300 ? "warning" : "success",
     title: `${source}: ${status}`,
   };
 }

@@ -51,32 +51,34 @@ export class RequestList extends LitElement {
                 aria-current=${selected ? "true" : "false"}
                 @click=${() => this.selectRequest(request)}
               >
-                <span class="request-route" title=${path}>
-                  ${method ? html`<strong>${method}</strong>` : nothing}
-                  <span>${path}</span>
-                </span>
                 <time
                   class="row-time"
                   datetime=${new Date(request.ts).toISOString()}
                   title=${formatTimestamp(request.ts, this.timezone)}
                   >${formatTimestamp(request.ts, this.timezone, true)}</time
                 >
-                <span class="row-context">
-                  <span class="status ${outcome.tone}" title=${outcome.title}>
-                    ${outcome.label}
+                <span class="request-identity">
+                  <span class="request-route" title=${path}>
+                    ${method ? html`<strong>${method}</strong>` : nothing}
+                    <span>${path}</span>
                   </span>
-                  ${
-                    request.request_classification?.purpose === "compaction"
-                      ? html`<span
-                          class="request-classification-badge"
-                          title=${classificationSourceLabel(request.request_classification.source)}
-                          >Compaction</span
-                        >`
-                      : nothing
-                  }
-                  ${request.model ? html`<span title=${request.model}>${request.model}</span>` : nothing}
-                  ${request.model && request.provider_id ? html`<span aria-hidden="true">·</span>` : nothing}
-                  ${request.provider_id ? html`<span title=${request.provider_id}>${request.provider_id}</span>` : nothing}
+                  <span class="row-context">
+                    ${
+                      request.request_classification?.purpose === "compaction"
+                        ? html`<span
+                            class="request-classification-badge"
+                            title=${classificationSourceLabel(request.request_classification.source)}
+                            >Compaction</span
+                          >`
+                        : nothing
+                    }
+                    ${request.model ? html`<span title=${request.model}>${request.model}</span>` : nothing}
+                    ${request.model && request.provider_id ? html`<span aria-hidden="true">·</span>` : nothing}
+                    ${request.provider_id ? html`<span title=${request.provider_id}>${request.provider_id}</span>` : nothing}
+                  </span>
+                </span>
+                <span class="status ${outcome.tone}" title=${outcome.title}>
+                  ${outcome.label}
                 </span>
               </button>
             </li>

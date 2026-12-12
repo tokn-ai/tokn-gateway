@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { Check, Copy, RefreshCw } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Check, Copy, Play, RefreshCw, RotateCw, Square } from "lucide-react";
 import { ErrorMessage, PageHeading } from "../components/Feedback";
 import { useGateway } from "../lib/gateway";
 import { api } from "../lib/tauri";
@@ -26,6 +26,31 @@ const worker_labels = {
   exiting: "Draining",
 };
 
+function GatewayLines() {
+  return (
+    <svg
+      className="gateway-lines"
+      viewBox="0 0 306 112"
+      preserveAspectRatio="xMaxYMid slice"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      aria-hidden="true"
+    >
+      <path d="M0 11h72c30 0 34 45 66 45h40c31 0 35 43 65 43h63" />
+      <path d="M0 56h306" />
+      <path d="M0 101h72c30 0 34-45 66-45h40c31 0 35-43 65-43h63" />
+      <g fill="var(--ui-surface)">
+        <circle cx="72" cy="11" r="4" />
+        <circle cx="72" cy="101" r="4" />
+        <circle cx="158" cy="56" r="7" />
+        <circle cx="243" cy="13" r="4" />
+        <circle cx="243" cy="99" r="4" />
+      </g>
+    </svg>
+  );
+}
+
 export function Gateway({ active }: { active: boolean }) {
   const gateway = useGateway();
   const configuration = useResource(api.gatewayConfiguration);
@@ -35,6 +60,17 @@ export function Gateway({ active }: { active: boolean }) {
   const [message, setMessage] = useState("");
   const [copy_error, setCopyError] = useState("");
   const [copied, setCopied] = useState("");
+  const was_active = useRef(active);
+
+  useEffect(() => {
+    // The saved listeners may have changed in Configuration while we were away.
+    if (active && !was_active.current) {
+      void configuration.refresh();
+      void runtime.refresh();
+      void gateway.refresh();
+    }
+    was_active.current = active;
+  }, [active, configuration.refresh, runtime.refresh, gateway.refresh]);
 
   useEffect(() => {
     if (!active || pending) return;
@@ -50,6 +86,7 @@ export function Gateway({ active }: { active: boolean }) {
 
   const live = runtime.error ? undefined : runtime.data;
   const managed = gateway.data?.ownership === "managed";
+  const external = gateway.data?.ownership === "external";
   const can_start =
     live === null && gateway.data?.ownership === "none" && !gateway.error;
   const can_reload = !!live;
@@ -60,6 +97,9 @@ export function Gateway({ active }: { active: boolean }) {
   const serving = workers.filter(
     (worker) => worker.weight > 0 && worker.state !== "exiting",
   ).length;
+  const in_flight = workers.reduce((sum, worker) => sum + worker.in_flight, 0);
+  const state = gateway.error ? undefined : gateway.data?.state;
+  const listeners = configuration.data?.listeners ?? [];
 
   async function refresh() {
     await Promise.all([
@@ -101,6 +141,25 @@ export function Gateway({ active }: { active: boolean }) {
     }
   }
 
+  function copyButton(value: string, label: string, compact = false) {
+    const done = copied === value;
+    const Icon = done ? Check : Copy;
+    return (
+      <button
+        type="button"
+        className={compact ? "gateway-copy-compact" : "gateway-copy"}
+        aria-label={label}
+        title={done ? "Copied" : label}
+        onClick={() => void copy(value)}
+      >
+        <Icon size={compact ? 13 : 15} aria-hidden="true" />
+        <span className={compact ? "sr-only" : undefined} aria-live="polite">
+          {done ? "Copied" : "Copy"}
+        </span>
+      </button>
+    );
+  }
+
   return (
     <div className="gateway-page">
       <PageHeading title="Gateway">
@@ -114,26 +173,112 @@ export function Gateway({ active }: { active: boolean }) {
         </button>
       </PageHeading>
 
+      <section className="gateway-summary" aria-label="Gateway management">
+        <div className="gateway-endpoint">
+          <GatewayLines />
+          <div className="gateway-status" role="status">
+            <span className="gateway-health" data-state={state}>
+              {state === "running"
+                ? "Running"
+                : state === "starting"
+                  ? "Starting"
+                  : state === "stopped"
+                    ? "Stopped"
+                    : gateway.error
+                      ? "Status unavailable"
+                      : "Checking…"}
+            </span>
+            {managed && <span>Managed by Tokn</span>}
+            {external && <span>Started outside Tokn</span>}
+            {managed && gateway.data?.pid != null && (
+              <span>PID {gateway.data.pid}</span>
+            )}
+          </div>
+          <div className="gateway-address">
+            <div>
+              <h2>Default API base URL</h2>
+              <code>{endpoint || "—"}</code>
+            </div>
+            {endpoint && copyButton(endpoint, "Copy API base URL")}
+          </div>
+        </div>
+        <div className="gateway-management">
+          <p role="status">
+            {pending
+              ? progress[pending]
+              : managed
+                ? "Stop releases only the process Tokn started. Other workers can keep serving."
+                : external || live
+                  ? "Only the process owner can stop this gateway. Reload uses the saved configuration."
+                  : can_start
+                    ? "Start the local gateway with the saved configuration."
+                    : gateway.error || runtime.error
+                      ? "Refresh to check the local process and frontend."
+                      : "Checking the local process and frontend…"}
+          </p>
+          <div className="actions">
+            {(managed || (!external && !live)) && (
+              <button
+                type="button"
+                className={managed ? "" : "primary"}
+                disabled={!!pending || (!managed && !can_start)}
+                onClick={() => void act(managed ? "stop" : "start")}
+              >
+                {managed ? (
+                  <Square size={13} aria-hidden="true" />
+                ) : (
+                  <Play size={14} aria-hidden="true" />
+                )}
+                {managed ? "Stop gateway" : "Start gateway"}
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={!!pending || !can_reload}
+              onClick={() => void act("reload")}
+            >
+              <RotateCw size={14} aria-hidden="true" />
+              Reload configuration
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <ErrorMessage
+        error={action_error || gateway.error || gateway.data?.last_error || ""}
+      />
+      <ErrorMessage error={runtime.error} />
+      <ErrorMessage error={copy_error} />
+      {message && (
+        <p className="notice" role="status">
+          {message}
+        </p>
+      )}
+
       <section className="gateway-section" aria-labelledby="frontend-heading">
         <header>
-          <h2 id="frontend-heading">Frontend</h2>
-          <span className={`badge ${live ? "enabled" : ""}`} role="status">
+          <h2 id="frontend-heading">Configured listeners</h2>
+          <span role="status">
             {live
-              ? `Listening · PID ${live.frontend_pid}`
+              ? `Frontend listening · PID ${live.frontend_pid}`
               : live === null
-                ? "Offline"
+                ? "Frontend offline"
                 : runtime.error
-                  ? "Status unavailable"
-                  : "Checking…"}
+                  ? "Frontend status unavailable"
+                  : "Checking frontend…"}
           </span>
         </header>
-        <ErrorMessage error={runtime.error} />
-        <ErrorMessage error={configuration.error} />
-        <ErrorMessage error={copy_error} />
+        <ErrorMessage
+          error={
+            configuration.error && configuration.data
+              ? `Showing previously loaded listeners. ${configuration.error}`
+              : configuration.error
+          }
+        />
         {configuration.data && (
           <div className="table-wrap gateway-table">
             <table>
-              <caption>Configured listeners</caption>
+              <caption className="sr-only">Configured listeners</caption>
               <thead>
                 <tr>
                   <th scope="col">Listener</th>
@@ -143,14 +288,21 @@ export function Gateway({ active }: { active: boolean }) {
                 </tr>
               </thead>
               <tbody>
-                {configuration.data.listeners.map((listener) => (
+                {listeners.map((listener) => (
                   <tr key={listener.id}>
                     <th scope="row">{listener.id}</th>
                     <td>
                       {listener.kind === "llm_api" ? "API" : "Forward proxy"}
                     </td>
                     <td>
-                      <code>{listener.address}</code>
+                      <div className="gateway-bind">
+                        <code>{listener.address}</code>
+                        {copyButton(
+                          listener.address,
+                          `Copy ${listener.id} bind address`,
+                          true,
+                        )}
+                      </div>
                     </td>
                     <td>
                       {listener.client_auth === "local_keys"
@@ -161,33 +313,17 @@ export function Gateway({ active }: { active: boolean }) {
                     </td>
                   </tr>
                 ))}
-                {configuration.data.listeners.length === 0 && (
+                {listeners.length === 0 && (
                   <tr>
                     <td colSpan={4}>No listeners are configured.</td>
                   </tr>
                 )}
               </tbody>
             </table>
-            {endpoint && (
-              <div className="gateway-copy-row">
-                <span>Default API base URL</span>
-                <code>{endpoint}</code>
-                <button
-                  type="button"
-                  aria-label="Copy API base URL"
-                  onClick={() => void copy(endpoint)}
-                >
-                  {copied === endpoint ? (
-                    <Check size={14} />
-                  ) : (
-                    <Copy size={14} />
-                  )}
-                  <span aria-live="polite">
-                    {copied === endpoint ? "Copied" : "Copy"}
-                  </span>
-                </button>
-              </div>
-            )}
+            <div className="gateway-config-source">
+              <span>Configuration file</span>
+              <code>{configuration.data.config_path}</code>
+            </div>
           </div>
         )}
         {configuration.loading && !configuration.data && (
@@ -199,15 +335,15 @@ export function Gateway({ active }: { active: boolean }) {
 
       <section className="gateway-section" aria-labelledby="backend-heading">
         <header>
-          <h2 id="backend-heading">Backend</h2>
+          <h2 id="backend-heading">Workers</h2>
           {live && (
-            <span className={`badge ${serving ? "enabled" : ""}`}>
-              {serving} serving
+            <span>
+              {serving} serving · {in_flight.toLocaleString()} in flight
             </span>
           )}
         </header>
         {workers.length ? (
-          <div className="table-wrap gateway-table">
+          <div className="table-wrap gateway-table gateway-worker-table">
             <table>
               <caption className="sr-only">Gateway workers</caption>
               <thead>
@@ -229,7 +365,14 @@ export function Gateway({ active }: { active: boolean }) {
                       )}
                     </th>
                     <td>{worker.version ?? "—"}</td>
-                    <td>{worker_labels[worker.state]}</td>
+                    <td>
+                      <span
+                        className="gateway-worker-state"
+                        data-state={worker.state}
+                      >
+                        {worker_labels[worker.state]}
+                      </span>
+                    </td>
                     <td>{worker.weight.toLocaleString()}</td>
                     <td>{worker.in_flight.toLocaleString()}</td>
                   </tr>
@@ -246,61 +389,6 @@ export function Gateway({ active }: { active: boolean }) {
                 : runtime.error
                   ? "Worker status is unavailable."
                   : "Checking for workers…"}
-          </p>
-        )}
-      </section>
-
-      <section className="gateway-section" aria-labelledby="management-heading">
-        <header>
-          <h2 id="management-heading">Management</h2>
-        </header>
-        <ErrorMessage
-          error={
-            action_error || gateway.error || gateway.data?.last_error || ""
-          }
-        />
-        <div className="gateway-management">
-          <div>
-            <strong>
-              {pending
-                ? progress[pending]
-                : managed
-                  ? "Managed by Tokn"
-                  : live
-                    ? "Started outside Tokn"
-                    : "Local gateway"}
-            </strong>
-            {configuration.data && (
-              <code>{configuration.data.config_path}</code>
-            )}
-          </div>
-          <div className="actions">
-            <button
-              type="button"
-              className={managed ? "" : "primary"}
-              disabled={!!pending || (!managed && !can_start)}
-              onClick={() => void act(managed ? "stop" : "start")}
-            >
-              {managed ? "Stop gateway" : "Start gateway"}
-            </button>
-            <button
-              type="button"
-              disabled={!!pending || !can_reload}
-              onClick={() => void act("reload")}
-            >
-              Reload configuration
-            </button>
-          </div>
-        </div>
-        {managed && (
-          <p className="gateway-management-hint">
-            Stop releases the process Tokn started. Other workers can keep the
-            frontend running.
-          </p>
-        )}
-        {message && (
-          <p className="gateway-management-hint" role="status">
-            {message}
           </p>
         )}
       </section>
