@@ -119,7 +119,7 @@ impl DayFile {
     }
   }
 
-  fn open_raw(&self, timeout: Duration) -> Result<Option<DayConnection>> {
+  pub(super) fn open_raw(&self, timeout: Duration) -> Result<Option<DayConnection>> {
     if !regular_file(&self.path)? {
       return Ok(None);
     }
