@@ -51,7 +51,7 @@ impl<S> FrontendInfo<S> {
       "this frontend does not support --ab-test; restart it with a gateway version supporting automatic A/B ramps"
     );
     let worker_id = uuid::Uuid::new_v4().simple().to_string();
-    let socket_path = dir.join(format!("w-{worker_id}.sock"));
+    let socket_path = crate::progress::worker_socket_path(dir, &worker_id)?;
     let expected_frontend = supervised.then_some(self.frontend_pid);
     let supports_ab_test_status = self.supports_ab_test_status;
     Ok(WorkerAttachment {

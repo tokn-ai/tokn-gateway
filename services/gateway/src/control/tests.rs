@@ -1,18 +1,19 @@
 use super::*;
+use crate::status::read_runtime_status;
 
 #[tokio::test]
 async fn runtime_status_distinguishes_missing_and_stale_sockets() {
   let directory = tempfile::tempdir().unwrap();
   let path = control_socket_path(directory.path());
-  assert!(read_runtime_status(&path).await.unwrap().is_none());
+  assert!(read_runtime_status::<WorkerStatus>(&path).await.unwrap().is_none());
 
   std::fs::write(&path, b"not a socket").unwrap();
-  let error = read_runtime_status(&path).await.unwrap_err();
+  let error = read_runtime_status::<WorkerStatus>(&path).await.unwrap_err();
   assert!(error.to_string().contains("not a Unix socket"));
   std::fs::remove_file(&path).unwrap();
 
   drop(UnixListener::bind(&path).unwrap());
-  let error = read_runtime_status(&path).await.unwrap_err();
+  let error = read_runtime_status::<WorkerStatus>(&path).await.unwrap_err();
   assert!(error.to_string().contains("connect to the frontend control socket"));
 }
 
@@ -42,7 +43,7 @@ async fn runtime_status_checks_the_frontend_pid_against_the_socket_peer() {
     .await
     .unwrap();
   });
-  let error = read_runtime_status(&path).await.unwrap_err();
+  let error = read_runtime_status::<WorkerStatus>(&path).await.unwrap_err();
   assert!(error.to_string().contains("PID does not match its control socket peer"));
   server.await.unwrap();
 }

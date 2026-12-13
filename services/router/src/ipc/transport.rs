@@ -1,6 +1,8 @@
 //! Owned Unix connections, streaming bodies, and exclusive socket lifecycle.
 
-use super::protocol::{WireContext, CONNECT_TIMEOUT, CONTEXT_HEADER, MAX_CONTEXT_BYTES, PROTOCOL_VERSION, READY_PATH};
+use super::protocol::{
+  WireContext, CONNECT_TIMEOUT, CONTEXT_HEADER, MAX_CONTEXT_BYTES, PROGRESS_PATH, PROTOCOL_VERSION, READY_PATH,
+};
 use super::{
   reload::{WorkerGenerations, GENERATION_HEADER, LEASE_CAPABILITY, PIN_PATH, PREPARE_PATH},
   WorkerInfo, WorkerReload,
@@ -171,7 +173,37 @@ where
   F: Future<Output = ()> + Send,
 {
   let revisions = Arc::new(WorkerGenerations::new(live, info, prepare));
-  serve_worker_inner(path, WorkerService::Reloadable(revisions), shutdown).await
+  serve_worker_inner(
+    path,
+    WorkerService::Reloadable {
+      revisions,
+      progress: None,
+    },
+    shutdown,
+  )
+  .await
+}
+
+/// Like [`serve_reloadable_worker`], with a private, read-only progress snapshot
+/// for local observers. It follows the worker across generation changes.
+pub async fn serve_reloadable_worker_with_progress<F, T>(
+  path: PathBuf,
+  live: Arc<crate::v2::LiveRuntime>,
+  info: WorkerInfo,
+  prepare: WorkerReload,
+  snapshot: impl Fn() -> Vec<T> + Send + Sync + 'static,
+  shutdown: F,
+) -> Result<()>
+where
+  F: Future<Output = ()> + Send,
+  T: serde::Serialize,
+{
+  let revisions = Arc::new(WorkerGenerations::new(live, info, prepare));
+  let worker = WorkerService::Reloadable {
+    revisions,
+    progress: Some(Box::new(move || axum::Json(snapshot()).into_response())),
+  };
+  serve_worker_inner(path, worker, shutdown).await
 }
 
 enum WorkerService {
@@ -179,7 +211,10 @@ enum WorkerService {
     dispatcher: Arc<dyn RequestDispatcher>,
     info: Arc<WorkerInfo>,
   },
-  Reloadable(Arc<WorkerGenerations>),
+  Reloadable {
+    revisions: Arc<WorkerGenerations>,
+    progress: Option<Box<dyn Fn() -> Response + Send + Sync>>,
+  },
 }
 
 async fn serve_worker_inner<F>(path: PathBuf, worker: WorkerService, shutdown: F) -> Result<()>
@@ -250,18 +285,31 @@ async fn worker_request(
   stop: tokio::sync::watch::Receiver<bool>,
   request: hyper::Request<Incoming>,
 ) -> Response {
+  // Every frontend dispatch has a context, including requests targeting private paths.
+  if request.method() == Method::GET
+    && request.uri().path() == PROGRESS_PATH
+    && !request.headers().contains_key(CONTEXT_HEADER)
+  {
+    return match worker.as_ref() {
+      WorkerService::Reloadable {
+        progress: Some(snapshot),
+        ..
+      } => snapshot(),
+      _ => StatusCode::NOT_IMPLEMENTED.into_response(),
+    };
+  }
   if matches!(request.uri().path(), PREPARE_PATH | PIN_PATH)
     && request.method() == Method::POST
     && !request.headers().contains_key(CONTEXT_HEADER)
   {
-    let WorkerService::Reloadable(revisions) = worker.as_ref() else {
+    let WorkerService::Reloadable { revisions, .. } = worker.as_ref() else {
       return StatusCode::NOT_IMPLEMENTED.into_response();
     };
     return revisions.clone().prepare(request, stop).await;
   }
   let selector = request.headers().get(GENERATION_HEADER);
   let (dispatcher, info) = match worker.as_ref() {
-    WorkerService::Reloadable(revisions) => {
+    WorkerService::Reloadable { revisions, .. } => {
       let prepared = match selector {
         None => revisions.current(),
         Some(id) => {
@@ -281,7 +329,7 @@ async fn worker_request(
     && !request.headers().contains_key(CONTEXT_HEADER)
   {
     let mut response = axum::Json(&*info).into_response();
-    if matches!(worker.as_ref(), WorkerService::Reloadable(_)) {
+    if matches!(worker.as_ref(), WorkerService::Reloadable { .. }) {
       response
         .headers_mut()
         .insert(LEASE_CAPABILITY, HeaderValue::from_static("1"));

@@ -10,7 +10,7 @@ pub use pool::{WorkerEndpoint, WorkerPool};
 pub(crate) use protocol::auth_name;
 pub use protocol::{ApiAdmission, WorkerInfo, WorkerListener, PROTOCOL_VERSION};
 pub use reload::WorkerReload;
-pub use transport::{serve_reloadable_worker, serve_worker};
+pub use transport::{serve_reloadable_worker, serve_reloadable_worker_with_progress, serve_worker};
 
 #[cfg(test)]
 mod tests;

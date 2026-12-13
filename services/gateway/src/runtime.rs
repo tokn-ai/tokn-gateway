@@ -1,6 +1,8 @@
 //! In-process listener serving and request execution for split-mode workers.
 
 use crate::events::{EventObservers, RuntimeEvents};
+#[cfg(unix)]
+use crate::progress::ProgressTracker;
 use anyhow::{Context, Result};
 use futures::future::BoxFuture;
 use futures::stream::{FuturesUnordered, StreamExt};
@@ -88,6 +90,16 @@ pub async fn serve(
       ..
     } => frontend_maintenance_dir.as_deref(),
   };
+  #[cfg(unix)]
+  let progress = ProgressTracker::default();
+  #[cfg(unix)]
+  let observers = || {
+    let mut observers = observers();
+    if mode.is_worker() {
+      observers.requests.push(Box::new(progress.clone()));
+    }
+    observers
+  };
   let events = RuntimeEvents::start(
     config.compiled.service().persistence(),
     frontend_maintenance_dir,
@@ -99,6 +111,8 @@ pub async fn serve(
     Arc::new(load_candidate),
     access,
     events.events(),
+    #[cfg(unix)]
+    progress,
     shutdown,
   )
   .await;
@@ -112,6 +126,7 @@ async fn serve_runtime(
   load_candidate: Arc<CandidateLoader>,
   access: Arc<AccessStore>,
   events: Arc<EventBus>,
+  #[cfg(unix)] progress: ProgressTracker,
   shutdown: impl Future<Output = Result<()>> + Send,
 ) -> Result<()> {
   let service = config.compiled.service().clone();
@@ -133,7 +148,7 @@ async fn serve_runtime(
         serve_listeners(&live, bind, shutdown).await
       }
       #[cfg(unix)]
-      RuntimeMode::Worker { socket_path, .. } => serve_worker(live, socket_path, reload, shutdown).await,
+      RuntimeMode::Worker { socket_path, .. } => serve_worker(live, socket_path, reload, progress, shutdown).await,
     }
   }
   .await;
@@ -224,6 +239,7 @@ async fn serve_worker(
   live: Arc<LiveRuntime>,
   socket_path: PathBuf,
   reload: RuntimeReload,
+  progress: ProgressTracker,
   shutdown: impl Future<Output = Result<()>> + Send,
 ) -> Result<()> {
   let info = live.worker_info(tokn_core::util::version::full());
@@ -238,11 +254,12 @@ async fn serve_worker(
     }
   });
   let (stop_tx, stop_rx) = watch::channel(false);
-  let server: BoxFuture<'static, _> = Box::pin(tokn_router::ipc::serve_reloadable_worker(
+  let server: BoxFuture<'static, _> = Box::pin(tokn_router::ipc::serve_reloadable_worker_with_progress(
     socket_path,
     live,
     info,
     prepare,
+    move || progress.snapshot(),
     wait_for_shutdown(stop_rx),
   ));
   supervise_listeners(vec![server], stop_tx, shutdown).await

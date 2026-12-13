@@ -50,3 +50,99 @@ fn model_refresh_changes_require_restart() {
     Err(tokn_router::v2::ReloadError::RestartRequired(message)) if message == "model refresh settings changed"
   ));
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn worker_reports_requests_with_persistence_disabled() -> Result<()> {
+  use crate::progress::{worker_progress, worker_socket_path};
+  use std::time::Duration;
+  use tokn_router::dispatch::{DispatchContext, RequestDispatcher, RequestOrigin};
+  use tokn_router::ipc::{WorkerEndpoint, WorkerPool};
+
+  let temp = tempfile::tempdir()?;
+  let path = temp.path().join("worker.toml");
+  let directory = crate::supervision::runtime_dir(&path)?;
+  let worker_id = uuid::Uuid::new_v4().simple().to_string();
+  let socket_path = worker_socket_path(&directory, &worker_id)?;
+  assert!(worker_socket_path(&directory, &"../".repeat(12)).is_err());
+  let compiled = tokn_config::v2::parse_config(
+    &format!(
+      r#"
+schema_version = 2
+[listeners.api]
+kind = "llm_api"
+bind = "{}"
+client_auth = "none"
+[profiles.work]
+route = "shared"
+binding = {{ path = "/v1" }}
+[routes.shared]
+kind = "managed"
+provider = {{ kind = "any" }}
+providers = ["openai"]
+model = {{ kind = "capability" }}
+operation = "translate_compatible"
+[service.persistence]
+enabled = false
+"#,
+      SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 4141))
+    ),
+    &path,
+  )?;
+  let pool = WorkerPool::new(vec![WorkerEndpoint {
+    worker_id: worker_id.clone(),
+    socket_path: socket_path.clone(),
+    weight: 1,
+  }])?;
+  let (stop, stopped) = tokio::sync::oneshot::channel();
+  let worker = tokio::spawn(serve(
+    RuntimeConfig {
+      compiled,
+      accounts: vec![],
+    },
+    RuntimeMode::Worker {
+      socket_path,
+      frontend_maintenance_dir: None,
+    },
+    |_| unreachable!(),
+    EventObservers::default,
+    async {
+      stopped.await?;
+      Ok(())
+    },
+  ));
+  let check = tokio::time::timeout(Duration::from_secs(5), async {
+    while worker_progress(&path, &worker_id).await.is_err() {
+      tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let context = DispatchContext {
+      listener_id: "api".into(),
+      origin: RequestOrigin::Api,
+      access: tokn_access::AccessContext::unrestricted(),
+      local_addr: None,
+      peer_addr: None,
+    };
+    // With no accounts the worker rejects this request without contacting an upstream.
+    let request = hyper::Request::post("/v1/responses")
+      .header("x-request-id", "req-progress-test")
+      .header("content-type", "application/json")
+      .body(r#"{"model":"test","input":"private"}"#.into())?;
+    let response = pool.dispatch(context, request).await?;
+    assert!(!response.status().is_success());
+    loop {
+      let rows = worker_progress(&path, &worker_id).await?;
+      if let Some(row) = rows.first().filter(|row| !row.active) {
+        assert_eq!(row.request_id, "req-progress-test");
+        assert!(row.failed);
+        assert!(!serde_json::to_string(&rows)?.contains("private"));
+        break Ok::<_, anyhow::Error>(());
+      }
+      tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+  })
+  .await;
+  let _ = stop.send(());
+  worker.await??;
+  std::fs::remove_dir(directory)?;
+  check?
+}
