@@ -59,11 +59,14 @@ pub struct GatewayStatus {
   pub last_error: Option<String>,
 }
 
-#[derive(Deserialize, Serialize)]
-pub struct GatewayRuntime {
-  pub frontend_pid: u32,
-  pub main_worker_id: Option<String>,
-  pub workers: Vec<WorkerRuntime>,
+pub type GatewayRuntime = tokn_gateway::status::RuntimeStatus<WorkerRuntime>;
+
+#[derive(Serialize)]
+pub struct LiveSnapshot {
+  in_flight: u64,
+  workers: usize,
+  reporting: usize,
+  requests: Vec<tokn_gateway::progress::RequestProgress>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -207,8 +210,7 @@ pub fn executable() -> Result<PathBuf> {
   Ok(path)
 }
 
-// Use the sidecar's private control client so Desktop can keep linking the
-// supervision-only gateway library.
+// Leave configuration reload and its policy dependencies in the sidecar.
 async fn run_control(mut command: Command, config_path: PathBuf, subcommand: &str) -> Result<String> {
   let output = command
     .arg("--config")
@@ -235,9 +237,34 @@ pub async fn reload(command: Command, config_path: PathBuf) -> Result<String> {
   Ok(report)
 }
 
-pub async fn runtime_status(command: Command, config_path: PathBuf) -> Result<Option<GatewayRuntime>> {
-  let json = run_control(command, config_path, "runtime-status").await?;
-  serde_json::from_str(&json).context("Reading the gateway status response")
+pub async fn runtime_status(config_path: PathBuf) -> Result<Option<GatewayRuntime>> {
+  tokn_gateway::status::runtime_status(&config_path).await
+}
+
+pub async fn live_requests(config_path: PathBuf) -> Result<Option<LiveSnapshot>> {
+  let Some(runtime) = runtime_status(config_path.clone()).await? else {
+    return Ok(None);
+  };
+  let mut snapshot = LiveSnapshot {
+    in_flight: runtime.workers.iter().map(|worker| worker.in_flight).sum(),
+    workers: runtime.workers.len(),
+    reporting: 0,
+    requests: Vec::new(),
+  };
+  let mut reads = tokio::task::JoinSet::new();
+  for worker in runtime.workers {
+    let path = config_path.clone();
+    reads.spawn(async move { tokn_gateway::progress::worker_progress(&path, &worker.worker_id).await });
+  }
+  // A retiring or older worker may not supply details. Keep its aggregate count
+  // and the other workers' snapshots available during a rolling upgrade.
+  while let Some(result) = reads.join_next().await {
+    if let Ok(requests) = result? {
+      snapshot.reporting += 1;
+      snapshot.requests.extend(requests);
+    }
+  }
+  Ok(Some(snapshot))
 }
 
 pub fn monitor(app: tauri::AppHandle) {

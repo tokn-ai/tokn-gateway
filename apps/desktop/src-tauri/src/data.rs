@@ -35,3 +35,8 @@ pub fn daily_activity() -> Result<Vec<tokn_viewer::DailyActivity>> {
   let path = crate::config::load()?.persistence().resolve_paths()?.usage_db;
   Ok(tokn_viewer::daily_activity(&path)?)
 }
+
+pub fn storage_summary() -> Result<tokn_viewer::StorageSummary> {
+  let paths = crate::config::load()?.persistence().resolve_paths()?;
+  Ok(tokn_viewer::storage_summary(&paths)?)
+}

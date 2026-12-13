@@ -261,7 +261,6 @@
 .overview-page .page-heading {
   margin: 0;
 }
-.overview-activity,
 .trend-log-links button,
 .usage-model-name {
   min-height: 28px;
@@ -329,62 +328,54 @@
   gap: 9px;
   color: var(--ui-muted);
 }
-.trend-tally,
-.trend-legend,
+.trend-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+.trend-metrics button {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  padding: 6px 11px;
+  background: transparent;
+  color: var(--ui-muted);
+  border-color: var(--ui-border);
+  font-weight: 500;
+}
+.trend-metrics strong {
+  font-size: 23px;
+  line-height: 1.2;
+  letter-spacing: -0.6px;
+  font-weight: 610;
+  color: var(--ui-text);
+}
+.trend-metrics button[aria-pressed="true"] {
+  background: var(--ui-accent-soft);
+  border-color: var(--ui-accent);
+  color: var(--ui-accent-strong);
+}
+.trend-metrics button[aria-pressed="true"] strong {
+  color: inherit;
+}
+.trend-note,
 .chart-caption {
   display: flex;
   align-items: center;
-  gap: 6px;
   flex-wrap: wrap;
-  color: var(--ui-muted);
-  font-size: 12px;
-}
-.trend-tally strong {
-  font-size: 27px;
-  line-height: 1.2;
-  letter-spacing: -0.95px;
-  color: var(--ui-text);
-  font-weight: 610;
-}
-.trend-change {
-  margin-left: 4px;
-  font-weight: 600;
-  color: var(--ui-accent-strong);
-  background: var(--ui-accent-surface);
-  padding: 1px 5px;
-  border-radius: 4px;
-}
-.trend-legend,
-.chart-caption {
-  margin-top: 10px;
-  gap: 14px;
+  gap: 4px 12px;
   font-size: 11px;
+  color: var(--ui-muted);
 }
-.trend-legend small {
-  margin-left: auto;
-  font-size: inherit;
-}
-.trend-legend span,
-.chart-caption span {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-.trend-legend span::before,
-.chart-caption span::before {
-  content: "";
-  width: 17px;
-  border-top: 2px solid var(--ui-accent);
-}
-.trend-legend span + span::before,
-.chart-caption span + span::before {
-  border-top: 2px dashed var(--ui-muted);
+.trend-note {
+  justify-content: space-between;
+  margin-top: 9px;
 }
 .trend-chart {
   display: grid;
-  grid-template-columns: 38px 1fr;
-  column-gap: 10px;
-  margin: 18px 0 27px;
+  grid-template-columns: max-content 1fr;
+  column-gap: 9px;
+  margin: 15px 0 29px;
   height: clamp(94px, 14vh, 136px);
 }
 .trend-axis {
@@ -397,52 +388,37 @@
   font-size: 11px;
 }
 .trend-plot {
-  position: relative;
   display: flex;
   background: linear-gradient(var(--ui-border), var(--ui-border)) center/100%
     1px no-repeat;
   border-block: 1px solid var(--ui-border);
 }
-.trend-plot svg {
-  position: absolute;
-  width: 100%;
-  height: 100%;
-  inset: 0;
-  color: var(--ui-accent);
-}
-.trend-previous {
-  stroke: var(--ui-muted);
-  stroke-opacity: 0.67;
-  stroke-width: 1.5;
-  stroke-dasharray: 4 5;
-}
 .trend-point {
   position: relative;
   flex: 1;
   min-width: 0;
-  background: none;
+  background: transparent;
   border: 0;
   border-radius: 3px;
   padding: 0;
+  align-items: flex-end;
 }
 .trend-point:hover:not(:disabled),
-.trend-point[aria-pressed="true"] {
-  background: color-mix(in srgb, var(--ui-accent) 8%, transparent);
+.trend-point[aria-pressed="true"]:not(:has(.trend-bar)) {
+  background: var(--ui-accent-soft);
 }
-.trend-point span {
-  position: absolute;
-  transform: translateY(50%);
-  border: 1.8px solid var(--ui-accent);
-  background: var(--ui-surface);
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
+.trend-bar {
+  width: 68%;
+  max-width: 56px;
+  min-height: 2px;
+  background: color-mix(in srgb, var(--ui-accent) 55%, var(--ui-surface));
+  border-radius: 3px 3px 0 0;
 }
-.trend-point:is(:hover, :focus-visible, [aria-pressed="true"]) span {
+.trend-point:is(:hover, :focus-visible, [aria-pressed="true"]) .trend-bar {
   background: var(--ui-accent);
-  box-shadow: 0 0 0 3px var(--ui-accent-surface);
-  width: 10px;
-  height: 10px;
+}
+.trend-gap {
+  color: var(--ui-muted);
 }
 .trend-point time {
   position: absolute;
@@ -452,16 +428,23 @@
   color: var(--ui-muted);
   white-space: nowrap;
 }
-.trend-point:last-child time {
+.trend-point[aria-pressed="true"] time {
+  color: var(--ui-accent);
+  font-weight: 650;
+}
+.trend-point:nth-of-type(30) time {
   right: 0;
 }
-.trend-point:first-child time {
+.trend-plot:has(.trend-point:nth-of-type(30)) .trend-point:first-child time {
   left: 0;
 }
 .chart-caption {
   justify-content: center;
   min-height: 17px;
-  margin-top: 0;
+}
+.chart-caption time {
+  font-weight: 600;
+  color: var(--ui-text);
 }
 .trend-log {
   display: flex;
@@ -469,7 +452,7 @@
   gap: 11px;
   background: var(--ui-accent-soft);
   border-left: 1px solid var(--ui-border);
-  border-radius: 0 14px 14px 0;
+  border-top-right-radius: 14px;
   font-size: 12px;
 }
 .trend-log header span,
@@ -528,6 +511,46 @@
 }
 .trend-log-links button {
   gap: 4px;
+}
+
+.trend-storage {
+  grid-column: 1 / -1;
+  border-top: 1px solid var(--ui-border);
+  padding: 12px 22px;
+  color: var(--ui-muted);
+  font-size: 12px;
+}
+.trend-storage .notice:only-child {
+  margin-bottom: 0;
+}
+.trend-storage dl,
+.trend-storage dl > div,
+.trend-storage dt {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.trend-storage dl {
+  margin: 0;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px 14px;
+}
+.trend-storage dd {
+  color: var(--ui-text);
+  margin: 0;
+  font-weight: 550;
+}
+.trend-storage dl > div:first-child {
+  color: var(--ui-text);
+  font-weight: 550;
+}
+.trend-storage dl > div:first-child dd {
+  font-size: 15px;
+  font-weight: 620;
+}
+.trend-storage svg {
+  color: var(--ui-accent);
 }
 
 .usage-report-heading {
@@ -691,6 +714,12 @@
   .trend-log {
     padding: 15px 16px;
   }
+  .trend-metrics strong {
+    font-size: 20px;
+  }
+  .trend-storage {
+    padding: 10px 16px;
+  }
   .trend-plot:has(.trend-point:nth-of-type(30)) time {
     font-size: 9px;
   }
@@ -702,7 +731,7 @@
   .trend-log {
     border-top: 1px solid var(--ui-border);
     border-left: none;
-    border-radius: 0 0 14px 14px;
+    border-radius: 0;
   }
   .usage-stat + .usage-stat {
     padding-left: 10px;

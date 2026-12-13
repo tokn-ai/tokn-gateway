@@ -1,34 +1,91 @@
 import assert from "node:assert/strict";
-import { comparePeriods, earlierDay, errorSample } from "./trends";
-import type { RequestSummary } from "../../lib/types";
+import { activityPeriod, earlierDay, errorSample } from "./trends";
+import type { RequestSummary, StorageSummary } from "../../lib/types";
 
 const today = "2024-03-02";
-const rows = Array.from({ length: 61 }, (_, offset) => ({
+const rows = Array.from({ length: 31 }, (_, offset) => ({
   day: earlierDay(today, offset),
-  requests: offset === 0 ? 8_000 : offset <= 7 ? 3 : 1,
+  requests: offset === 0 ? 8_000 : 3,
+  input_tokens: 100,
+  output_tokens: 40,
+  cached_tokens: 50,
+  total_tokens: 150,
 }));
-const week = comparePeriods(rows, today, 7);
-assert.equal(week.days[0].day, "2024-02-24");
-assert.equal(week.days.at(-1)?.day, "2024-03-01");
-assert.equal(week.days.at(-1)?.previous_day, "2024-02-23");
-assert.equal(week.total, 21);
-assert.equal(week.previous, 7);
-assert.equal(week.change, 2);
-assert.equal(comparePeriods(rows, today, 30).total, 44);
-assert.equal(comparePeriods(rows, today, 30).previous, 30);
-const sparse = comparePeriods(rows.slice(2), today, 7);
-assert.equal(sparse.covered, 6);
-assert.equal(sparse.days.at(-1)?.requests, undefined);
-assert.equal(sparse.previous, undefined);
-assert.equal(sparse.change, undefined);
-assert.equal(comparePeriods(rows.slice(0, 11), today, 7).change, undefined);
-const zeros = comparePeriods(
-  rows.map((row) => ({ ...row, requests: 0 })),
+const storage: StorageSummary = {
+  usage_bytes: 1_000,
+  sessions_bytes: 50,
+  request_bytes: 150,
+  archive_bytes: 450,
+  days: [
+    { day: today, request_bytes: 100, archive_bytes: 0 },
+    { day: earlierDay(today, 6), request_bytes: 50, archive_bytes: 100 },
+    { day: earlierDay(today, 7), request_bytes: 0, archive_bytes: 50 },
+    { day: earlierDay(today, 30), request_bytes: 0, archive_bytes: 300 },
+  ],
+};
+const week = activityPeriod(rows, storage, today, 7);
+assert.equal(week.days[0].day, "2024-02-25");
+assert.equal(week.days.at(-1)?.day, today);
+assert.equal(week.days[0].db_size, 150);
+assert.equal(week.days[1].db_size, 0);
+assert.deepEqual(week.totals, {
+  requests: 8_018,
+  total_tokens: 1_050,
+  input_tokens: 700,
+  output_tokens: 280,
+  cached_tokens: 350,
+  db_size: 250,
+});
+const month = activityPeriod(rows, storage, today, 30);
+assert.equal(month.days[0].day, "2024-02-02");
+assert.equal(month.totals.requests, 8_087);
+assert.equal(month.totals.total_tokens, 4_500);
+assert.equal(month.totals.db_size, 300);
+
+const gaps = activityPeriod(rows.slice(2), undefined, today, 7);
+assert.equal(gaps.days.at(-1)?.requests, undefined);
+assert.equal(gaps.days.at(-1)?.total_tokens, undefined);
+assert.equal(gaps.days[0].db_size, undefined);
+assert.equal(gaps.totals.db_size, undefined);
+assert.equal(gaps.totals.requests, 15);
+const files_only = activityPeriod([], storage, today, 7);
+assert.equal(files_only.totals.requests, undefined);
+assert.equal(files_only.totals.total_tokens, undefined);
+assert.equal(files_only.totals.db_size, 250);
+
+const idle = rows.map(({ day }) => ({
+  day,
+  requests: 0,
+  input_tokens: 0,
+  output_tokens: 0,
+  cached_tokens: 0,
+  total_tokens: 0,
+}));
+assert.equal(activityPeriod(idle, undefined, today, 7).totals.total_tokens, 0);
+const unreported = {
+  day: today,
+  requests: 1,
+  input_tokens: null,
+  output_tokens: null,
+  cached_tokens: null,
+  total_tokens: null,
+};
+const unknown = activityPeriod(
+  [unreported, ...idle.slice(1)],
+  undefined,
   today,
   7,
 );
-assert.equal(zeros.previous, 0);
-assert.equal(zeros.change, undefined);
+assert.equal(unknown.totals.requests, 1);
+assert.equal(unknown.totals.total_tokens, undefined);
+const partial = activityPeriod(
+  [unreported, ...rows.slice(1)],
+  undefined,
+  today,
+  7,
+);
+assert.equal(partial.totals.total_tokens, 900);
+assert.equal(partial.days.at(-1)?.total_tokens, null);
 
 const request: RequestSummary = {
   day: today,

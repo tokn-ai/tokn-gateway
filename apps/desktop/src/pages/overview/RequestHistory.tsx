@@ -1,8 +1,13 @@
 import { useState } from "react";
-import { ArrowUpRight, LoaderCircle, ScanSearch } from "lucide-react";
-import type { DailyActivity, RequestPage } from "../../lib/types";
+import { ArrowUpRight, Database, LoaderCircle, ScanSearch } from "lucide-react";
+import type {
+  DailyActivity,
+  RequestPage,
+  StorageSummary,
+} from "../../lib/types";
 import { ErrorMessage } from "../../components/Feedback";
 import { readInspector } from "../../inspect/api";
+import { formatBytes } from "../../lib/format";
 import { ActivityCalendar } from "./ActivityCalendar";
 import { activity_day_count } from "./activity-calendar";
 import { VolumeChart } from "./VolumeChart";
@@ -13,6 +18,8 @@ const sample_limit = 100;
 
 interface HistoryProps {
   rows?: DailyActivity[];
+  storage?: StorageSummary;
+  storage_error: string;
   today: string;
   error: string;
   onOpenDay: (day: string, errors_only?: boolean) => void;
@@ -20,6 +27,8 @@ interface HistoryProps {
 
 export function RequestHistory({
   rows,
+  storage,
+  storage_error,
   today,
   error,
   onOpenDay,
@@ -31,7 +40,7 @@ export function RequestHistory({
     <section className="request-history" aria-labelledby="history-title">
       <div className="trend-history-body">
         <header className="overview-section-heading">
-          <h2 id="history-title">Request volume</h2>
+          <h2 id="history-title">Daily activity</h2>
           <div
             className="usage-range"
             role="group"
@@ -56,28 +65,24 @@ export function RequestHistory({
             }
           />
         )}
-        {!rows ? (
+        {!rows && !error ? (
           <div className="activity-state" role="status">
-            {error ? (
-              "Request activity is unavailable."
-            ) : (
-              <>
-                <LoaderCircle size={18} className="overview-spinning" />
-                Loading activity…
-              </>
-            )}
+            <LoaderCircle size={18} className="overview-spinning" />
+            Loading activity…
           </div>
         ) : range === activity_day_count ? (
-          <ActivityCalendar
-            rows={rows}
-            today={today}
-            selected_day={day}
-            onSelect={setDay}
-          />
+          rows && (
+            <ActivityCalendar
+              rows={rows}
+              today={today}
+              selected_day={day}
+              onSelect={setDay}
+            />
+          )
         ) : (
           <VolumeChart
-            key={range}
             rows={rows}
+            storage={storage}
             today={today}
             range={range}
             selected_day={day}
@@ -127,7 +132,47 @@ export function RequestHistory({
           </button>
         </div>
       </aside>
+      <footer className="trend-storage">
+        {storage_error && (
+          <ErrorMessage
+            error={`${storage ? "Showing previously loaded sizes. " : "Database sizes unavailable. "}${storage_error}`}
+          />
+        )}
+        {storage ? (
+          <DatabaseSizes storage={storage} />
+        ) : (
+          !storage_error && <span role="status">Reading database sizes…</span>
+        )}
+      </footer>
     </section>
+  );
+}
+
+function DatabaseSizes({ storage }: { storage: StorageSummary }) {
+  const parts = [
+    { label: "Request files", bytes: storage.request_bytes },
+    { label: "Archives", bytes: storage.archive_bytes },
+    { label: "Usage", bytes: storage.usage_bytes },
+    { label: "Sessions", bytes: storage.sessions_bytes },
+  ];
+  const total = parts.reduce((sum, part) => sum + part.bytes, 0);
+  return (
+    <dl title="All dates, including database write-ahead logs and archives">
+      <div>
+        <dt>
+          <Database size={14} aria-hidden="true" /> Total on disk · all dates
+        </dt>
+        <dd title={`${total.toLocaleString()} bytes`}>{formatBytes(total)}</dd>
+      </div>
+      {parts.map(({ label, bytes }) => (
+        <div key={label}>
+          <dt>{label}</dt>
+          <dd title={`${bytes.toLocaleString()} bytes`}>
+            {formatBytes(bytes)}
+          </dd>
+        </div>
+      ))}
+    </dl>
   );
 }
 

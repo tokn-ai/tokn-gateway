@@ -11,11 +11,13 @@ import {
   MessagesSquare,
   Network,
   PanelRight,
+  Radio,
   Settings2,
   UsersRound,
   X,
 } from "lucide-react";
 import gatewayIcon from "../../src-tauri/icons/source.svg";
+import { Live } from "../pages/Live";
 import { Overview } from "../pages/Overview";
 import { Accounts, useAccountDirectory } from "../pages/Accounts";
 import { Configuration } from "../pages/Configuration";
@@ -35,6 +37,7 @@ import type { RequestSummary } from "../lib/types";
 const Inspect = lazy(() => import("../pages/Inspect"));
 
 const spaces = [
+  { id: "live", title: "Live", icon: Radio, shortcut: 0 },
   { id: "inspect", title: "Investigate", icon: MessagesSquare, shortcut: 2 },
   { id: "routing", title: "Routing", icon: Network, shortcut: 5 },
   { id: "overview", title: "Trends", icon: ChartNoAxesCombined, shortcut: 1 },
@@ -49,7 +52,7 @@ const tools = [
 
 function openHistory(
   day: string,
-  request?: RequestSummary,
+  request?: Pick<RequestSummary, "request_id" | "row_id">,
   errors_only = false,
   query?: string,
 ) {
@@ -65,15 +68,17 @@ function openHistory(
   }
   if (url.href !== window.location.href) {
     window.history.pushState(null, "", url);
-    window.dispatchEvent(new PopStateEvent("popstate"));
   }
+  window.dispatchEvent(new PopStateEvent("popstate"));
 }
 
 export function AppShell() {
-  const [space, setSpace] = useState<Space>("inspect");
+  const [space, setSpace] = useState<Space>(() =>
+    window.location.search ? "inspect" : "live",
+  );
   const [panel, setPanel] = useState<Panel>();
   const [visited, setVisited] = useState<Set<Space | Panel>>(
-    () => new Set(["inspect"]),
+    () => new Set([space]),
   );
   const [focus, setFocus] = useState<PolicyFocus>();
   const [change, setChange] = useState<InvestigationChange>();
@@ -97,7 +102,11 @@ export function AppShell() {
   const navigate = useCallback(
     (next: Space | Panel) => {
       setVisited((prev) => (prev.has(next) ? prev : new Set([...prev, next])));
-      if (next === "inspect" || next === "routing" || next === "overview") {
+      if (
+        next !== "accounts" &&
+        next !== "configuration" &&
+        next !== "gateway"
+      ) {
         setPanel(undefined);
         setSpace(next);
         return;
@@ -237,31 +246,49 @@ export function AppShell() {
               if (el) el.inert = !!panel;
             }}
           >
-            <div
-              className="page-view page-view-inspect"
-              hidden={space !== "inspect"}
-            >
-              <Suspense
-                fallback={
-                  <p className="page-loading" role="status">
-                    Opening request history…
-                  </p>
-                }
+            {visited.has("live") && (
+              <div
+                className="page-view page-view-live"
+                hidden={space !== "live"}
               >
-                <Inspect
-                  change={change}
-                  onChange={setChange}
-                  editing={editing}
-                  setEditing={setEditing}
-                  show_path={show_path}
-                  onHide={() => setShowPath(false)}
-                  onPolicy={openPolicy}
-                  directory={directory}
-                  onManage={navigate}
-                  onRequest={(request) => openHistory(request.day, request)}
+                <Live
+                  active={space === "live" && !panel}
+                  onOpen={(request) => {
+                    openHistory(request.day, request);
+                    navigate("inspect");
+                    document.getElementById("page-content")?.focus();
+                  }}
+                  onGateway={() => navigate("gateway")}
                 />
-              </Suspense>
-            </div>
+              </div>
+            )}
+            {visited.has("inspect") && (
+              <div
+                className="page-view page-view-inspect"
+                hidden={space !== "inspect"}
+              >
+                <Suspense
+                  fallback={
+                    <p className="page-loading" role="status">
+                      Opening request history…
+                    </p>
+                  }
+                >
+                  <Inspect
+                    change={change}
+                    onChange={setChange}
+                    editing={editing}
+                    setEditing={setEditing}
+                    show_path={show_path}
+                    onHide={() => setShowPath(false)}
+                    onPolicy={openPolicy}
+                    directory={directory}
+                    onManage={navigate}
+                    onRequest={(request) => openHistory(request.day, request)}
+                  />
+                </Suspense>
+              </div>
+            )}
             {visited.has("routing") && (
               <div className="page-view" hidden={space !== "routing"}>
                 <div className="page-content">
@@ -276,7 +303,6 @@ export function AppShell() {
               <div className="page-view" hidden={space !== "overview"}>
                 <div className="page-content">
                   <Overview
-                    onNavigate={navigate}
                     onOpenDay={(day, errors_only = false, query?: string) => {
                       openHistory(day, undefined, errors_only, query);
                       navigate("inspect");

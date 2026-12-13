@@ -1,6 +1,5 @@
 import { useState } from "react";
 import {
-  ArrowLeft,
   ArrowUpRight,
   ChevronDown,
   LoaderCircle,
@@ -24,13 +23,12 @@ const usage_metrics = [
 const model_preview_count = 5;
 
 export function Overview({
-  onNavigate,
   onOpenDay,
 }: {
-  onNavigate: (page: "inspect") => void;
   onOpenDay: (day: string, errors_only?: boolean, query?: string) => void;
 }) {
   const activity = useResource(api.dailyActivity);
+  const storage = useResource(api.storageSummary);
   const usage = useResource(api.usage);
   const [show_all_models, setShowAllModels] = useState(false);
   const [today, setToday] = useState(() =>
@@ -38,7 +36,7 @@ export function Overview({
   );
   const [search_previous, setSearchPrevious] = useState(false);
   const search_day = search_previous ? earlierDay(today, 1) : today;
-  const refreshing = activity.loading || usage.loading;
+  const refreshing = activity.loading || storage.loading || usage.loading;
   const { totals, models } = summarizeUsage(usage.data ?? []);
   const visible_models = show_all_models
     ? models
@@ -50,38 +48,32 @@ export function Overview({
     <div className="overview-page">
       <header className="page-heading">
         <h1>Trends</h1>
-        <div className="actions">
-          <button
-            className="overview-activity"
-            type="button"
-            onClick={() => onNavigate("inspect")}
-          >
-            <ArrowLeft size={15} aria-hidden="true" /> Back to investigation
-          </button>
-          <button
-            className="overview-refresh"
-            type="button"
-            onClick={() => {
-              setToday(new Date().toISOString().slice(0, 10));
-              void activity.refresh();
-              void usage.refresh();
-            }}
-            disabled={refreshing}
-          >
-            <RefreshCw
-              size={14}
-              aria-hidden="true"
-              className={refreshing ? "overview-spinning" : ""}
-            />
-            {refreshing ? "Refreshing…" : "Refresh"}
-          </button>
-        </div>
+        <button
+          className="overview-refresh"
+          type="button"
+          onClick={() => {
+            setToday(new Date().toISOString().slice(0, 10));
+            void activity.refresh();
+            void storage.refresh();
+            void usage.refresh();
+          }}
+          disabled={refreshing}
+        >
+          <RefreshCw
+            size={14}
+            aria-hidden="true"
+            className={refreshing ? "overview-spinning" : ""}
+          />
+          {refreshing ? "Refreshing…" : "Refresh"}
+        </button>
       </header>
       <RequestHistory
         key={today}
         today={today}
         rows={activity.data}
         error={activity.error}
+        storage={storage.data}
+        storage_error={storage.error}
         onOpenDay={onOpenDay}
       />
       <section className="usage-report" aria-labelledby="usage-title">

@@ -24,6 +24,25 @@ toolbar uses the same source.
 The desktop Rust crate has its own workspace and lockfile so headless gateway
 builds do not require WebKit/GTK or other desktop libraries.
 
+## Monitor requests
+
+**Live** opens by default. It pins ongoing requests above the 50 most recent
+attempts. The summary shows the gateway's in-flight count, combined receive
+rate, median recorded time, reported tokens and errors. Search by model,
+provider, account, endpoint, request ID or status. **Pause** freezes updates
+while you read. Select a saved row to open that exact attempt in **Investigate**.
+
+Live reads the private worker sockets once a second while visible. Each
+worker keeps up to 128 ongoing requests and 50 completions in memory,
+including when recording is disabled. The snapshot contains labels,
+identifiers and counters. The receive rate uses bytes divided by elapsed
+time after the first 50 ms, as in the terminal.
+
+Older workers can still report in-flight counts. Upgrade the running worker
+to see per-request progress. The app also reads the two newest unarchived
+request databases. Speeds from saved response sizes are estimates. Missing
+timings or sizes display as a dash. No archives are unpacked for Live.
+
 ## Investigate an exchange
 
 **Investigate** opens the latest failure among the loaded requests, or the
@@ -55,8 +74,11 @@ The timeline and summary cover the entries loaded so far.
   copy its API address or jump to its source. Inspect model scores or edit
   section-level TOML for defaults, profiles, routes, scores, retries and proxy
   routing rules. Legacy configurations expose their corresponding sections.
-- **Trends** compares completed 7-day or 30-day UTC periods and includes a
-  365-day calendar. **Analyze errors** reads up to the newest 100 log entries
+- **Trends** shows counts, reported tokens and request database sizes for
+  the last 7 or 30 UTC days including today, plus a 365-day calendar.
+  Sizes reflect files currently on disk, including compressed archives and
+  SQLite write-ahead logs. Total storage also covers usage and sessions.
+  **Analyze errors** reads up to the newest 100 log entries
   for the selected date. Open the day's errors in Investigate for details.
   Model totals cover the past 24 hours. Selecting a model searches the
   chosen UTC log day.
@@ -102,7 +124,7 @@ Opening Investigate never creates or migrates a database. Its Lit components use
 isolated styles and native Tauri commands. They load headers and bodies on
 demand without running a separate inspector listener.
 
-Use Command/Ctrl + 1 for Trends and Command/Ctrl + 2 for Investigate.
+Use Command/Ctrl + 0 for Live, + 1 for Trends and + 2 for Investigate.
 Shortcuts 3 through 6 open Gateway, Accounts, Routing and Configuration in order.
 Shortcuts work when focus is outside an editor and no dialog is open.
 

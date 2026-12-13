@@ -32,6 +32,58 @@ export interface GatewayWorker {
 export interface DailyActivity {
   day: string;
   requests: number;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  cached_tokens: number | null;
+  total_tokens: number | null;
+}
+export interface StorageSummary {
+  usage_bytes: number;
+  sessions_bytes: number;
+  request_bytes: number;
+  archive_bytes: number;
+  days: {
+    day: string;
+    request_bytes: number;
+    archive_bytes: number;
+  }[];
+}
+
+interface TrafficSummary {
+  request_id: string;
+  started_at_ms: number;
+  elapsed_ms: number | null;
+  failed: boolean;
+  status: number | null;
+  endpoint: string | null;
+  provider_id: string | null;
+  account_id: string | null;
+  model: string | null;
+  received_bytes: number | null;
+  sent_bytes: number | null;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  cached_tokens: number | null;
+  total_tokens: number | null;
+}
+
+export interface RecordedRequest extends TrafficSummary {
+  day: string;
+  row_id: string;
+}
+
+export interface RequestProgress extends TrafficSummary {
+  active: boolean;
+  elapsed_ms: number;
+  sent_bytes: number;
+  received_bytes: number;
+}
+
+export interface LiveSnapshot {
+  in_flight: number;
+  workers: number;
+  reporting: number;
+  requests: RequestProgress[];
 }
 export interface RoutingOverview {
   profiles: RoutingProfileSummary[];
