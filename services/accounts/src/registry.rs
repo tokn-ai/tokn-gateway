@@ -374,7 +374,7 @@ mod tests {
     // Canonical path → no-op rewrite (still recognised).
     assert_eq!(
       registry.rewrite_target("api.openai.com", "POST", "/v1/chat/completions"),
-      Some(RewriteTarget::Endpoint(Endpoint::ChatCompletions))
+      Some(RewriteTarget::Path("/v1/chat/completions"))
     );
     // Aliased deepseek path → canonical.
     assert_eq!(

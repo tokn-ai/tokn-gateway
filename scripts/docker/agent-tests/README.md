@@ -1,5 +1,34 @@
 # Container agent tests
 
+## Offline OpenAI routing regression
+
+`agent-test regress` captures the first model request from each selected agent and
+replays it through two gateway images using `smoke send --dry-run`. It also includes
+a synthetic ZCode compaction transcript. The capture server runs with `--network none`
+and agents share only its loopback namespace. Gateway replays use `--network none` too.
+The runner requires locally available images, uses dummy credentials, and mounts only
+its generated fixtures. The capture server returns a fixture error after recording
+the request so the agent receives no tool instructions.
+
+Build or load the two gateway images and the agent images before running. Image
+builds can download dependencies. Regression runs use `--pull=never`.
+
+```sh
+TOKN_CONTAINER_ENGINE=docker bun --cwd scripts docker agent-test build-agent --agent zcode
+TOKN_CONTAINER_ENGINE=docker bun --cwd scripts docker agent-test regress \
+  --baseline tokn-gateway-cli:before-openai-routing --gateway tokn-gateway-cli:agent-test
+```
+
+The baseline should predate the OpenAI Responses routing fix and support
+`smoke send --provider`. Use `--case` to select any of `opencode-tools`, `pi-tools`,
+`dsh-text`, `codex-responses`, `claude-code-messages`, `zcode-luna-high`,
+`zcode-luna-none`, or `zcode-compaction-fixture`. The report shows each inbound
+request's model, reasoning effort, tool count, and upstream endpoint on both
+builds. The fixture checks compaction classification and request conversion.
+These probes cover the request path through routing and preparation.
+
+## Live agent suites
+
 Run the gateway and agent in separate containers while the native gateway keeps
 running. Each run gets a fresh database volume. Only the selected host config,
 config fragments, auth file, and auth shards are mounted, all read-only. No host
@@ -99,7 +128,7 @@ It rejects read-tool probes before any containers are created.
 
 ## Captures and import
 
-Outputs default to ignored `tmp/docker-agent-tests/<run>/`. `report.json` records case
+Outputs default to the Git-ignored `artifacts/agent-validation/<run>/`. `report.json` records case
 results, errors, shutdown status, and the retained private volume name. Raw agent
 and gateway logs and exported databases may contain sensitive request data;
 directories are mode 0700 and files mode 0600. The private client API key is
@@ -117,11 +146,11 @@ locking can differ across that boundary.
 
 ```sh
 cargo run --locked -p tokn-gateway-cli --bin tokn-gateway -- \
-  history import --source tmp/docker-agent-tests/<run>/export --json
+  history import --source artifacts/agent-validation/<run>/export --json
 
 # After reviewing the dry-run result:
 cargo run --locked -p tokn-gateway-cli --bin tokn-gateway -- \
-  history import --source tmp/docker-agent-tests/<run>/export --commit --json
+  history import --source artifacts/agent-validation/<run>/export --commit --json
 ```
 
 By default the destination uses configured native persistence paths. Use global

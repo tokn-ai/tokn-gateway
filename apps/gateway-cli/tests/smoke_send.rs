@@ -32,6 +32,14 @@ kind = "managed"
 provider = { kind = "any" }
 model = { kind = "qualified", namespace = "driver" }
 operation = "translate_compatible"
+[profiles.exact]
+route = "exact"
+binding = { path = "/exact" }
+[routes.exact]
+kind = "managed"
+provider = { kind = "any" }
+model = { kind = "qualified", namespace = "driver" }
+operation = "preserve"
 "#,
   )
   .unwrap();
@@ -95,6 +103,7 @@ operation = "translate_compatible"
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["provider"], provider);
     assert_eq!(report["upstream_model"], model);
+    assert_eq!(report["upstream_endpoint"], "chat_completions");
   }
 
   let unknown = run(&["--provider", "missing", "--model", "deepseek-chat", "hello"]);
@@ -141,7 +150,7 @@ operation = "translate_compatible"
 
   request["reasoning_effort"] = Value::String("none".into());
   request["reasoning"]["effort"] = Value::String("none".into());
-  for (model, endpoint) in [("gpt-6-luna", "chat_completions"), ("gpt-6.1-terra", "responses")] {
+  for model in ["gpt-6-luna", "gpt-6.1-terra"] {
     request["model"] = Value::String(model.into());
     fs::write(&body, serde_json::to_vec(&request).unwrap()).unwrap();
     let output = run(&args);
@@ -151,7 +160,57 @@ operation = "translate_compatible"
       String::from_utf8_lossy(&output.stderr)
     );
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(report["upstream_endpoint"], endpoint, "{model}");
+    assert_eq!(report["upstream_endpoint"], "responses", "{model}");
+    assert_eq!(report["body"]["reasoning"]["effort"], "none");
     assert_eq!(report["body"]["tools"][0]["type"], "function");
+  }
+
+  for endpoint in ["chat-completions", "messages", "responses"] {
+    let args = [
+      "--provider",
+      "openai",
+      "--model",
+      "gpt-4o-mini",
+      "--endpoint",
+      endpoint,
+      "hello",
+    ];
+    let output = run(&args);
+    assert!(
+      output.status.success(),
+      "{endpoint}: {}",
+      String::from_utf8_lossy(&output.stderr)
+    );
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["upstream_endpoint"], "responses");
+
+    let exact = run(&[&args[..args.len() - 1], &["--profile", "exact", "hello"]].concat());
+    assert_eq!(exact.status.success(), endpoint == "responses", "{endpoint}");
+  }
+
+  fs::write(
+    &body,
+    r#"{"model":"gpt-6.2-sol","messages":[{"role":"user","content":"Read the fixture"}],"max_tokens":256,"stream":true,
+"thinking":{"type":"adaptive"},"output_config":{"effort":"high"},
+"context_management":{"edits":[{"type":"clear_thinking_20251015","keep":"all"}]},
+"tools":[{"name":"Read","input_schema":{"type":"object","properties":{"file_path":{"type":"string"},"limit":{"type":"integer"}},"required":["file_path"],"additionalProperties":false}}]}"#,
+  )
+  .unwrap();
+  let output = run(&[&args[..], &["--endpoint", "messages"]].concat());
+  assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+  let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+  assert_eq!(report["upstream_endpoint"], "responses");
+  let upstream = &report["body"];
+  assert_eq!(upstream["reasoning"], serde_json::json!({"effort":"high"}));
+  assert_eq!(upstream["max_output_tokens"], 256);
+  assert_eq!(upstream["tools"][0]["name"], "Read");
+  assert_eq!(upstream["tools"][0]["strict"], false);
+  assert_eq!(
+    upstream["tools"][0]["parameters"]["required"],
+    serde_json::json!(["file_path"])
+  );
+  assert_eq!(upstream["stream"], true);
+  for field in ["thinking", "output_config", "context_management"] {
+    assert!(upstream.get(field).is_none(), "unexpected Responses field {field}");
   }
 }

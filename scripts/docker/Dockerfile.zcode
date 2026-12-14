@@ -1,0 +1,18 @@
+FROM docker.io/node:24.14.0-bookworm-slim
+
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends ca-certificates curl git python3 make g++ ripgrep \
+  && rm -rf /var/lib/apt/lists/* \
+  && npm install --global pnpm@10.33.2
+
+WORKDIR /opt/zcode
+RUN curl -fsSL https://codeload.github.com/zai-org/ZCode/tar.gz/refs/tags/v4.0.0 -o /tmp/zcode.tar.gz \
+  && echo 'f9ca39a51b0b3181f979f466280123cdb3e964c0f3ed0676ede9e39e0db48d5b  /tmp/zcode.tar.gz' | sha256sum -c - \
+  && tar -xzf /tmp/zcode.tar.gz --strip-components=1 \
+  && rm /tmp/zcode.tar.gz
+
+RUN pnpm --filter @zcode/cli... install --frozen-lockfile
+RUN pnpm --filter @zcode/cli... build
+
+WORKDIR /workspace
+ENTRYPOINT ["node", "/opt/zcode/apps/zcode-cli/packages/cli/dist/zcode.cjs"]

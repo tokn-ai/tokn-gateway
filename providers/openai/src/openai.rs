@@ -41,6 +41,11 @@ impl OpenAiProvider {
     let credential = Credential::ApiKey(a.api_key.clone().expect("validated api_key"));
     let upstream_url = target.base_url().to_string();
     let model_cache = target.model_cache().clone();
+    let default_endpoints = if crate::native::operation_segments(Endpoint::ChatCompletions, &upstream_url).is_some() {
+      &[Endpoint::ChatCompletions, Endpoint::Responses][..]
+    } else {
+      crate::DEFAULT_ENDPOINTS_OPENAI
+    };
     Ok(Self {
       id: format!("{}:{}", a.provider, a.id),
       credential,
@@ -52,7 +57,7 @@ impl OpenAiProvider {
         upstream_url,
         auth_kind: AuthKind::StaticApiKey,
         default_models: crate::catalogue::default_models_for(ID_OPENAI),
-        default_endpoints: crate::DEFAULT_ENDPOINTS_OPENAI,
+        default_endpoints,
         model_cache,
       },
     })
@@ -119,11 +124,7 @@ pub fn build(account: Arc<AccountConfig>, target: ProviderTarget) -> Result<Arc<
 
 impl InputTransformer for OpenAiProvider {
   fn transform_input(&self, endpoint: Endpoint, body: Value) -> Result<Value> {
-    Ok(crate::native::transform_input_for_base_url(
-      self.target.base_url().as_str(),
-      endpoint,
-      body,
-    ))
+    Ok(crate::native::transform_input(endpoint, body))
   }
 }
 
@@ -265,7 +266,8 @@ mod tests {
     let openai = OpenAiProvider::from_account(Arc::new(acct(Some("sk-test")))).unwrap();
     assert_eq!(openai.info().upstream_url, format!("{OPENAI_BASE_URL}/"));
     assert!(openai.supports("", Endpoint::Responses));
-    assert!(openai.supports("", Endpoint::ChatCompletions));
+    assert!(!openai.supports("", Endpoint::ChatCompletions));
+    assert!(!openai.supports("", Endpoint::Messages));
   }
 
   #[test]
@@ -282,6 +284,7 @@ mod tests {
       "https://gateway.example/openai/v1/models"
     );
     assert_eq!(openai.info().upstream_url, "https://gateway.example/openai/v1/");
+    assert!(openai.supports("", Endpoint::ChatCompletions));
     assert!(Arc::ptr_eq(&openai.info().model_cache, &target_cache));
   }
 

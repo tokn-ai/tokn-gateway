@@ -251,7 +251,7 @@ mod tests {
   use serde_json::json;
 
   #[test]
-  fn responses_tool_without_argument_deltas_keeps_its_messages_block() {
+  fn responses_tool_without_argument_deltas_round_trips_through_messages() {
     for arguments in ["", "{}", "{\"q\":\"x\"}"] {
       let mut translator = EndpointTranslator::new(Endpoint::Responses, Endpoint::Messages);
       let mut events = Vec::new();
@@ -292,6 +292,20 @@ mod tests {
         }
       );
       assert_eq!(response.finish_reason.as_deref(), Some("tool_calls"));
+      let assistant = crate::value::messages::response_to_value(&response).unwrap();
+      let followup = crate::convert_request(
+        Endpoint::Messages,
+        Endpoint::Responses,
+        &json!({"model":"model","messages":[assistant,{"role":"user","content":[{
+          "type":"tool_result","tool_use_id":response.tool_calls[0].id,"content":"fixture result"
+        }]}]}),
+      )
+      .unwrap();
+      assert_eq!(followup["input"][0]["call_id"], "call-1");
+      assert_eq!(
+        followup["input"][1],
+        json!({"type":"function_call_output","call_id":"call-1","output":"fixture result"})
+      );
     }
   }
 

@@ -24,7 +24,9 @@ function prepare(testCase: AgentTestCase, options: { router_url: string; marker?
     command: [
       "exec", "--json", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "--ignore-rules",
       "--sandbox", "read-only", "--cd", workingDir, "--model", model,
-      "--config", 'model_provider="tokn"', "--config", `model_providers.tokn=${provider}`, prompt,
+      "--config", 'model_provider="tokn"', "--config", `model_providers.tokn=${provider}`,
+      ...(testCase.reasoning_effort ? ["--config", `model_reasoning_effort=${tomlString(testCase.reasoning_effort)}`] : []),
+      prompt,
     ],
     environment: { CODEX_HOME: "/tmp" },
     working_dir: workingDir,

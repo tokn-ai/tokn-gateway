@@ -80,8 +80,9 @@ export async function runSuite(engine: ContainerEngine, suite: AgentTestSuite, o
   validateInputs(suite);
   const prepared = suite.cases.map((testCase) => {
     const adapter = resolveAgent(testCase.agent);
+    if (!("evaluate" in adapter)) throw new Error(`${adapter.id} is only supported by the offline regression runner`);
     const mode = resolveMode(testCase.mode);
-    return { testCase, adapter, mode, input: adapter.prepare(testCase, { router_url: suite.router_url }) };
+    return { testCase, adapter, evaluate: adapter.evaluate, mode, input: adapter.prepare(testCase, { router_url: suite.router_url }) };
   });
   for (const agent of Object.keys(suite.agent_images)) resolveAgent(agent);
   const images = new Set([suite.gateway_image, ...prepared.map(({ adapter }) => suite.agent_images[adapter.id] ?? adapter.image)]);
@@ -118,7 +119,7 @@ export async function runSuite(engine: ContainerEngine, suite: AgentTestSuite, o
     gateway_started = true;
     await checked(engine, ["run", "-d", "--name", gateway_name, "--network", network_name, "--stop-timeout", "40", ...directNetworkEnv, "--env", "RUST_LOG=info", ...mounts, suite.gateway_image, "--config", config_path, "serve", ...suite.serve_args], { signal: options.signal });
     await waitReady(engine, gateway_name, options.signal);
-    for (const { testCase, adapter, mode, input } of prepared) {
+    for (const { testCase, adapter, evaluate, mode, input } of prepared) {
       options.signal?.throwIfAborted();
       note(`Running ${testCase.id}`);
       const disable_label = adapter.id === "codex" && suite.codex_disable_selinux_label;
@@ -150,7 +151,7 @@ export async function runSuite(engine: ContainerEngine, suite: AgentTestSuite, o
       if (logs.exit_code !== 0 || logs.timed_out) throw new Error(`Unable to collect logs for ${testCase.id}`);
       writePrivate(join(case_dir, "stdout.jsonl"), logs.stdout);
       writePrivate(join(case_dir, "stderr.log"), logs.stderr);
-      const result = adapter.evaluate(testCase, input, { ...logs, exit_code, timed_out: waited.timed_out });
+      const result = evaluate(testCase, input, { ...logs, exit_code, timed_out: waited.timed_out });
       report.cases.push({ test_case: testCase, result, exit_code, timed_out: waited.timed_out });
       note(`${testCase.id}: ${result.success ? "PASS" : `FAIL (${result.error})`}`);
       await checked(engine, ["rm", "-f", agent_name]);

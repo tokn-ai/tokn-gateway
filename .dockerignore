@@ -4,4 +4,5 @@
 apps/desktop
 nohup.out
 tmp
+artifacts/agent-validation
 **/node_modules

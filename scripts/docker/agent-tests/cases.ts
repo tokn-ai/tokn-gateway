@@ -44,7 +44,7 @@ export const defaultCases: AgentTestCase[] = [
 ];
 
 const fields = new Set([
-  "id", "agent", "mode", "model", "base_path", "api", "probe", "upstream_model", "display_name", "expected_text",
+  "id", "agent", "mode", "model", "base_path", "api", "probe", "upstream_model", "display_name", "expected_text", "reasoning_effort",
 ]);
 
 export function parseCases(value: unknown): AgentTestCase[] {
@@ -74,6 +74,9 @@ export function parseCases(value: unknown): AgentTestCase[] {
     }
     if (testCase.probe !== "text" && testCase.probe !== "read_tool") {
       throw new Error(`${location}.probe must be 'text' or 'read_tool'`);
+    }
+    if (testCase.reasoning_effort !== undefined && !["none", "high"].includes(testCase.reasoning_effort)) {
+      throw new Error(`${location}.reasoning_effort must be 'none' or 'high'`);
     }
     if (!/^\/(?:[a-zA-Z0-9_-]+\/)*v1$/.test(testCase.base_path)) {
       throw new Error(`${location}.base_path must be an absolute API path ending in '/v1'`);
