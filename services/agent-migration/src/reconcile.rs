@@ -10,6 +10,8 @@ use time::format_description::well_known::Rfc3339;
 use tokn_accounts::registry::Registry;
 use tokn_auth::{default_auth_path, AuthSource, AuthStore};
 use tokn_config::{Account, AgentAccountSource, AgentConfig, Config, ConfigSources, RouteMode};
+use tokn_core::provider::ProviderTarget;
+use tokn_core::upstream_url::CleartextHttpPolicy;
 use tokn_core::AgentId;
 
 #[derive(Debug)]
@@ -664,7 +666,13 @@ fn plan_reconcile_with_gateway_auth_path_and_manifest(
   if binding_mode.is_verbatim() {
     validate_provider_route_profiles(&cfg, &request.agent, &provider_routes)?;
   }
-  validate_verbatim_provider_routes(&request.agent, adapter.as_ref(), binding_mode, &provider_routes)?;
+  validate_verbatim_provider_routes(
+    &request.agent,
+    adapter.as_ref(),
+    binding_mode,
+    &provider_routes,
+    &publication_accounts,
+  )?;
   let publication_plan = if request.agent == AgentId::Opencode {
     compile_opencode_publications(
       binding_mode,
@@ -2416,17 +2424,14 @@ fn validate_verbatim_provider_routes(
   adapter: &dyn crate::adapter::AgentAdapter,
   mode: RouteMode,
   routes: &[ProviderRoute],
+  accounts: &[Account],
 ) -> Result<()> {
   if !mode.is_verbatim() {
     return Ok(());
   }
   let endpoint = adapter.switch_endpoint();
   let registry = Registry::builtin();
-  let mut checked = BTreeSet::new();
   for route in routes {
-    if !checked.insert(route.gateway_provider_id.as_str()) {
-      continue;
-    }
     let descriptor = registry.resolve(&route.gateway_provider_id).ok_or_else(|| {
       anyhow!(
         "{} link selected unknown provider '{}' for --mode {}",
@@ -2435,7 +2440,21 @@ fn validate_verbatim_provider_routes(
         route_mode_as_str(mode)
       )
     })?;
-    if descriptor.endpoints.iter().any(|spec| spec.endpoint == endpoint) {
+    if descriptor.endpoint_path(endpoint).is_some() {
+      continue;
+    }
+    // A custom destination may support an operation absent from the official API.
+    // A pinned route may only use the capabilities of its own account.
+    let supports_override = accounts
+      .iter()
+      .filter(|account| account.enabled && account.provider == route.gateway_provider_id)
+      .filter(|account| route.account_id.is_empty() || route.account_id == account.id)
+      .filter_map(|account| account.base_url.as_deref())
+      .any(|url| {
+        ProviderTarget::parse(url, CleartextHttpPolicy::Allow)
+          .is_ok_and(|target| descriptor.operation_url(&target, endpoint).is_ok())
+      });
+    if supports_override {
       continue;
     }
     bail!(
@@ -3010,6 +3029,31 @@ mod tests {
     assert_eq!(routes[0].gateway_provider_id, tokn_core::provider::ID_CODEX);
   }
 
+  #[test]
+  fn opencode_switch_only_uses_overrides_from_eligible_accounts() {
+    let adapter = adapter_for(&AgentId::Opencode).unwrap();
+    let mut routes = main_provider_routes(&Config::default(), Some("opencode"), &["openai".into()]);
+    let mut accounts = [sample_account("official", "openai"), sample_account("custom", "openai")];
+    accounts[0].base_url = Some("https://api.openai.com/v1/".into());
+    accounts[1].base_url = Some("https://compatible.example/v1".into());
+    let validate = |routes: &[ProviderRoute], accounts: &[Account]| {
+      validate_verbatim_provider_routes(
+        &AgentId::Opencode,
+        adapter.as_ref(),
+        RouteMode::Switch,
+        routes,
+        accounts,
+      )
+    };
+    routes[0].account_id = "official".into();
+    assert!(validate(&routes, &accounts).is_err());
+    routes[0].account_id = "custom".into();
+    validate(&routes, &accounts).unwrap();
+    routes[0].account_id.clear();
+    accounts[1].enabled = false;
+    assert!(validate(&routes, &accounts).is_err());
+  }
+
   fn sample_account(id: &str, provider: &str) -> Account {
     Account {
       id: id.into(),
@@ -3185,6 +3229,15 @@ mod tests {
       account.api_key = Some(tokn_core::util::secret::Secret::new(format!("sk-{account_id}")));
       store.upsert(account);
     }
+    store.save().unwrap();
+  }
+
+  fn save_compatible_openai_account(auth_path: &Path, config_path: &Path) {
+    let mut store = AuthStore::load(Some(auth_path), Some(config_path)).unwrap();
+    let mut account = sample_account("main-openai-custom", tokn_core::provider::ID_OPENAI);
+    account.api_key = Some(tokn_core::util::secret::Secret::new("sk-custom".into()));
+    account.base_url = Some("https://compatible.example/v1".into());
+    store.upsert(account);
     store.save().unwrap();
   }
 
@@ -3907,6 +3960,8 @@ providers = ["anthropic"]
     deepseek.api_key = Some(tokn_core::util::secret::Secret::new("sk-main-deepseek".into()));
     store.upsert(deepseek);
     store.save().unwrap();
+    // Only the second OpenAI account can serve OpenCode's native Chat Completions.
+    save_compatible_openai_account(&gateway_auth_path, &gateway_config_path);
     let gateway_auth = std::fs::read(&gateway_auth_path).unwrap();
 
     let mut plan = plan_reconcile_with_gateway_auth_path(
@@ -4069,7 +4124,7 @@ providers = ["anthropic"]
     std::fs::create_dir_all(opencode_config_path.parent().unwrap()).unwrap();
     std::fs::write(&gateway_config_path, "[server]\nport = 4141\n").unwrap();
     std::fs::write(&opencode_config_path, r#"{"model":"openai/gpt-5"}"#).unwrap();
-    save_main_accounts(&gateway_auth_path, &gateway_config_path, &[("main-openai", "openai")]);
+    save_compatible_openai_account(&gateway_auth_path, &gateway_config_path);
 
     let mut initial = plan_reconcile_with_gateway_auth_path(
       ReconcileRequest {
@@ -4206,10 +4261,11 @@ providers = ["anthropic"]
     std::fs::create_dir_all(opencode_config_path.parent().unwrap()).unwrap();
     std::fs::write(&gateway_config_path, "[server]\nport = 4141\n").unwrap();
     std::fs::write(&opencode_config_path, r#"{"model": "openai/openai-only-model"}"#).unwrap();
+    save_compatible_openai_account(&gateway_auth_path, &gateway_config_path);
     save_main_accounts(
       &gateway_auth_path,
       &gateway_config_path,
-      &[("main-openai", "openai"), ("main-deepseek", "deepseek")],
+      &[("main-deepseek", "deepseek")],
     );
 
     let mut initial = plan_reconcile_with_gateway_auth_path(
@@ -4291,6 +4347,13 @@ providers = ["anthropic"]
 
   #[test]
   fn opencode_switch_rejects_a_responses_only_import_before_writing() {
+    assert_switch_rejects_responses_only_import(
+      r#"{"openai":{"type":"oauth","access":"at","refresh":"rt","expires":0}}"#,
+    );
+    assert_switch_rejects_responses_only_import(r#"{"openai":{"type":"api","key":"sk-official"}}"#);
+  }
+
+  fn assert_switch_rejects_responses_only_import(opencode_auth: &str) {
     let dir = tempfile::tempdir().unwrap();
     let agent_home = dir.path().join("home");
     let gateway_config_path = dir.path().join("gateway/config.toml");
@@ -4302,7 +4365,6 @@ providers = ["anthropic"]
     std::fs::create_dir_all(opencode_auth_path.parent().unwrap()).unwrap();
     let root_config = "[server]\nport = 4141\n";
     let opencode_config = "{\"mcp\": {}}\n";
-    let opencode_auth = r#"{"openai":{"type":"oauth","access":"at","refresh":"rt","expires":0}}"#;
     std::fs::write(&gateway_config_path, root_config).unwrap();
     std::fs::write(&opencode_config_path, opencode_config).unwrap();
     std::fs::write(&opencode_auth_path, opencode_auth).unwrap();

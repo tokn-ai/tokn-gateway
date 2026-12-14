@@ -147,20 +147,16 @@ fn provider_catalogues(
     let provider = registry
       .build(Arc::new(account.clone()))
       .with_context(|| format!("building provider catalogue from account '{}'", account.id))?;
-    let provider_id = provider.info().id.clone();
-    if catalogues.contains_key(&provider_id) {
-      continue;
-    }
-    let known_model_ids = provider
-      .info()
-      .default_models
-      .iter()
-      .map(|model| model.id.clone())
-      .collect();
-    let allows_unknown_models = provider.has_model("__tokn_router_unknown_model_probe__");
-    let endpoint_model_rules = endpoint_model_rules(provider.endpoint_rules().unwrap_or_default(), endpoint);
-    let models = provider
-      .info()
+    let info = provider.info();
+    let catalogue = catalogues.entry(info.id.clone()).or_insert_with(|| ProviderCatalogue {
+      display_name: info.display_name.to_string(),
+      models: BTreeMap::new(),
+      known_model_ids: info.default_models.iter().map(|model| model.id.clone()).collect(),
+      allows_unknown_models: provider.has_model("__tokn_router_unknown_model_probe__"),
+      endpoint_model_rules: endpoint_model_rules(provider.endpoint_rules().unwrap_or_default(), endpoint),
+    });
+    // Accounts under one provider can have different native endpoints.
+    let models = info
       .default_models
       .iter()
       .filter(|model| is_generation_model(model))
@@ -172,18 +168,8 @@ fn provider_catalogues(
             name: model.name.clone(),
           },
         )
-      })
-      .collect();
-    catalogues.insert(
-      provider_id,
-      ProviderCatalogue {
-        display_name: provider.info().display_name.to_string(),
-        models,
-        known_model_ids,
-        allows_unknown_models,
-        endpoint_model_rules,
-      },
-    );
+      });
+    catalogue.models.extend(models);
   }
   let enabled_provider_ids = accounts
     .iter()
