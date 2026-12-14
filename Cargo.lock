@@ -3006,6 +3006,9 @@ version = "0.2.4"
 dependencies = [
  "anyhow",
  "futures",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "libc",
  "rusqlite",
  "serde",

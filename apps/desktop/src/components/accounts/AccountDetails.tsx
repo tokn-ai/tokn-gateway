@@ -28,7 +28,20 @@ const tabs = [
   { id: "credentials", label: "Credentials", icon: KeyRound },
   { id: "usage", label: "Usage", icon: BarChart3 },
 ] as const;
-type AccountTab = (typeof tabs)[number]["id"];
+export type AccountTab = (typeof tabs)[number]["id"];
+const activation_options = [
+  { id: "active", label: "Active", description: "Try this account first." },
+  {
+    id: "fallback",
+    label: "Fallback",
+    description: "Use if active accounts can’t serve a request.",
+  },
+  {
+    id: "disabled",
+    label: "Disabled",
+    description: "Skip this account and keep its credentials.",
+  },
+] as const;
 const date = (seconds: number | null) =>
   seconds != null ? new Date(seconds * 1000).toLocaleString() : "Not reported";
 const percent = (value: number) => Math.max(0, Math.min(100, value));
@@ -36,6 +49,7 @@ const words = (value: string) => value.replaceAll("_", " ");
 
 export function AccountDetails({
   account,
+  initial_tab,
   working,
   draft,
   message = "",
@@ -46,6 +60,7 @@ export function AccountDetails({
   onBusyChange,
 }: {
   account: AccountSummary;
+  initial_tab: AccountTab;
   working: boolean;
   draft: AccountDraft;
   message?: string;
@@ -55,8 +70,8 @@ export function AccountDetails({
   onChecked: () => Promise<void>;
   onBusyChange: (busy: boolean) => void;
 }) {
-  const [active_tab, setActiveTab] = useState<AccountTab>("settings");
-  const [usage_loaded, setUsageLoaded] = useState(false);
+  const [active_tab, setActiveTab] = useState<AccountTab>(initial_tab);
+  const [usage_loaded, setUsageLoaded] = useState(initial_tab === "usage");
   const [probe, setProbe] = useState<AccountProbe>();
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
@@ -198,14 +213,6 @@ export function AccountDetails({
           hidden={active_tab !== "settings"}
         >
           <section className="account-detail-section">
-            <div className="account-section-heading">
-              <h3>Account settings</h3>
-              <span
-                className={`account-activation account-activation-${original_activation}`}
-              >
-                {original_activation}
-              </span>
-            </div>
             <fieldset
               disabled={pending}
               className="account-form account-settings-form"
@@ -220,32 +227,39 @@ export function AccountDetails({
                   }
                 />
               </label>
-              <label>
-                Account activation
-                <select
-                  value={draft.activation}
-                  onChange={(event) =>
-                    onDraftChange({
-                      ...draft,
-                      activation: event.target.value as AccountActivation,
-                    })
-                  }
-                >
-                  <option value="active">Active · use first</option>
-                  <option value="fallback">Fallback · use when needed</option>
-                  <option value="disabled">Disabled · do not use</option>
-                </select>
-              </label>
+              <div className="account-setting-id">
+                <span>Account ID</span>
+                <code>{account.id}</code>
+              </div>
+              <fieldset className="account-activation-options">
+                <legend>Account activation</legend>
+                {activation_options.map((option) => (
+                  <label
+                    className={draft.activation === option.id ? "selected" : ""}
+                    key={option.id}
+                  >
+                    <input
+                      type="radio"
+                      name={`${detail_id}-activation`}
+                      aria-label={option.label}
+                      aria-describedby={`${detail_id}-${option.id}`}
+                      value={option.id}
+                      checked={draft.activation === option.id}
+                      onChange={() =>
+                        onDraftChange({ ...draft, activation: option.id })
+                      }
+                    />
+                    {option.label}
+                    <span id={`${detail_id}-${option.id}`}>
+                      {option.description}
+                    </span>
+                  </label>
+                ))}
+              </fieldset>
               <p className="account-help">
-                Active accounts are tried first. Fallback accounts are used when
-                active accounts cannot serve the request. Shared across
-                profiles.
+                Activation applies to all profiles that use this account.
               </p>
             </fieldset>
-            <div className="account-setting-id">
-              <span>Account ID</span>
-              <code>{account.id}</code>
-            </div>
           </section>
           <section className="account-remove">
             {!removing ? (
@@ -298,7 +312,7 @@ export function AccountDetails({
         >
           <section className="account-detail-section">
             <div className="account-section-heading">
-              <h3>Credentials</h3>
+              <h3>Credentials &amp; quota</h3>
               <span
                 className={`account-health ${account.credential_status === "stored" ? "" : "account-health-warning"}`}
               >
@@ -328,7 +342,11 @@ export function AccountDetails({
               for current authentication and quota.
             </p>
             <div className="account-inline-actions">
-              <button disabled={pending} onClick={() => void check(false)}>
+              <button
+                className="primary"
+                disabled={pending}
+                onClick={() => void check(false)}
+              >
                 <ShieldCheck size={15} />
                 {busy === "checking" ? "Checking…" : "Check status & quota"}
               </button>

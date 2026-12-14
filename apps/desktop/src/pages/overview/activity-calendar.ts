@@ -7,7 +7,10 @@ const month_name = new Intl.DateTimeFormat(undefined, {
   timeZone: "UTC",
 });
 
-export function buildActivityCalendar(rows: DailyActivity[], now = new Date()) {
+export function buildActivityCalendar(
+  rows: Pick<DailyActivity, "day" | "requests">[],
+  now = new Date(),
+) {
   const counts = new Map(rows.map(({ day, requests }) => [day, requests]));
   const today = Date.parse(now.toISOString().slice(0, 10));
   const first = today - (activity_day_count - 1) * day_ms;

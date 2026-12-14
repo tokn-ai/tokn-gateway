@@ -46,12 +46,20 @@ async fn reserve_port() -> TcpListener {
 }
 
 async fn start_fixture(gateway: &Gateway, home: &Path) -> Result<(PathBuf, SocketAddr)> {
+  start_configured_fixture(gateway, home, write_config).await
+}
+
+async fn start_configured_fixture(
+  gateway: &Gateway,
+  home: &Path,
+  configure: impl Fn(&Path, SocketAddr) -> PathBuf,
+) -> Result<(PathBuf, SocketAddr)> {
   let mut retries = 4;
   loop {
     // Let Gateway::start do the first bind. Binding and closing a test socket
     // here creates an extra handoff before the gateway's own port check.
     let address = next_test_address();
-    let config = write_config(home, address);
+    let config = configure(home, address);
     let frontend_log = tokn_gateway::supervision::runtime_dir(&config)?.join("frontend.log");
     let log_len = std::fs::metadata(&frontend_log).map_or(0, |metadata| metadata.len() as usize);
     match gateway.start(bundled_gateway(home), config.clone(), address).await {
@@ -193,17 +201,12 @@ impl Drop for TestFrontend {
 async fn bundled_gateway_start_reload_stop() {
   let dir = tempfile::tempdir().unwrap();
   let gateway = Gateway::default();
-  assert!(
-    runtime_status(bundled_gateway(dir.path()), dir.path().join("config.toml"))
-      .await
-      .unwrap()
-      .is_none()
-  );
+  assert!(runtime_status(dir.path().join("config.toml")).await.unwrap().is_none());
   let (config, address) = start_fixture(&gateway, dir.path()).await.unwrap();
   let managed = gateway.status(address).await.unwrap();
   assert_eq!(managed.ownership, "managed");
   let original_worker = worker_id(address).await;
-  let runtime = runtime_status(bundled_gateway(dir.path()), config.clone())
+  let runtime = runtime_status(config.clone())
     .await
     .unwrap()
     .expect("the frontend is listening");
@@ -211,6 +214,10 @@ async fn bundled_gateway_start_reload_stop() {
   assert_eq!(runtime.main_worker_id.as_deref(), Some(original_worker.as_str()));
   assert_eq!(runtime.workers.len(), 1);
   assert!(matches!(runtime.workers[0].state, WorkerState::Current));
+  let snapshot = live_requests(config.clone()).await.unwrap().unwrap();
+  assert_eq!(snapshot.workers, 1);
+  assert_eq!(snapshot.reporting, 1);
+  assert_eq!(snapshot.in_flight, 0);
   let document = crate::config::read_workspace(&config).unwrap();
   crate::config::save_workspace(
     &config,
@@ -242,10 +249,7 @@ async fn bundled_gateway_start_reload_stop() {
   drop(client);
   gateway.stop().await.unwrap();
   assert_eq!(gateway.status(address).await.unwrap().ownership, "none");
-  assert!(runtime_status(bundled_gateway(dir.path()), config)
-    .await
-    .unwrap()
-    .is_none());
+  assert!(runtime_status(config).await.unwrap().is_none());
   TcpListener::bind(address).await.expect("stop releases the API port");
 }
 
@@ -412,4 +416,108 @@ async fn stops_and_reaps_owned_process() {
   };
   gateway.stop().await.unwrap();
   assert!(gateway.child.lock().await.is_none());
+}
+
+#[tokio::test]
+#[ignore = "requires TOKN_DESKTOP_TEST_GATEWAY and loopback sockets"]
+async fn live_stream_matches_its_recorded_request() -> Result<()> {
+  use tokio::io::AsyncWriteExt;
+  let dir = tempfile::tempdir()?;
+  let gateway = Gateway::default();
+  let upstream = reserve_port().await;
+  let base = upstream.local_addr()?;
+  let (config, address) = start_configured_fixture(&gateway, dir.path(), |home, address| {
+    let config = write_config(home, address);
+    let source = std::fs::read_to_string(&config)
+      .unwrap()
+      .replace(
+        "[defaults]",
+        &format!(
+          r#"
+[profiles.default]
+route = "relay"
+[routes.relay]
+kind = "relay"
+destination = {{ kind = "fixed_provider", provider = "local" }}
+credentials = {{ kind = "client" }}
+[providers.local]
+driver = "openai"
+base_url = "http://{base}/v1"
+"#
+        ),
+      )
+      .replacen("enabled = false", "enabled = true", 1);
+    std::fs::write(&config, source).unwrap();
+    config
+  })
+  .await?;
+
+  let (release, released) = tokio::sync::oneshot::channel();
+  let first = "data: {\"id\":\"fixture\",\"choices\":[{\"delta\":{\"content\":\"sample\"}}]}\n\n";
+  let last = "data: [DONE]\n\n";
+  let sender = tokio::spawn(async move {
+    let (mut stream, _) = upstream.accept().await?;
+    let mut request = Vec::new();
+    while !request.ends_with(b"\r\n\r\n") {
+      request.push(stream.read_u8().await?);
+    }
+    let header = String::from_utf8(request)?;
+    let size = header
+      .lines()
+      .filter_map(|line| line.split_once(':'))
+      .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+      .context("expected a request length")?
+      .1
+      .trim()
+      .parse::<usize>()?;
+    stream.read_exact(&mut vec![0; size]).await?;
+    let headers = format!(
+      "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+      first.len() + last.len()
+    );
+    stream.write_all(headers.as_bytes()).await?;
+    stream.write_all(first.as_bytes()).await?;
+    released.await?;
+    stream.write_all(last.as_bytes()).await?;
+    Ok::<_, anyhow::Error>(())
+  });
+  let mut response = reqwest::Client::builder()
+    .no_proxy()
+    .timeout(Duration::from_secs(10))
+    .build()?
+    .post(format!("http://{address}/v1/chat/completions"))
+    .header("content-type", "application/json")
+    .body(r#"{"model":"fixture","messages":[],"stream":true}"#)
+    .send()
+    .await?
+    .error_for_status()?;
+  assert!(response.chunk().await?.is_some());
+  let progress = tokio::time::timeout(Duration::from_secs(5), async {
+    loop {
+      let snapshot = live_requests(config.clone()).await.unwrap().unwrap();
+      if let Some(row) = snapshot
+        .requests
+        .into_iter()
+        .find(|row| row.active && row.received_bytes > 0)
+      {
+        break row;
+      }
+      tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+  })
+  .await?;
+  assert_eq!(progress.received_bytes, first.len() as u64);
+  assert!(progress.elapsed_ms > 0);
+  release.send(()).unwrap();
+  response.bytes().await?;
+  sender.await??;
+  gateway.stop().await?;
+  let saved = tokn_viewer::recent_requests(&dir.path().join("requests"), 1)?
+    .pop()
+    .unwrap();
+  assert_eq!(saved.request_id, progress.request_id);
+  assert_eq!(saved.started_at_ms, progress.started_at_ms);
+  assert_eq!(saved.status, Some(200));
+  assert!(saved.elapsed_ms.is_some());
+  Ok(())
 }

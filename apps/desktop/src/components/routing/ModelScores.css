@@ -1,0 +1,38 @@
+.routing-score-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: 13px;
+  text-align: left;
+}
+.routing-score-table :is(th, td) {
+  padding: 10px 14px;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+.routing-score-table thead th {
+  color: var(--ui-muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+.routing-score-table thead th:nth-child(3) {
+  width: 10%;
+}
+.routing-score-table thead th:last-child {
+  width: 146px;
+}
+.routing-score-table tbody {
+  background: var(--ui-surface);
+  border-block: 1px solid var(--ui-border);
+}
+.routing-score-table tbody tr + tr {
+  border-top: 1px solid var(--ui-border);
+}
+.routing-score-table code,
+.routing-score-table small {
+  display: block;
+  margin-top: 4px;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--ui-muted);
+}

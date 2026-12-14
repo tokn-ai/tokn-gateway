@@ -1,180 +1,383 @@
-import { lazy, Suspense, useCallback, useEffect, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+import {
+  ChartNoAxesCombined,
+  MessagesSquare,
+  Network,
+  PanelRight,
+  Radio,
+  Settings2,
+  UsersRound,
+  X,
+} from "lucide-react";
 import gatewayIcon from "../../src-tauri/icons/source.svg";
+import { Live } from "../pages/Live";
 import { Overview } from "../pages/Overview";
-import { Accounts } from "../pages/Accounts";
+import { Accounts, useAccountDirectory } from "../pages/Accounts";
 import { Configuration } from "../pages/Configuration";
 import { Routing } from "../pages/Routing";
 import { Gateway } from "../pages/Gateway";
-import { ConfigurationWorkspaceProvider } from "../lib/configuration";
+import {
+  ConfigurationWorkspaceProvider,
+  useConfigurationWorkspace,
+} from "../lib/configuration";
 import { GatewayProvider } from "../lib/gateway";
+import { GatewayIndicator } from "./GatewayIndicator";
 import { ThemePicker } from "./ThemePicker";
-
-type PageId = (typeof pages)[number]["id"];
+import type { InvestigationChange } from "../inspect/app";
+import type { RoutingFocus as PolicyFocus } from "./routing/routing-paths";
+import type { RequestSummary } from "../lib/types";
 
 const Inspect = lazy(() => import("../pages/Inspect"));
 
-const pages = [
-  { id: "overview", title: "Home" },
-  { id: "inspect", title: "Activity" },
-  { id: "gateway", title: "Gateway" },
-  { id: "accounts", title: "Accounts" },
-  { id: "routing", title: "Routing" },
-  { id: "configuration", title: "Configuration" },
+const spaces = [
+  { id: "live", title: "Live", icon: Radio, shortcut: 0 },
+  { id: "inspect", title: "Investigate", icon: MessagesSquare, shortcut: 2 },
+  { id: "routing", title: "Routing", icon: Network, shortcut: 5 },
+  { id: "overview", title: "Trends", icon: ChartNoAxesCombined, shortcut: 1 },
+] as const;
+type Space = (typeof spaces)[number]["id"];
+type Panel = "gateway" | "accounts" | "configuration";
+
+const tools = [
+  { id: "accounts", label: "Accounts", icon: UsersRound, shortcut: 4 },
+  { id: "configuration", label: "Configuration", icon: Settings2, shortcut: 6 },
 ] as const;
 
-function initialPage(): PageId {
-  const params = new URLSearchParams(window.location.search);
-  return [
-    "view",
-    "day",
-    "request_id",
-    "row_id",
-    "session_id",
-    "node_id",
-    "query",
-    "provider_id",
-    "url_path",
-    "status",
-    "errors_only",
-    "tab",
-    "timezone",
-  ].some((key) => params.has(key))
-    ? "inspect"
-    : "overview";
+function openHistory(
+  day: string,
+  request?: Pick<RequestSummary, "request_id" | "row_id">,
+  errors_only = false,
+  query?: string,
+) {
+  const url = new URL(window.location.href);
+  const timezone = url.searchParams.get("timezone");
+  url.search = new URLSearchParams({ day }).toString();
+  if (timezone) url.searchParams.set("timezone", timezone);
+  if (errors_only) url.searchParams.set("errors_only", "true");
+  if (query) url.searchParams.set("query", query);
+  if (request) {
+    url.searchParams.set("request_id", request.request_id);
+    url.searchParams.set("row_id", request.row_id);
+  }
+  if (url.href !== window.location.href) {
+    window.history.pushState(null, "", url);
+  }
+  window.dispatchEvent(new PopStateEvent("popstate"));
 }
 
 export function AppShell() {
-  const [active, setActive] = useState<PageId>(initialPage);
-  const [visited, setVisited] = useState<Set<PageId>>(() => new Set([active]));
-  const navigate = useCallback((page: PageId) => {
-    setVisited((previous) =>
-      previous.has(page) ? previous : new Set([...previous, page]),
-    );
-    setActive(page);
-  }, []);
+  const [space, setSpace] = useState<Space>(() =>
+    window.location.search ? "inspect" : "live",
+  );
+  const [panel, setPanel] = useState<Panel>();
+  const [visited, setVisited] = useState<Set<Space | Panel>>(
+    () => new Set([space]),
+  );
+  const [focus, setFocus] = useState<PolicyFocus>();
+  const [change, setChange] = useState<InvestigationChange>();
+  const [show_path, setShowPath] = useState(true);
+  const [editing, setEditing] = useState<string>();
+  const directory = useAccountDirectory();
+  const drawer = useRef<HTMLElement>(null);
+  const opener = useRef<HTMLElement | undefined>(undefined);
+  const path_available = space === "inspect" && change?.view !== "sessions";
+  const config_active =
+    panel === "configuration" ||
+    (!panel &&
+      (space === "routing" || (path_available && show_path && !!editing)));
 
-  const openDay = useCallback(
-    (day: string) => {
-      const url = new URL(window.location.href);
-      const timezone = url.searchParams.get("timezone");
-      url.search = new URLSearchParams({ day }).toString();
-      if (timezone) url.searchParams.set("timezone", timezone);
-      if (url.href !== window.location.href) {
-        window.history.pushState(null, "", url);
-        // An already mounted inspector uses the same restore path as Back.
-        window.dispatchEvent(new PopStateEvent("popstate"));
+  const closePanel = useCallback(() => {
+    setPanel(undefined);
+    const button = opener.current;
+    if (button)
+      requestAnimationFrame(() => button.focus({ preventScroll: true }));
+  }, []);
+  const navigate = useCallback(
+    (next: Space | Panel) => {
+      setVisited((prev) => (prev.has(next) ? prev : new Set([...prev, next])));
+      if (
+        next !== "accounts" &&
+        next !== "configuration" &&
+        next !== "gateway"
+      ) {
+        setPanel(undefined);
+        setSpace(next);
+        return;
       }
-      navigate("inspect");
-      document.getElementById("page-content")?.focus();
+      if (panel === next) {
+        closePanel();
+        return;
+      }
+      if (!panel && document.activeElement instanceof HTMLElement)
+        opener.current = document.activeElement;
+      setPanel(next);
     },
-    [navigate],
+    [panel, closePanel],
   );
 
   useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (
-        !(event.metaKey || event.ctrlKey) ||
-        event.altKey ||
-        event.shiftKey ||
-        event.defaultPrevented ||
-        document.querySelector("dialog[open]")
-      )
+    if (panel) drawer.current?.focus({ preventScroll: true });
+  }, [panel]);
+
+  useEffect(() => {
+    function handle(event: KeyboardEvent) {
+      if (event.defaultPrevented || document.querySelector("dialog[open]"))
         return;
-      if (
-        event
-          .composedPath()
-          .some(
-            (target) =>
-              target instanceof HTMLElement &&
-              (target.matches("input, textarea, select") ||
-                target.isContentEditable),
-          )
-      )
-        return;
-      const page = pages[Number(event.key) - 1];
-      if (page) {
+      const editing = event
+        .composedPath()
+        .some(
+          (target) =>
+            target instanceof HTMLElement &&
+            (target.matches("input, textarea, select") ||
+              target.isContentEditable),
+        );
+      if (editing) return;
+      if (event.key === "Escape" && panel) {
         event.preventDefault();
-        navigate(page.id);
+        closePanel();
+        return;
       }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [navigate]);
+      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey)
+        return;
+      const next =
+        event.key === "3"
+          ? "gateway"
+          : [...spaces, ...tools].find(
+              ({ shortcut }) => String(shortcut) === event.key,
+            )?.id;
+      if (next) {
+        event.preventDefault();
+        navigate(next);
+      }
+    }
+    window.addEventListener("keydown", handle);
+    return () => window.removeEventListener("keydown", handle);
+  }, [navigate, panel, closePanel]);
+
+  function openPolicy(next: PolicyFocus) {
+    setFocus(next);
+    navigate("routing");
+  }
 
   return (
-    <div className="app-shell">
-      <a className="skip-link" href="#page-content">
-        Skip to content
-      </a>
-      <header className="window-toolbar" data-tauri-drag-region>
-        <div className="app-brand" data-tauri-drag-region>
-          <img className="brand-symbol" src={gatewayIcon} alt="" />
-          <span className="brand-wordmark">Tokn Gateway</span>
-        </div>
-        <div className="window-actions">
-          <ThemePicker />
-        </div>
-      </header>
-      <nav className="main-navigation" aria-label="Main navigation">
-        {pages.map((page, index) => (
-          <button
-            key={page.id}
-            type="button"
-            onClick={() => navigate(page.id)}
-            aria-current={active === page.id ? "page" : undefined}
-            aria-keyshortcuts={`Meta+${index + 1} Control+${index + 1}`}
-            title={`${page.title} (⌘${index + 1} or Ctrl+${index + 1})`}
-          >
-            {page.title}
-          </button>
-        ))}
-      </nav>
-      <ConfigurationWorkspaceProvider
-        enabled={visited.has("routing") || visited.has("configuration")}
-        active={active === "routing" || active === "configuration"}
-      >
-        <main id="page-content" className="app-workspace" tabIndex={-1}>
-          {pages.map(
-            (page) =>
-              visited.has(page.id) && (
-                <div
-                  key={page.id}
-                  className={
-                    page.id === "inspect"
-                      ? "page-view page-view-inspect"
-                      : "page-view"
+    <GatewayProvider>
+      <ConfigurationWorkspaceProvider enabled active={config_active}>
+        <div className="app-shell">
+          <a className="skip-link" href="#page-content">
+            Skip to content
+          </a>
+          <header className="window-toolbar" data-tauri-drag-region>
+            <div
+              className="app-brand"
+              aria-label="Tokn Gateway"
+              data-tauri-drag-region
+            >
+              <img src={gatewayIcon} alt="" /> <span>Tokn</span>
+            </div>
+            <nav className="main-navigation" aria-label="Main navigation">
+              {spaces.map(({ id, title, icon: Icon, shortcut }) => (
+                <button
+                  type="button"
+                  key={id}
+                  aria-current={space === id ? "page" : undefined}
+                  title={title + " (⌘" + shortcut + ")"}
+                  aria-keyshortcuts={
+                    "Meta+" + shortcut + " Control+" + shortcut
                   }
-                  hidden={active !== page.id}
+                  onClick={() => navigate(id)}
                 >
-                  <div className="page-content">
-                    {page.id === "overview" && (
-                      <Overview onNavigate={navigate} onOpenDay={openDay} />
-                    )}
-                    {page.id === "gateway" && (
-                      <GatewayProvider>
-                        <Gateway active={active === "gateway"} />
-                      </GatewayProvider>
-                    )}
-                    {page.id === "accounts" && <Accounts />}
-                    {page.id === "routing" && <Routing />}
-                    {page.id === "configuration" && <Configuration />}
-                    {page.id === "inspect" && (
-                      <Suspense
-                        fallback={
-                          <p className="page-loading" role="status">
-                            Loading activity…
-                          </p>
-                        }
-                      >
-                        <Inspect />
-                      </Suspense>
-                    )}
-                  </div>
+                  <Icon size={16} aria-hidden="true" />
+                  {title}
+                  {id === "routing" && <DraftDot area="routing" />}
+                </button>
+              ))}
+            </nav>
+            <GatewayIndicator
+              active={panel === "gateway"}
+              onOpen={() => navigate("gateway")}
+            />
+            <div className="toolbar-tools">
+              {tools.map(({ id, label, icon: Icon, shortcut }) => (
+                <button
+                  type="button"
+                  key={id}
+                  aria-label={label}
+                  aria-expanded={panel === id}
+                  aria-keyshortcuts={
+                    "Meta+" + shortcut + " Control+" + shortcut
+                  }
+                  title={label + " (⌘" + shortcut + ")"}
+                  onClick={() => navigate(id)}
+                >
+                  <Icon size={17} aria-hidden="true" />
+                  {id === "configuration" && <DraftDot area="configuration" />}
+                </button>
+              ))}
+              {path_available && (
+                <button
+                  type="button"
+                  aria-label="Request context"
+                  aria-pressed={show_path}
+                  title={
+                    show_path ? "Hide request context" : "Show request context"
+                  }
+                  onClick={() => {
+                    setPanel(undefined);
+                    setShowPath(!show_path);
+                  }}
+                >
+                  <PanelRight size={17} aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          </header>
+          <main
+            className="app-workspace"
+            id="page-content"
+            tabIndex={-1}
+            ref={(el) => {
+              if (el) el.inert = !!panel;
+            }}
+          >
+            {visited.has("live") && (
+              <div
+                className="page-view page-view-live"
+                hidden={space !== "live"}
+              >
+                <Live
+                  active={space === "live" && !panel}
+                  onOpen={(request) => {
+                    openHistory(request.day, request);
+                    navigate("inspect");
+                    document.getElementById("page-content")?.focus();
+                  }}
+                  onGateway={() => navigate("gateway")}
+                />
+              </div>
+            )}
+            {visited.has("inspect") && (
+              <div
+                className="page-view page-view-inspect"
+                hidden={space !== "inspect"}
+              >
+                <Suspense
+                  fallback={
+                    <p className="page-loading" role="status">
+                      Opening request history…
+                    </p>
+                  }
+                >
+                  <Inspect
+                    change={change}
+                    onChange={setChange}
+                    editing={editing}
+                    setEditing={setEditing}
+                    show_path={show_path}
+                    onHide={() => setShowPath(false)}
+                    onPolicy={openPolicy}
+                    directory={directory}
+                    onManage={navigate}
+                    onRequest={(request) => openHistory(request.day, request)}
+                  />
+                </Suspense>
+              </div>
+            )}
+            {visited.has("routing") && (
+              <div className="page-view" hidden={space !== "routing"}>
+                <div className="page-content">
+                  <Routing
+                    focus={focus}
+                    onAccounts={() => navigate("accounts")}
+                  />
                 </div>
-              ),
-          )}
-        </main>
+              </div>
+            )}
+            {visited.has("overview") && (
+              <div className="page-view" hidden={space !== "overview"}>
+                <div className="page-content">
+                  <Overview
+                    onOpenDay={(day, errors_only = false, query?: string) => {
+                      openHistory(day, undefined, errors_only, query);
+                      navigate("inspect");
+                      document.getElementById("page-content")?.focus();
+                    }}
+                  />
+                </div>
+              </div>
+            )}
+          </main>
+          <div
+            className="drawer-layer"
+            hidden={!panel}
+            onClick={(e) => {
+              if (e.target === e.currentTarget) closePanel();
+            }}
+          >
+            <aside
+              className="control-drawer"
+              data-panel={panel}
+              ref={drawer}
+              tabIndex={-1}
+              aria-label="Gateway controls"
+            >
+              <div className="drawer-heading">
+                <button
+                  type="button"
+                  onClick={closePanel}
+                  aria-label="Close controls"
+                >
+                  <X size={15} /> Back to{" "}
+                  {spaces.find((s) => s.id === space)?.title}
+                </button>
+                <ThemePicker />
+              </div>
+              <div className="drawer-content" hidden={panel !== "gateway"}>
+                {visited.has("gateway") && (
+                  <Gateway active={panel === "gateway"} />
+                )}
+              </div>
+              <div className="drawer-content" hidden={panel !== "accounts"}>
+                <Accounts directory_state={directory} />
+              </div>
+              <div
+                className="drawer-content"
+                hidden={panel !== "configuration"}
+              >
+                {visited.has("configuration") && <Configuration />}
+              </div>
+            </aside>
+          </div>
+        </div>
       </ConfigurationWorkspaceProvider>
-    </div>
+    </GatewayProvider>
   );
+}
+
+function DraftDot({ area }: { area: "configuration" | "routing" }) {
+  const { document, drafts, field_pending, apply_state } =
+    useConfigurationWorkspace();
+  const changed =
+    (area === "configuration" && field_pending) ||
+    document?.sections.some(
+      (s) => s.area === area && Object.hasOwn(drafts, s.id),
+    );
+  const label = changed
+    ? "Unsaved changes"
+    : apply_state === "saved"
+      ? "Apply pending"
+      : apply_state === "restart_required"
+        ? "Restart required"
+        : "";
+  return label ? (
+    <span className="draft-dot" title={label}>
+      <span className="sr-only">{label}</span>
+    </span>
+  ) : null;
 }

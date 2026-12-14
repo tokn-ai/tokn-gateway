@@ -1,5 +1,9 @@
 //! Gateway process supervision and coordination of public listeners, workers and persistence.
 
+pub mod progress;
+
+#[cfg(unix)]
+pub mod status;
 #[cfg(unix)]
 pub mod supervision;
 

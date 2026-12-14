@@ -1,13 +1,14 @@
-import { useId, useState } from "react";
-import { Code2, List } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Code2, GitFork, ListOrdered, Search, UsersRound } from "lucide-react";
 import { ConfigurationPage } from "../components/configuration/ConfigurationPage";
 import { TomlEditor } from "../components/configuration/TomlEditor";
-import { ErrorMessage } from "../components/Feedback";
-import {
-  RoutingBrowser,
-  isRoutingBrowseSection,
-  type RoutingSelection,
-} from "../components/routing/RoutingBrowser";
+import { Empty, ErrorMessage } from "../components/Feedback";
+import { RoutingBrowser } from "../components/routing/RoutingBrowser";
+import { ModelScores } from "../components/routing/ModelScores";
+import type {
+  RoutingFocus,
+  RoutingSelection,
+} from "../components/routing/routing-paths";
 import { useConfigurationWorkspace } from "../lib/configuration";
 import "./routing.css";
 
@@ -62,15 +63,30 @@ function sectionLabel(section: string) {
   return array_sections.has(section) ? `[[${section}]]` : `[${section}]`;
 }
 
-export function Routing() {
+type Mode = "map" | "scores" | "source";
+
+export function Routing({
+  focus,
+  onAccounts,
+}: {
+  focus?: RoutingFocus;
+  onAccounts: () => void;
+}) {
   const { document, drafts, updateDraft, busy, loading } =
     useConfigurationWorkspace();
+  const [mode, setMode] = useState<Mode>("map");
+  const [selection, setSelection] = useState<RoutingSelection>(focus ?? {});
+  const [map_query, setMapQuery] = useState("");
+  const [score_query, setScoreQuery] = useState("");
   const [selected_section, setSelectedSection] = useState("profiles");
-  const [selection, setSelection] = useState<RoutingSelection>();
-  const [queries, setQueries] = useState<Record<string, string>>({});
   const [source_section, setSourceSection] = useState<string>();
-  const [editing, setEditing] = useState(false);
-  const heading_id = useId();
+
+  useEffect(() => {
+    if (!focus) return;
+    setSelection(focus);
+    setMapQuery("");
+    setMode("map");
+  }, [focus]);
 
   const sections = document?.sections.filter(
     (section) => section.area === "routing",
@@ -79,86 +95,139 @@ export function Routing() {
     sections?.find((item) => item.id === selected_section) ?? sections?.[0];
   const metadata = section && section_details[section.id];
   const overview = document?.overview;
-  const browse_section =
-    section && isRoutingBrowseSection(section.id) ? section.id : null;
-  const can_browse = browse_section && overview;
-  const show_editor = editing || !can_browse;
+  const editing_route = source_section
+    ? overview?.routes.find((route) => route.source.section === source_section)
+    : undefined;
+  const current = overview ? mode : "source";
   const disabled = busy || loading;
-
-  function selectSection(id: string, next_selection?: RoutingSelection) {
-    setSelectedSection(id);
-    setSelection(next_selection);
-    if (next_selection) setQueries((previous) => ({ ...previous, [id]: "" }));
-    setEditing(false);
-    setSourceSection(undefined);
-  }
+  const routing_dirty = sections?.some(({ id }) => drafts[id] !== undefined);
+  const scores = current === "scores";
+  const setQuery = scores ? setScoreQuery : setMapQuery;
 
   function editSection(id: string, source?: string) {
     setSelectedSection(id);
     setSourceSection(source);
-    setEditing(true);
+    setMode("source");
   }
 
   return (
     <ConfigurationPage title="Routing">
-      {document && section && (
-        <div className="routing-workspace">
-          <nav className="routing-sections" aria-label="Routing sections">
-            {sections?.map((item) => (
+      {document && section && sections ? (
+        <>
+          <nav className="routing-toolbar" aria-label="Routing tools">
+            <div className="routing-modes">
               <button
-                key={item.id}
                 type="button"
-                aria-current={item.id === section.id ? "true" : undefined}
-                onClick={() => selectSection(item.id)}
+                disabled={!overview}
+                aria-pressed={current === "map"}
+                onClick={() => setMode("map")}
               >
-                <span>{section_details[item.id]?.label ?? item.id}</span>
-                {drafts[item.id] !== undefined &&
-                  drafts[item.id] !== item.toml && <small>Draft</small>}
+                <GitFork size={15} aria-hidden="true" /> Saved map
               </button>
-            ))}
+              <button
+                type="button"
+                disabled={!overview}
+                aria-pressed={scores}
+                onClick={() => setMode("scores")}
+              >
+                <ListOrdered size={15} aria-hidden="true" /> Model scores
+              </button>
+              <button
+                type="button"
+                aria-pressed={current === "source"}
+                onClick={() =>
+                  scores ? editSection("model_scores") : setMode("source")
+                }
+              >
+                <Code2 size={15} aria-hidden="true" /> Edit TOML
+                {routing_dirty && (
+                  <span className="configuration-unsaved">
+                    <span className="sr-only">, unsaved changes</span>
+                  </span>
+                )}
+              </button>
+            </div>
+            {current !== "source" && (
+              <label className="routing-search">
+                <Search size={14} aria-hidden="true" />
+                <input
+                  type="search"
+                  value={scores ? score_query : map_query}
+                  aria-label={
+                    scores ? "Search model scores" : "Search saved paths"
+                  }
+                  placeholder={
+                    scores
+                      ? "Model, provider, score…"
+                      : "Profile, route, account…"
+                  }
+                  onChange={(event) => setQuery(event.target.value)}
+                />
+              </label>
+            )}
+            <button type="button" onClick={onAccounts}>
+              <UsersRound size={15} aria-hidden="true" /> Manage accounts
+            </button>
           </nav>
 
-          <section className="routing-section" aria-labelledby={heading_id}>
-            <header className="routing-section-heading">
-              <div>
-                <h2 id={heading_id}>{metadata?.label ?? section.id}</h2>
-                {metadata && <p>{metadata.description}</p>}
-              </div>
-              {can_browse && (
-                <button
-                  type="button"
-                  className="routing-view-button"
-                  disabled={disabled}
-                  onClick={() => {
-                    if (show_editor) {
-                      setEditing(false);
-                      setSourceSection(undefined);
-                    } else {
-                      editSection(section.id);
-                    }
-                  }}
-                >
-                  {show_editor ? (
-                    <List size={15} aria-hidden="true" />
-                  ) : (
-                    <Code2 size={15} aria-hidden="true" />
-                  )}
-                  {show_editor
-                    ? "Browse saved policy"
-                    : drafts[section.id] !== undefined &&
-                        drafts[section.id] !== section.toml
-                      ? "Open draft"
-                      : "Edit TOML"}
-                </button>
-              )}
-            </header>
+          {!overview && (
+            <ErrorMessage
+              error={
+                document.overview_error ??
+                "Saved routing paths are unavailable."
+              }
+            />
+          )}
 
-            {browse_section && !overview && document.overview_error && (
-              <ErrorMessage error={document.overview_error} />
-            )}
-
-            {show_editor ? (
-              <div className="routing-source-editor">
+          {current === "map" && overview && (
+            <RoutingBrowser
+              overview={overview}
+              query={map_query}
+              config_path={document.config_path}
+              legacy={document.schema === "legacy"}
+              disabled={disabled}
+              selection={selection}
+              onSelect={setSelection}
+              onEdit={editSection}
+              onAccounts={onAccounts}
+              onClear={() => setMapQuery("")}
+            />
+          )}
+          {current === "scores" && overview && (
+            <ModelScores
+              rules={overview.model_scores}
+              query={score_query}
+              config_path={document.config_path}
+              disabled={disabled}
+              onEdit={editSection}
+              onClear={() => setScoreQuery("")}
+            />
+          )}
+          {current === "source" && (
+            <div className="routing-editor">
+              <nav aria-label="Routing sections">
+                {sections.map(({ id }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    aria-current={section.id === id ? "true" : undefined}
+                    disabled={disabled}
+                    onClick={() => editSection(id)}
+                  >
+                    {section_details[id]?.label ?? id}
+                    {drafts[id] !== undefined && (
+                      <span className="configuration-unsaved">
+                        <span className="sr-only">, unsaved changes</span>
+                      </span>
+                    )}
+                  </button>
+                ))}
+              </nav>
+              <section className="routing-source-editor">
+                <header className="routing-section-heading">
+                  <h2>{metadata?.label ?? section.id}</h2>
+                  {metadata && <p>{metadata.description}</p>}
+                </header>
                 <div className="routing-source-context">
                   <code>
                     {source_section
@@ -168,63 +237,29 @@ export function Routing() {
                   {!section.present && (
                     <span>Absent from the saved configuration</span>
                   )}
+                  {editing_route && editing_route.used_by.length > 1 && (
+                    <span className="routing-shared-notice">
+                      Shared by {editing_route.used_by.join(", ")}
+                    </span>
+                  )}
                 </div>
                 {section.protected_paths.length > 0 && (
                   <p>Protected values are preserved when you save.</p>
                 )}
                 <TomlEditor
+                  key={section.id}
                   label={`${metadata?.label ?? section.id} TOML`}
                   value={drafts[section.id] ?? section.toml}
                   onChange={(value) => updateDraft(section.id, value)}
                   disabled={disabled}
-                  focus_key={
-                    editing ? (source_section ?? section.id) : undefined
-                  }
+                  focus_key={source_section ?? section.id}
                 />
-              </div>
-            ) : (
-              overview &&
-              browse_section && (
-                <RoutingBrowser
-                  key={browse_section}
-                  section={browse_section}
-                  overview={overview}
-                  schema={document.schema}
-                  config_path={document.config_path}
-                  disabled={disabled}
-                  query={queries[browse_section] ?? ""}
-                  onQueryChange={(value) =>
-                    setQueries((previous) => ({
-                      ...previous,
-                      [browse_section]: value,
-                    }))
-                  }
-                  selection={selection}
-                  onSelect={setSelection}
-                  onFollow={selectSection}
-                  onEdit={editSection}
-                />
-              )
-            )}
-
-            {document.overlay_paths.length > 0 && (
-              <details className="routing-fragments">
-                <summary>Legacy configuration fragments</summary>
-                <p>
-                  Fragments can supply profiles, agent bindings, and model
-                  scores.
-                </p>
-                <ul>
-                  {document.overlay_paths.map((path) => (
-                    <li key={path}>
-                      <code>{path}</code>
-                    </li>
-                  ))}
-                </ul>
-              </details>
-            )}
-          </section>
-        </div>
+              </section>
+            </div>
+          )}
+        </>
+      ) : (
+        <Empty>No routing sections are available.</Empty>
       )}
     </ConfigurationPage>
   );

@@ -21,15 +21,22 @@ pub fn usage_summary(
 }
 
 const ACTIVITY_DAYS: i64 = 365;
+const TOKEN_DAYS: i64 = 30;
 const MILLIS_PER_DAY: i64 = 24 * 60 * 60 * 1_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DailyActivity {
   pub day: String,
   pub requests: u64,
+  pub input_tokens: Option<u64>,
+  pub output_tokens: Option<u64>,
+  pub cached_tokens: Option<u64>,
+  pub total_tokens: Option<u64>,
 }
 
 /// Count recorded model requests for the last 365 UTC dates, including today.
+/// Sum provider-reported tokens for the latest 30 dates only. Empty days in
+/// that window have zero tokens. Unreported metrics and older dates use None.
 /// A missing usage database returns an empty list. An existing database returns
 /// dates in chronological order, including days with zero recorded requests.
 pub fn daily_activity(usage_db: &Path) -> Result<Vec<DailyActivity>> {
@@ -37,32 +44,45 @@ pub fn daily_activity(usage_db: &Path) -> Result<Vec<DailyActivity>> {
 }
 
 pub(super) fn daily_activity_at(usage_db: &Path, now_ts: i64) -> Result<Vec<DailyActivity>> {
-  let Some(conn) = open_readonly(usage_db)? else {
+  let Some(mut conn) = open_readonly(usage_db)? else {
     return Ok(Vec::new());
   };
+  let snapshot = conn.transaction()?;
+  let schema_version = read_schema_version(&snapshot)?;
   let today = now_ts.div_euclid(MILLIS_PER_DAY) * MILLIS_PER_DAY;
-  let first_day = today - (ACTIVITY_DAYS - 1) * MILLIS_PER_DAY;
-  // Use a timestamp-index range count per day to avoid grouping request rows.
-  let mut statement = conn.prepare(
-    "WITH RECURSIVE days(start_ts) AS (
-       SELECT ?1
-       UNION ALL
-       SELECT start_ts + ?3 FROM days WHERE start_ts < ?2
-     )
-     SELECT date(start_ts / 1000, 'unixepoch'), (
-       SELECT COUNT(*) FROM requests
-       WHERE ts >= days.start_ts AND ts < days.start_ts + ?3
-     )
-     FROM days
-     ORDER BY start_ts",
-  )?;
-  let rows = statement.query_map(params![first_day, today, MILLIS_PER_DAY], |row| {
-    Ok(DailyActivity {
-      day: row.get(0)?,
-      requests: row.get::<_, i64>(1)? as u64,
-    })
-  })?;
-  Ok(rows.collect::<rusqlite::Result<_>>()?)
+  // Scan disjoint, indexed timestamp ranges in one read snapshot. Older
+  // calendar buckets need only the index and never load request metadata.
+  let range = "FROM requests WHERE ts >= ?1 AND ts < ?2";
+  let mut counts = snapshot.prepare(&format!("SELECT COUNT(*) {range}"))?;
+  let mut recent = snapshot.prepare(&format!("SELECT COUNT(*), {} {range}", token_sums(schema_version)))?;
+  let mut days = Vec::with_capacity(ACTIVITY_DAYS as usize);
+  for age in (0..ACTIVITY_DAYS).rev() {
+    let start = today - age * MILLIS_PER_DAY;
+    let include_tokens = age < TOKEN_DAYS;
+    let query = if include_tokens { &mut recent } else { &mut counts };
+    let day = query.query_row([start, start + MILLIS_PER_DAY], |row| {
+      let requests = nonnegative(row.get(0)?);
+      let tokens = |column: usize| {
+        if !include_tokens {
+          Ok(None)
+        } else if requests == 0 {
+          Ok(Some(0))
+        } else {
+          row.get::<_, Option<i64>>(column).map(optional_nonnegative)
+        }
+      };
+      Ok(DailyActivity {
+        day: tokn_persistence::requests::day_key(start / 1_000),
+        requests,
+        input_tokens: tokens(1)?,
+        output_tokens: tokens(2)?,
+        total_tokens: tokens(3)?,
+        cached_tokens: tokens(4)?,
+      })
+    })?;
+    days.push(day);
+  }
+  Ok(days)
 }
 
 const SESSION_ID_SCHEMA_VERSION: u32 = 2;
@@ -108,11 +128,7 @@ pub fn get_session_usage(usage_db: &Path, session_id: &str) -> Result<Option<Ses
     });
   }
 
-  let totals = if schema_version >= USAGE_JSON_SCHEMA_VERSION {
-    select_json_usage(&conn, session_id)?
-  } else {
-    select_legacy_usage(&conn, session_id, schema_version)?
-  };
+  let totals = select_session_usage(&conn, session_id, schema_version)?;
   let Some(totals) = totals else {
     return Ok(None);
   };
@@ -147,26 +163,32 @@ struct UsageTotals {
   reasoning_tokens: Option<u64>,
 }
 
-fn select_json_usage(conn: &Connection, session_id: &str) -> Result<Option<UsageTotals>> {
+fn select_session_usage(conn: &Connection, session_id: &str, schema_version: u32) -> Result<Option<UsageTotals>> {
+  let (reported, cache_write, reasoning) = if schema_version >= USAGE_JSON_SCHEMA_VERSION {
+    (
+      "usage_json IS NOT NULL AND json_valid(usage_json)".to_owned(),
+      json_token_sum("$.cache_write"),
+      json_token_sum("$.reasoning"),
+    )
+  } else {
+    let (input, output, _, reasoning) = legacy_columns(schema_version);
+    (
+      format!("{input} IS NOT NULL OR {output} IS NOT NULL"),
+      "NULL".to_owned(),
+      format!("SUM(MAX({reasoning}, 0))"),
+    )
+  };
   let sql = format!(
     "SELECT
        COUNT(*),
-       SUM(CASE WHEN usage_json IS NOT NULL AND json_valid(usage_json) THEN 1 ELSE 0 END),
-       {input},
-       {output},
-       {total},
-       {cache_read},
+       SUM(CASE WHEN {reported} THEN 1 ELSE 0 END),
+       {tokens},
        {cache_write},
        {reasoning}
      FROM requests
      WHERE session_id = ?1
      HAVING COUNT(*) > 0",
-    input = json_token_sum("$.input"),
-    output = json_token_sum("$.output"),
-    total = json_total_sum(),
-    cache_read = json_token_sum("$.cache_read"),
-    cache_write = json_token_sum("$.cache_write"),
-    reasoning = json_token_sum("$.reasoning"),
+    tokens = token_sums(schema_version),
   );
   select_usage_totals(conn, &sql, session_id)
 }
@@ -233,31 +255,39 @@ fn json_token_sum(path: &str) -> String {
   )
 }
 
-fn select_legacy_usage(conn: &Connection, session_id: &str, schema_version: u32) -> Result<Option<UsageTotals>> {
-  let (input_column, output_column, cache_read_column, reasoning_column) =
-    if schema_version >= USAGE_BREAKDOWN_SCHEMA_VERSION {
-      ("input_tok", "output_tok", "cached_tok", "reasoning_tok")
-    } else {
-      ("prompt_tok", "completion_tok", "NULL", "NULL")
-    };
-  let sql = format!(
-    "SELECT
-       COUNT(*),
-       SUM(CASE WHEN {input_column} IS NOT NULL OR {output_column} IS NOT NULL THEN 1 ELSE 0 END),
-       SUM(MAX({input_column}, 0)),
+fn legacy_columns(schema_version: u32) -> (&'static str, &'static str, &'static str, &'static str) {
+  if schema_version >= USAGE_BREAKDOWN_SCHEMA_VERSION {
+    ("input_tok", "output_tok", "cached_tok", "reasoning_tok")
+  } else {
+    ("prompt_tok", "completion_tok", "NULL", "NULL")
+  }
+}
+
+// Both daily and session totals use input, output, total and cache read in
+// that order. Cached tokens are already included in the input count.
+fn token_sums(schema_version: u32) -> String {
+  if schema_version >= USAGE_JSON_SCHEMA_VERSION {
+    return [
+      json_token_sum("$.input"),
+      json_token_sum("$.output"),
+      json_total_sum(),
+      json_token_sum("$.cache_read"),
+    ]
+    .join(", ");
+  }
+  if schema_version == 0 {
+    return "NULL, NULL, NULL, NULL".to_owned();
+  }
+  let (input_column, output_column, cache_read_column, _) = legacy_columns(schema_version);
+  format!(
+    "SUM(MAX({input_column}, 0)),
        SUM(MAX({output_column}, 0)),
        SUM(CASE
          WHEN {input_column} IS NOT NULL OR {output_column} IS NOT NULL
          THEN MAX(COALESCE({input_column}, 0), 0) + MAX(COALESCE({output_column}, 0), 0)
        END),
-       SUM(MAX({cache_read_column}, 0)),
-       NULL,
-       SUM(MAX({reasoning_column}, 0))
-     FROM requests
-     WHERE session_id = ?1
-     HAVING COUNT(*) > 0"
-  );
-  select_usage_totals(conn, &sql, session_id)
+       SUM(MAX({cache_read_column}, 0))"
+  )
 }
 
 fn select_legacy_request_usage(
@@ -265,11 +295,7 @@ fn select_legacy_request_usage(
   session_id: &str,
   schema_version: u32,
 ) -> Result<Vec<SessionRequestUsage>> {
-  let (input_column, output_column, cache_read_column) = if schema_version >= USAGE_BREAKDOWN_SCHEMA_VERSION {
-    ("input_tok", "output_tok", "cached_tok")
-  } else {
-    ("prompt_tok", "completion_tok", "NULL")
-  };
+  let (input_column, output_column, cache_read_column, _) = legacy_columns(schema_version);
   let sql = format!(
     "SELECT
        request_id,

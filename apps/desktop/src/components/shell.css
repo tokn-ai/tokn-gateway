@@ -1,0 +1,223 @@
+.app-shell {
+  display: grid;
+  grid-template-rows: 52px minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+  height: 100dvh;
+  overflow: hidden;
+  position: relative;
+}
+.window-toolbar,
+.app-brand,
+.main-navigation,
+.gateway-indicator,
+.toolbar-tools,
+.drawer-heading,
+.theme-picker {
+  display: flex;
+  align-items: center;
+}
+.window-toolbar {
+  padding: 0 14px 0 84px;
+  border-bottom: 1px solid var(--ui-border);
+  background: var(--ui-chrome);
+  user-select: none;
+  gap: 16px;
+  z-index: 3;
+}
+.app-brand {
+  gap: 5px;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.7px;
+  margin-right: 8px;
+}
+.app-brand > * {
+  pointer-events: none;
+}
+.app-brand img {
+  height: 30px;
+  width: 30px;
+}
+.main-navigation {
+  height: 100%;
+  gap: 8px;
+}
+.window-toolbar button,
+.drawer-heading button {
+  position: relative;
+  border: 0;
+  color: var(--ui-muted);
+  background: transparent;
+  min-height: 30px;
+  padding: 6px 8px;
+  font-size: 12px;
+  font-weight: 510;
+}
+.main-navigation button {
+  font-size: 13px;
+  font-weight: 560;
+  border-radius: 0;
+  height: 100%;
+  padding-inline: 9px;
+}
+.main-navigation button[aria-current="page"] {
+  color: var(--ui-accent);
+}
+.main-navigation button[aria-current="page"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 4px -1px;
+  height: 2px;
+  background: var(--ui-accent);
+}
+.main-navigation button:hover:not(:disabled) {
+  color: var(--ui-accent);
+  background: transparent;
+}
+.toolbar-tools {
+  padding-left: 10px;
+  border-left: 1px solid var(--ui-border);
+  gap: 3px;
+}
+.window-toolbar button[aria-expanded="true"],
+.toolbar-tools button[aria-pressed="true"] {
+  color: var(--ui-accent);
+  background: var(--ui-accent-surface);
+}
+.draft-dot {
+  border-radius: 50%;
+  width: 7px;
+  height: 7px;
+  background: var(--ui-warning);
+}
+.toolbar-tools .draft-dot {
+  position: absolute;
+  right: 1px;
+  top: 2px;
+}
+.gateway-indicator {
+  margin-left: auto;
+  gap: 3px;
+  position: relative;
+  min-width: 0;
+}
+.gateway-shortcut {
+  white-space: nowrap;
+}
+.gateway-state-label {
+  color: var(--ui-text);
+  font-weight: 570;
+}
+.gateway-light {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ui-muted);
+}
+.gateway-light[data-state="running"] {
+  background: var(--ui-success);
+  box-shadow: 0 0 0 3px var(--ui-success-surface);
+}
+.gateway-light[data-state="starting"] {
+  background: var(--ui-warning);
+}
+.gateway-light[data-state="unavailable"] {
+  background: var(--ui-error);
+}
+.gateway-scope::before {
+  content: "·";
+  margin-right: 6px;
+}
+.window-toolbar .endpoint-shortcut {
+  min-width: 0;
+}
+.endpoint-shortcut code {
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.endpoint-feedback:not(:empty) {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 5px);
+  padding: 5px 9px;
+  background: var(--ui-text);
+  color: var(--ui-surface);
+  border-radius: 6px;
+  font-size: 12px;
+}
+.drawer-layer {
+  position: absolute;
+  inset: 52px 0 0;
+  z-index: 2;
+  background: #19112632;
+  display: flex;
+  justify-content: flex-end;
+}
+.control-drawer {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+  width: min(760px, calc(100% - 68px));
+  background: var(--ui-background);
+  border-left: 1px solid var(--ui-border);
+  box-shadow: -16px 3px 42px var(--ui-shadow);
+}
+.control-drawer:focus {
+  outline: none;
+}
+.control-drawer[data-panel="configuration"] {
+  width: min(980px, calc(100% - 60px));
+}
+.drawer-heading {
+  justify-content: space-between;
+  padding: 10px 18px 6px;
+}
+.theme-picker {
+  gap: 1px;
+}
+.theme-picker button[aria-pressed="true"] {
+  background: var(--ui-accent-surface);
+  color: var(--ui-accent);
+}
+.drawer-content {
+  padding: 12px 24px 36px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+@media (max-width: 1080px) {
+  .window-toolbar {
+    gap: 8px;
+    padding-left: 80px;
+  }
+  .main-navigation {
+    gap: 2px;
+  }
+  .main-navigation button {
+    padding-inline: 7px;
+  }
+  .toolbar-tools {
+    gap: 1px;
+    padding-left: 7px;
+  }
+  .app-brand {
+    margin-right: 2px;
+  }
+}
+@media (max-width: 960px) {
+  .endpoint-shortcut code {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .drawer-layer:not([hidden]) .control-drawer {
+    animation: show-controls 140ms ease-out;
+  }
+  @keyframes show-controls {
+    from {
+      transform: translateX(24px);
+      opacity: 0.5;
+    }
+  }
+}

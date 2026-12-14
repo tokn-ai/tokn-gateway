@@ -10,21 +10,24 @@ mod days;
 mod requests;
 mod schema;
 mod sessions;
+mod storage;
 mod usage;
 mod value;
 
 pub use days::{is_valid_request_day, list_request_days, RequestDay, RequestDayState};
 pub use requests::{
   get_request, get_request_llm_message, get_request_llm_summary, get_request_llm_tool_definition, get_request_payload,
-  list_latest_requests, list_request_url_paths, list_requests, InvalidRequestCursor, InvalidRequestPayloadField,
-  LatestRequests, LlmItemDetail, LlmMessageSummary, LlmRequestContentSummary, LlmToolDefinitionSummary, RequestCursor,
-  RequestDetail, RequestListOptions, RequestPage, RequestPayload, RequestPayloadField, RequestSummary, RequestUrlPath,
+  list_latest_requests, list_request_url_paths, list_requests, recent_requests, InvalidRequestCursor,
+  InvalidRequestPayloadField, LatestRequests, LlmItemDetail, LlmMessageSummary, LlmRequestContentSummary,
+  LlmToolDefinitionSummary, RecentRequest, RequestCursor, RequestDetail, RequestListOptions, RequestPage,
+  RequestPayload, RequestPayloadField, RequestSummary, RequestUrlPath,
 };
 pub use sessions::{
   get_session, get_session_from_db, get_session_node_from_db, list_sessions, list_sessions_from_db, SessionDetail,
   SessionMessage, SessionMessageTruncation, SessionNodeDetail, SessionNodeDetailTruncation, SessionNodeSummary,
   SessionPart, SessionPartContent, SessionPartEncoding, SessionPartOmissionReason, SessionSummary, StoredSessionDetail,
 };
+pub use storage::{storage_summary, RequestDayStorage, StorageSummary};
 pub use tokn_persistence::usage::{RowSummary as UsageSummary, SummaryError as UsageSummaryError};
 pub use tokn_persistence::DbPaths;
 pub use usage::{daily_activity, get_session_usage, usage_summary, DailyActivity, SessionRequestUsage, SessionUsage};

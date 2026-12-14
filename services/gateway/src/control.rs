@@ -4,19 +4,19 @@ mod discovery;
 mod lifecycle;
 mod worker;
 
-pub use discovery::{control_socket_path, discover_or_launch, inspect, FrontendLaunch, LaunchMode};
+pub use crate::status::control_socket_path;
+use crate::status::{read_buffered_message, read_message, write_message};
+pub use discovery::{discover_or_launch, inspect, FrontendLaunch, LaunchMode};
 pub use lifecycle::{running_frontend, RunningFrontend};
 pub use worker::WorkerAttachment;
 
 use crate::supervision::FrontendOwner;
 use anyhow::{Context, Result};
-use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use std::io::ErrorKind;
-use std::os::unix::fs::FileTypeExt;
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::BufReader;
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::watch;
 use tokio::task::JoinSet;
@@ -29,7 +29,6 @@ const CONTROL_PROTOCOL_VERSION: u32 = 2;
 const START_TIMEOUT: Duration = Duration::from_secs(15);
 const RELOAD_TIMEOUT: Duration = Duration::from_secs(45);
 const RELOAD_CAPABILITY: &str = "config_reload_v1";
-const MESSAGE_LIMIT: u64 = 64 * 1024;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FrontendInfo<S> {
@@ -46,12 +45,10 @@ pub struct FrontendInfo<S> {
   pub args: S,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RuntimeStatus {
-  pub frontend_pid: u32,
-  pub main_worker_id: Option<String>,
-  pub workers: Vec<WorkerStatus>,
+pub type RuntimeStatus = crate::status::RuntimeStatus<WorkerStatus>;
+
+pub async fn runtime_status(config_path: &Path) -> Result<Option<RuntimeStatus>> {
+  crate::status::runtime_status(config_path).await
 }
 
 #[derive(Serialize, Deserialize)]
@@ -90,34 +87,6 @@ enum ControlReply {
   Error { message: String },
 }
 
-async fn write_message<T: Serialize>(stream: &mut UnixStream, message: &T) -> Result<()> {
-  let mut bytes = serde_json::to_vec(message)?;
-  anyhow::ensure!(bytes.len() < MESSAGE_LIMIT as usize, "control message exceeds limit");
-  bytes.push(b'\n');
-  stream.write_all(&bytes).await?;
-  Ok(())
-}
-
-async fn read_message<T: DeserializeOwned>(stream: &mut BufReader<UnixStream>) -> Result<T> {
-  read_buffered_message(stream, &mut Vec::new()).await
-}
-
-async fn read_buffered_message<T: DeserializeOwned>(
-  stream: &mut BufReader<UnixStream>,
-  bytes: &mut Vec<u8>,
-) -> Result<T> {
-  let remaining = MESSAGE_LIMIT.saturating_sub(bytes.len() as u64);
-  let read = stream.take(remaining + 1).read_until(b'\n', bytes).await?;
-  anyhow::ensure!(read > 0, "frontend control connection closed");
-  anyhow::ensure!(
-    bytes.len() as u64 <= MESSAGE_LIMIT && bytes.last() == Some(&b'\n'),
-    "invalid control message length"
-  );
-  let message = serde_json::from_slice(bytes)?;
-  bytes.clear();
-  Ok(message)
-}
-
 async fn read_ab_test_status(path: &Path) -> Result<Option<AbTestStatus>> {
   tokio::time::timeout(Duration::from_secs(1), async {
     let mut stream = UnixStream::connect(path).await?;
@@ -129,55 +98,6 @@ async fn read_ab_test_status(path: &Path) -> Result<Option<AbTestStatus>> {
   })
   .await
   .context("frontend A/B status timed out")?
-}
-
-/// Read the frontend and worker state without loading configuration or creating runtime files.
-pub async fn runtime_status(config_path: &Path) -> Result<Option<RuntimeStatus>> {
-  let Some(dir) = crate::supervision::find_runtime_dir(config_path).context("locate the frontend runtime directory")?
-  else {
-    return Ok(None);
-  };
-  read_runtime_status(&control_socket_path(&dir)).await
-}
-
-async fn read_runtime_status(path: &Path) -> Result<Option<RuntimeStatus>> {
-  let metadata = match tokio::fs::symlink_metadata(path).await {
-    Ok(metadata) => metadata,
-    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-    Err(error) => return Err(error).context("inspect the frontend control socket"),
-  };
-  anyhow::ensure!(
-    metadata.file_type().is_socket(),
-    "frontend control path is not a Unix socket"
-  );
-
-  tokio::time::timeout(Duration::from_secs(2), async {
-    let mut stream = UnixStream::connect(path)
-      .await
-      .context("connect to the frontend control socket")?;
-    let peer = stream
-      .peer_cred()
-      .context("identify the frontend control socket peer")?;
-    write_message(&mut stream, &ControlRequest::RuntimeStatus).await?;
-    let reply = read_message(&mut BufReader::new(stream))
-      .await
-      .context("read the frontend runtime status")?;
-    match reply {
-      ControlReply::RuntimeStatus { report } => {
-        anyhow::ensure!(
-          report.frontend_pid > 0
-            && peer
-              .pid()
-              .is_none_or(|pid| u32::try_from(pid) == Ok(report.frontend_pid)),
-          "frontend runtime status PID does not match its control socket peer"
-        );
-        Ok(Some(report))
-      }
-      _ => anyhow::bail!("invalid frontend runtime status response"),
-    }
-  })
-  .await
-  .context("frontend runtime status timed out")?
 }
 
 /// Ask the running frontend to reload the configuration it started with.

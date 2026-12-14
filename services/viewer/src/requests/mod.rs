@@ -2,6 +2,7 @@ mod cursor;
 mod detail;
 mod list;
 mod llm_summary;
+mod recent;
 mod types;
 mod url_paths;
 
@@ -12,6 +13,7 @@ pub use llm_summary::{
   get_request_llm_message, get_request_llm_summary, get_request_llm_tool_definition, LlmItemDetail, LlmMessageSummary,
   LlmRequestContentSummary, LlmToolDefinitionSummary,
 };
+pub use recent::{recent_requests, RecentRequest};
 pub use types::{
   InvalidRequestPayloadField, LatestRequests, RequestDetail, RequestListOptions, RequestPage, RequestPayload,
   RequestPayloadField, RequestSummary, RequestUrlPath,

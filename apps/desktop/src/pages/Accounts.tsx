@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import { useRef, useState } from "react";
 import {
   ChevronDown,
@@ -21,6 +22,7 @@ import { AddAccount } from "../components/accounts/AddAccount";
 import {
   AccountDetails,
   type AccountDraft,
+  type AccountTab,
 } from "../components/accounts/AccountDetails";
 import "./accounts.css";
 
@@ -35,13 +37,31 @@ function hasChanges(account: AccountSummary, draft?: AccountDraft) {
   );
 }
 
-export function Accounts() {
+export function useAccountDirectory() {
   const accounts = useResource(api.accounts);
+  const [selected, setSelected] = useState<{
+    id: string;
+    tab: AccountTab;
+  } | null>(null);
+  const [message, setMessage] = useState("");
+  function open(id: string, tab: AccountTab) {
+    setMessage("");
+    setSelected({ id, tab });
+  }
+  return { accounts, selected, setSelected, open, message, setMessage };
+}
+export type AccountDirectory = ReturnType<typeof useAccountDirectory>;
+
+export function Accounts({
+  directory_state,
+}: {
+  directory_state: AccountDirectory;
+}) {
+  const { accounts, selected, setSelected, open, message, setMessage } =
+    directory_state;
   const directory = useRef<HTMLDivElement>(null);
-  const [selected, setSelected] = useState("");
   const [adding, setAdding] = useState(false);
   const [working, setWorking] = useState(false);
-  const [message, setMessage] = useState("");
   const [search, setSearch] = useState("");
   const [provider_filter, setProviderFilter] = useState("");
   const [activation_filter, setActivationFilter] = useState<
@@ -60,7 +80,7 @@ export function Accounts() {
         .toLowerCase()
         .includes(search.trim().toLowerCase()),
   );
-  const account = all_accounts.find((item) => item.id === selected);
+  const account = all_accounts.find((item) => item.id === selected?.id);
   const draft_ids = new Set(
     all_accounts
       .filter((item) => hasChanges(item, drafts.get(item.id)))
@@ -83,7 +103,7 @@ export function Accounts() {
         : "saved";
     if (edit) {
       if (edit.action === "remove") {
-        setSelected("");
+        setSelected(null);
         requestAnimationFrame(() =>
           directory.current?.focus({ preventScroll: true }),
         );
@@ -148,7 +168,14 @@ export function Accounts() {
 
   return (
     <div className="accounts-page" ref={directory} tabIndex={-1}>
-      <PageHeading title="Accounts">
+      <PageHeading
+        title="Accounts"
+        description={
+          all_accounts.length
+            ? `${all_accounts.length} ${all_accounts.length === 1 ? "account" : "accounts"} · ${providers.length} ${providers.length === 1 ? "provider" : "providers"}`
+            : undefined
+        }
+      >
         <div className="actions">
           <button
             type="button"
@@ -291,40 +318,41 @@ export function Accounts() {
           total_count={all_accounts.length}
           draft_ids={draft_ids}
           working={working}
-          onOpen={(id) => {
-            setMessage("");
-            setSelected(id);
-          }}
+          onOpen={open}
         />
       )}
-      {account && (
-        <Modal
-          title={account.label || account.id}
-          description={`${account.provider} · ${account.username || account.id}`}
-          class_name="account-panel"
-          return_focus={directory}
-          busy={working}
-          onClose={() => setSelected("")}
-        >
-          <AccountDetails
-            key={account.id}
-            account={account}
-            working={working}
-            message={message}
-            load_error={accounts.error}
-            draft={
-              drafts.get(account.id) ?? {
-                label: account.label ?? "",
-                activation: activationOf(account),
+      {account &&
+        selected &&
+        createPortal(
+          <Modal
+            title={account.label || account.id}
+            description={`${account.provider} · ${account.username || account.id}`}
+            class_name="account-panel"
+            return_focus={directory}
+            busy={working}
+            onClose={() => setSelected(null)}
+          >
+            <AccountDetails
+              key={account.id}
+              initial_tab={selected.tab}
+              account={account}
+              working={working}
+              message={message}
+              load_error={accounts.error}
+              draft={
+                drafts.get(account.id) ?? {
+                  label: account.label ?? "",
+                  activation: activationOf(account),
+                }
               }
-            }
-            onDraftChange={(draft) => updateDraft(account.id, draft)}
-            onSaved={saved}
-            onChecked={accounts.refresh}
-            onBusyChange={setWorking}
-          />
-        </Modal>
-      )}
+              onDraftChange={(draft) => updateDraft(account.id, draft)}
+              onSaved={saved}
+              onChecked={accounts.refresh}
+              onBusyChange={setWorking}
+            />
+          </Modal>,
+          document.body,
+        )}
     </div>
   );
 }

@@ -900,6 +900,54 @@ operation = "translate_compatible"
   .unwrap()
 }
 
+#[tokio::test]
+async fn worker_progress_is_private_to_local_observers() {
+  use super::protocol::{WireContext, PROGRESS_PATH};
+  use base64::Engine;
+  let (plan, service) = mount_config(address(), "/api").into_parts();
+  let states = build_worker_runtime_states(
+    plan,
+    service,
+    &[],
+    Arc::new(AccessStore::disabled()),
+    Arc::new(EventBus::noop()),
+  )
+  .unwrap();
+  let live = Arc::new(LiveRuntime::new(states, 0));
+  let info = live.worker_info("fixture");
+  let prepare = WorkerReload::new(|_| async { unreachable!() });
+  let worker = Worker::start_with(move |path, stopped| {
+    serve_reloadable_worker_with_progress(path, live, info, prepare, || vec!["private"], async {
+      let _ = stopped.await;
+    })
+  })
+  .await;
+
+  let get = || Request::get(PROGRESS_PATH);
+  let response = super::transport::exchange(&worker.path, get().body(Body::empty()).unwrap())
+    .await
+    .unwrap();
+  assert_eq!(response.status(), StatusCode::OK);
+  assert_eq!(to_bytes(response.into_body(), 100).await.unwrap(), r#"["private"]"#);
+
+  let mut context = context();
+  context.origin = RequestOrigin::Api;
+  context.listener_id = "api".into();
+  let wire = WireContext::new(context, PROGRESS_PATH.into());
+  let metadata = base64::engine::general_purpose::STANDARD.encode(serde_json::to_vec(&wire).unwrap());
+  for builder in [
+    get().header(CONTEXT_HEADER, metadata),
+    get().header(CONTEXT_HEADER, ""),
+    Request::post(PROGRESS_PATH),
+  ] {
+    let response = super::transport::exchange(&worker.path, builder.body(Body::empty()).unwrap())
+      .await
+      .unwrap();
+    assert!(response.status().is_client_error());
+  }
+  worker.stop().await;
+}
+
 async fn begin_admitted_request(api: SocketAddr, path: &str) -> TcpStream {
   let mut stream = TcpStream::connect(api).await.unwrap();
   stream.write_all(format!("GET {path}/models HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();

@@ -19,8 +19,6 @@ runtime = [
   "dep:tokn-persistence",
   "dep:tokn-policy",
   "dep:tokn-router",
-  "dep:serde",
-  "dep:serde_json",
   "dep:tracing",
   "dep:uuid",
 ]
@@ -28,6 +26,7 @@ runtime = [
 [dependencies]
 anyhow = { workspace = true }
 futures = { workspace = true, optional = true }
+serde = { workspace = true }
 tokio = { workspace = true }
 tokn-access = { workspace = true, optional = true }
 tokn-config = { workspace = true, features = ["std"], optional = true }
@@ -39,9 +38,11 @@ tokn-router = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]
+http-body-util = { workspace = true }
+hyper = { workspace = true, features = ["client"] }
+hyper-util = { workspace = true }
 libc = { workspace = true }
-serde = { workspace = true, optional = true }
-serde_json = { workspace = true, optional = true }
+serde_json = { workspace = true }
 uuid = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dev-dependencies]

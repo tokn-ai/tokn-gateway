@@ -2,11 +2,9 @@ import {
   useEffect,
   useMemo,
   useRef,
-  useState,
   type CSSProperties,
   type KeyboardEvent,
 } from "react";
-import { ArrowUpRight } from "lucide-react";
 import type { DailyActivity } from "../../lib/types";
 import { activityDayForKey, buildActivityCalendar } from "./activity-calendar";
 
@@ -18,17 +16,19 @@ const number_label = new Intl.NumberFormat();
 
 export function ActivityCalendar({
   rows,
-  onOpenDay,
+  today,
+  selected_day,
+  onSelect,
 }: {
   rows: DailyActivity[];
-  onOpenDay: (day: string) => void;
+  today: string;
+  selected_day: string;
+  onSelect: (day: string) => void;
 }) {
-  const today = new Date().toISOString().slice(0, 10);
   const calendar = useMemo(
     () => buildActivityCalendar(rows, new Date(today)),
     [rows, today],
   );
-  const [selected_day, setSelectedDay] = useState<string>();
   const buttons = useRef<Array<HTMLButtonElement | null>>([]);
   const scroller = useRef<HTMLDivElement>(null);
   const index = calendar.days.findIndex((day) => day.day === selected_day);
@@ -50,7 +50,7 @@ export function ActivityCalendar({
     );
     if (next === null) return;
     event.preventDefault();
-    setSelectedDay(calendar.days[next].day);
+    onSelect(calendar.days[next].day);
     buttons.current[next]?.focus();
   }
 
@@ -125,7 +125,7 @@ export function ActivityCalendar({
                     buttons.current[index] = element;
                   }}
                   onClick={(event) => {
-                    setSelectedDay(day.day);
+                    onSelect(day.day);
                     event.currentTarget.focus();
                   }}
                   onKeyDown={(event) => navigate(event, index)}
@@ -146,15 +146,6 @@ export function ActivityCalendar({
               {selected.requests === 1 ? "request attempt" : "request attempts"}
             </span>
           </span>
-          {selected.requests > 0 && (
-            <button
-              className="activity-open-day"
-              type="button"
-              onClick={() => onOpenDay(selected.day)}
-            >
-              Open day <ArrowUpRight size={13} aria-hidden="true" />
-            </button>
-          )}
         </div>
         {calendar.has_activity && (
           <div className="activity-legend" aria-hidden="true">

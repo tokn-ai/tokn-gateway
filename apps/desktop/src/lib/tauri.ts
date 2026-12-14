@@ -10,6 +10,9 @@ import type {
   GatewayConfiguration,
   GatewayRuntime,
   DailyActivity,
+  StorageSummary,
+  RecordedRequest,
+  LiveSnapshot,
   ConfigDocument,
   ConfigEdit,
   ConfigSection,
@@ -63,5 +66,8 @@ export const api = {
   accounts: () => invoke<AccountSummary[]>("list_accounts"),
   usage: () => invoke<UsageSummary[]>("read_usage"),
   dailyActivity: () => invoke<DailyActivity[]>("read_daily_activity"),
+  storageSummary: () => invoke<StorageSummary>("read_storage_summary"),
+  recentRequests: () => invoke<RecordedRequest[]>("read_recent_requests"),
+  liveRequests: () => invoke<LiveSnapshot | null>("read_live_requests"),
   inspect: <T>(query: InspectQuery) => invoke<T>("inspect_query", { query }),
 };

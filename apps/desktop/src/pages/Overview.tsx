@@ -1,11 +1,16 @@
 import { useState } from "react";
-import { ArrowRight, ChevronDown, LoaderCircle, RefreshCw } from "lucide-react";
+import {
+  ArrowUpRight,
+  ChevronDown,
+  LoaderCircle,
+  RefreshCw,
+} from "lucide-react";
 import { ErrorMessage, number } from "../components/Feedback";
 import { api } from "../lib/tauri";
 import { summarizeUsage } from "../lib/usage";
 import { useResource } from "../lib/useResource";
-import { ActivityCalendar } from "./overview/ActivityCalendar";
-import { activity_day_count } from "./overview/activity-calendar";
+import { RequestHistory } from "./overview/RequestHistory";
+import { earlierDay } from "./overview/trends";
 import "./overview.css";
 
 const usage_metrics = [
@@ -18,91 +23,64 @@ const usage_metrics = [
 const model_preview_count = 5;
 
 export function Overview({
-  onNavigate,
   onOpenDay,
 }: {
-  onNavigate: (page: "inspect") => void;
-  onOpenDay: (day: string) => void;
+  onOpenDay: (day: string, errors_only?: boolean, query?: string) => void;
 }) {
   const activity = useResource(api.dailyActivity);
+  const storage = useResource(api.storageSummary);
   const usage = useResource(api.usage);
   const [show_all_models, setShowAllModels] = useState(false);
-  const refreshing = activity.loading || usage.loading;
+  const [today, setToday] = useState(() =>
+    new Date().toISOString().slice(0, 10),
+  );
+  const [search_previous, setSearchPrevious] = useState(false);
+  const search_day = search_previous ? earlierDay(today, 1) : today;
+  const refreshing = activity.loading || storage.loading || usage.loading;
   const { totals, models } = summarizeUsage(usage.data ?? []);
   const visible_models = show_all_models
     ? models
     : models.slice(0, model_preview_count);
   const usage_loading = usage.loading && !usage.data;
   const usage_unavailable = !usage.data && Boolean(usage.error);
-  const max_requests = models[0]?.requests ?? 0;
 
   return (
     <div className="overview-page">
-      <section aria-labelledby="activity-title">
-        <div className="overview-section-heading">
-          <div>
-            <h1 id="activity-title">Request activity</h1>
-            <p className="usage-period">
-              Recorded model request attempts · Last {activity_day_count} days
-              (UTC)
-            </p>
-          </div>
-          <button
-            className="overview-refresh"
-            type="button"
-            onClick={() => {
-              void activity.refresh();
-              void usage.refresh();
-            }}
-            disabled={refreshing}
-          >
-            <RefreshCw
-              size={14}
-              aria-hidden="true"
-              className={refreshing ? "overview-spinning" : ""}
-            />
-            {refreshing ? "Refreshing…" : "Refresh"}
-          </button>
-        </div>
-        {activity.error && (
-          <ErrorMessage
-            error={`${activity.data ? "Showing previously loaded activity. " : ""}${activity.error}`}
+      <header className="page-heading">
+        <h1>Trends</h1>
+        <button
+          className="overview-refresh"
+          type="button"
+          onClick={() => {
+            setToday(new Date().toISOString().slice(0, 10));
+            void activity.refresh();
+            void storage.refresh();
+            void usage.refresh();
+          }}
+          disabled={refreshing}
+        >
+          <RefreshCw
+            size={14}
+            aria-hidden="true"
+            className={refreshing ? "overview-spinning" : ""}
           />
-        )}
-        {activity.data ? (
-          <ActivityCalendar rows={activity.data} onOpenDay={onOpenDay} />
-        ) : (
-          <div className="activity-card activity-state" role="status">
-            {activity.loading ? (
-              <>
-                <LoaderCircle
-                  size={19}
-                  className="overview-spinning"
-                  aria-hidden="true"
-                />
-                Loading activity…
-              </>
-            ) : (
-              "Request activity is unavailable."
-            )}
-          </div>
-        )}
-      </section>
-
-      <section className="usage-section" aria-labelledby="usage-title">
-        <div className="overview-section-heading">
-          <div>
-            <h2 id="usage-title">Usage</h2>
-            <p className="usage-period">Last 24 hours</p>
-          </div>
-          <button
-            className="overview-activity"
-            type="button"
-            onClick={() => onNavigate("inspect")}
-          >
-            View activity <ArrowRight size={15} aria-hidden="true" />
-          </button>
-        </div>
+          {refreshing ? "Refreshing…" : "Refresh"}
+        </button>
+      </header>
+      <RequestHistory
+        key={today}
+        today={today}
+        rows={activity.data}
+        error={activity.error}
+        storage={storage.data}
+        storage_error={storage.error}
+        onOpenDay={onOpenDay}
+      />
+      <section className="usage-report" aria-labelledby="usage-title">
+        <header className="usage-report-heading">
+          <h2 id="usage-title">Model usage</h2>
+          <span>Last 24 hours</span>
+        </header>
         {usage.error && (
           <ErrorMessage
             error={`${usage.data ? "Showing previously loaded usage. " : ""}${usage.error}`}
@@ -124,11 +102,7 @@ export function Overview({
             </div>
           ))}
         </dl>
-
         <div className="usage-models">
-          <div className="usage-models-heading">
-            <h3>Usage by model</h3>
-          </div>
           {usage_loading ? (
             <div className="usage-placeholder" role="status">
               <LoaderCircle
@@ -152,6 +126,31 @@ export function Overview({
             </div>
           ) : (
             <>
+              <div className="usage-models-heading">
+                <div className="usage-model-split" aria-hidden="true">
+                  {models.map((row, index) => (
+                    <span
+                      key={row.model}
+                      data-color={index % 5}
+                      style={{ flexGrow: row.requests }}
+                    />
+                  ))}
+                </div>
+                <label>
+                  Search model in
+                  <select
+                    value={search_day}
+                    onChange={(event) =>
+                      setSearchPrevious(event.currentTarget.value !== today)
+                    }
+                  >
+                    <option value={today}>Today’s log · UTC</option>
+                    <option value={earlierDay(today, 1)}>
+                      Yesterday’s log · UTC
+                    </option>
+                  </select>
+                </label>
+              </div>
               <div
                 className="usage-table-scroll"
                 role="region"
@@ -166,7 +165,7 @@ export function Overview({
                     <tr>
                       <th scope="col">Model</th>
                       <th scope="col" aria-sort="descending">
-                        Requests
+                        Requests · share
                       </th>
                       <th scope="col">Input tokens</th>
                       <th scope="col">Output tokens</th>
@@ -174,34 +173,52 @@ export function Overview({
                     </tr>
                   </thead>
                   <tbody>
-                    {visible_models.map((row) => (
+                    {visible_models.map((row, index) => (
                       <tr key={row.model}>
                         <th scope="row">
-                          <span className="usage-model-name" title={row.model}>
-                            {row.model || "Unknown model"}
-                          </span>
-                          {row.providers.length > 0 && (
-                            <span
-                              className="usage-model-provider"
-                              title={row.providers.join(" · ")}
-                            >
-                              {row.providers.join(" · ")}
-                            </span>
-                          )}
+                          <div className="usage-model-identity">
+                            <span data-color={index % 5} aria-hidden="true" />
+                            <div>
+                              {row.model ? (
+                                <button
+                                  className="usage-model-name"
+                                  type="button"
+                                  title={`Search for ${row.model} on ${search_day} UTC`}
+                                  aria-label={`Search for ${row.model} on ${search_day} UTC`}
+                                  onClick={() =>
+                                    onOpenDay(search_day, false, row.model)
+                                  }
+                                >
+                                  <span>{row.model}</span>
+                                  <ArrowUpRight size={13} aria-hidden="true" />
+                                </button>
+                              ) : (
+                                "Unknown model"
+                              )}
+                              {row.providers.length > 0 && (
+                                <span
+                                  className="usage-model-provider"
+                                  title={row.providers.join(" · ")}
+                                >
+                                  {row.providers.join(" · ")}
+                                </span>
+                              )}
+                            </div>
+                          </div>
                         </th>
                         <td title={row.requests.toLocaleString()}>
                           <div className="usage-request-count">
-                            <span
-                              className="usage-request-bar"
-                              aria-hidden="true"
-                            >
-                              <span
-                                style={{
-                                  width: `${max_requests ? (row.requests / max_requests) * 100 : 0}%`,
-                                }}
-                              />
-                            </span>
                             <span>{number(row.requests)}</span>
+                            <span>
+                              {totals.requests
+                                ? (
+                                    row.requests / totals.requests
+                                  ).toLocaleString(undefined, {
+                                    style: "percent",
+                                    maximumFractionDigits: 1,
+                                  })
+                                : "—"}
+                            </span>
                           </div>
                         </td>
                         <td title={row.input_tokens.toLocaleString()}>

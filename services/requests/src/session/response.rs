@@ -522,7 +522,9 @@ impl<T: Transport, C: Clock, E: Events> EventStream<T, C, E> {
     self.bytes_streamed = self.bytes_streamed.saturating_add(bytes.len() as u64);
     self.chunks = self.chunks.saturating_add(1);
     let now = self.observer.clock.now();
-    if now.saturating_sub(self.last_progress) >= Duration::from_millis(500) {
+    // Publish the first chunk even when it arrives before the first tick.
+    // The upstream may then pause while the monitor samples this snapshot.
+    if self.chunks == 1 || now.saturating_sub(self.last_progress) >= Duration::from_millis(500) {
       self.last_progress = now;
       self.observer.events.progress(StreamProgress {
         request_id: &self.request_id,

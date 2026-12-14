@@ -31,17 +31,6 @@ function formatTokens(value: number | undefined): string {
   return value === undefined ? "—" : value.toLocaleString();
 }
 
-function formatMilliseconds(value: number | undefined): string {
-  if (value === undefined) {
-    return "—";
-  }
-  if (value < 1_000) {
-    return `${Math.round(value).toLocaleString()} ms`;
-  }
-  const seconds = value / 1_000;
-  return `${seconds >= 10 ? seconds.toFixed(1) : seconds.toFixed(2)} s`;
-}
-
 function formatBytes(value: number): string {
   if (value < 1_000) {
     return `${value} B`;
@@ -232,11 +221,12 @@ export class LlmRequestOverview extends LitElement {
           aria-labelledby="llm-messages-heading"
         >
           <header>
-            <div>
-              <p class="eyebrow">Conversation</p>
-              <h3 id="llm-messages-heading">Messages</h3>
-            </div>
-            <span>${summary.messages.length} items · newest below</span>
+            <h3 id="llm-messages-heading">Messages</h3>
+            <span
+              >${summary.messages.length.toLocaleString()}
+              ${summary.messages.length === 1 ? "item" : "items"} · newest
+              below</span
+            >
           </header>
           <div
             class="llm-message-list"
@@ -251,9 +241,10 @@ export class LlmRequestOverview extends LitElement {
                 : summary.messages.map(
                     (message) => html`
                       <llm-expandable-item
+                        data-role=${message.role}
                         .title=${messageTitle(message)}
                         .meta=${messageMeta(message)}
-                        .preview=${message.preview ?? undefined}
+                        .preview=${message.preview ? message.preview + (message.truncated ? "…" : "") : undefined}
                         .size_label=${formatBytes(message.content_bytes)}
                         .load_url=${this.itemUrl("/api/request-llm-message", message.index)}
                       ></llm-expandable-item>
@@ -263,14 +254,11 @@ export class LlmRequestOverview extends LitElement {
           </div>
         </section>
 
-        <section class="llm-content-panel" aria-labelledby="llm-tools-heading">
-          <header>
-            <div>
-              <p class="eyebrow">Request capabilities</p>
-              <h3 id="llm-tools-heading">Tool definitions</h3>
-            </div>
-            <span>${summary.tool_definitions.length} definitions</span>
-          </header>
+        <details class="llm-tools">
+          <summary>
+            Tool definitions
+            <span>${summary.tool_definitions.length.toLocaleString()}</span>
+          </summary>
           <div class="llm-tool-definition-list">
             ${
               summary.tool_definitions.length === 0
@@ -290,7 +278,7 @@ export class LlmRequestOverview extends LitElement {
                   )
             }
           </div>
-        </section>
+        </details>
       </div>
     `;
   }
@@ -303,196 +291,159 @@ export class LlmRequestOverview extends LitElement {
 
     const ts = numberField(this.request, "ts");
     const cache_percent = cacheReadPercent(overview.usage);
-    const timing_total = overview.latency_ms ?? 0;
-    const first_response_percent =
-      timing_total > 0 && overview.first_response_ms !== undefined
-        ? Math.min(100, (overview.first_response_ms / timing_total) * 100)
-        : 0;
     const pipeline = [overview.pipeline, overview.mode]
       .filter(Boolean)
       .join(" · ");
 
     return html`
       <section class="llm-overview" aria-label="LLM request overview">
-        <section class="llm-route-flow" aria-label="Model request route">
-          <div class="llm-route-step">
-            <span class="eyebrow">Client</span>
-            <strong
-              >${displayValue(overview.client_method)}
-              ${displayPath(overview.client_url)}</strong
-            >
-            <small
-              >Response
-              <span class="status-text ${statusTone(overview.client_status)}"
-                >${statusLabel(overview.client_status)}</span
-              ></small
-            >
-          </div>
-          <span class="llm-route-arrow" aria-hidden="true">→</span>
-          <div class="llm-route-step llm-route-model">
-            <span class="eyebrow">${displayValue(overview.provider_id)}</span>
-            <strong>${displayValue(overview.model)}</strong>
-            <small
-              >${displayValue(overview.endpoint)}${overview.stream === undefined ? "" : overview.stream ? " · streaming" : " · buffered"}</small
-            >
-          </div>
-          <span class="llm-route-arrow" aria-hidden="true">→</span>
-          <div class="llm-route-step">
-            <span class="eyebrow">Provider</span>
-            <strong
-              >${displayValue(overview.provider_method)}
-              ${displayPath(overview.provider_url)}</strong
-            >
-            <small
-              >Response
-              <span class="status-text ${statusTone(overview.provider_status)}"
-                >${statusLabel(overview.provider_status)}</span
-              ></small
-            >
-          </div>
-        </section>
+        ${this.renderContentSummary()}
 
-        <div class="llm-metrics-grid">
-          <section
-            class="llm-metric-panel llm-token-panel"
-            aria-labelledby="llm-token-heading"
-          >
-            <header>
-              <div>
-                <p class="eyebrow">
-                  ${overview.usage.kind ? `${overview.usage.kind} usage` : "Usage"}
-                </p>
-                <h3 id="llm-token-heading">Token usage</h3>
-              </div>
-              ${
-                cache_percent === undefined
-                  ? nothing
-                  : html`<span
-                      >${cache_percent.toFixed(1)}% of input cached</span
-                    >`
-              }
-            </header>
-            <dl class="llm-token-grid">
-              <div class="llm-primary-metric">
-                <dt>Total</dt>
-                <dd>${formatTokens(overview.usage.total_tokens)}</dd>
-              </div>
-              <div>
-                <dt>Input</dt>
-                <dd>${formatTokens(overview.usage.input_tokens)}</dd>
-              </div>
-              <div>
-                <dt>Output</dt>
-                <dd>${formatTokens(overview.usage.output_tokens)}</dd>
-              </div>
-              <div>
-                <dt>Cache read</dt>
-                <dd>${formatTokens(overview.usage.cache_read_tokens)}</dd>
-              </div>
-              ${
-                overview.usage.cache_write_tokens === undefined
-                  ? nothing
-                  : html`<div>
-                      <dt>Cache write</dt>
-                      <dd>
-                        ${formatTokens(overview.usage.cache_write_tokens)}
-                      </dd>
-                    </div>`
-              }
-              <div>
-                <dt>Reasoning</dt>
-                <dd>${formatTokens(overview.usage.reasoning_tokens)}</dd>
-              </div>
-            </dl>
+        <details class="llm-technical">
+          <summary>Request details</summary>
+          <section class="llm-route-flow" aria-label="Model request route">
+            <div class="llm-route-step">
+              <span class="eyebrow">Client</span>
+              <strong
+                >${displayValue(overview.client_method)}
+                ${displayPath(overview.client_url)}</strong
+              >
+              <small
+                >Response
+                <span class="status-text ${statusTone(overview.client_status)}"
+                  >${statusLabel(overview.client_status)}</span
+                ></small
+              >
+            </div>
+            <span class="llm-route-arrow" aria-hidden="true">→</span>
+            <div class="llm-route-step llm-route-model">
+              <span class="eyebrow">${displayValue(overview.provider_id)}</span>
+              <strong>${displayValue(overview.model)}</strong>
+              <small
+                >${displayValue(overview.endpoint)}${overview.stream === undefined ? "" : overview.stream ? " · streaming" : " · buffered"}</small
+              >
+            </div>
+            <span class="llm-route-arrow" aria-hidden="true">→</span>
+            <div class="llm-route-step">
+              <span class="eyebrow">Provider</span>
+              <strong
+                >${displayValue(overview.provider_method)}
+                ${displayPath(overview.provider_url)}</strong
+              >
+              <small
+                >Response
+                <span
+                  class="status-text ${statusTone(overview.provider_status)}"
+                  >${statusLabel(overview.provider_status)}</span
+                ></small
+              >
+            </div>
           </section>
 
-          <section
-            class="llm-metric-panel llm-timing-panel"
-            aria-labelledby="llm-timing-heading"
-          >
-            <header>
-              <div>
-                <p class="eyebrow">Performance</p>
-                <h3 id="llm-timing-heading">Response timing</h3>
-              </div>
-              <span
-                >${overview.stream ? "Streamed" : overview.stream === false ? "Buffered" : "Mode unknown"}</span
-              >
-            </header>
+          <div class="llm-metrics-grid">
+            <section
+              class="llm-metric-panel llm-token-panel"
+              aria-labelledby="llm-token-heading"
+            >
+              <header>
+                <div>
+                  <p class="eyebrow">
+                    ${overview.usage.kind ? `${overview.usage.kind} usage` : "Usage"}
+                  </p>
+                  <h3 id="llm-token-heading">Token usage</h3>
+                </div>
+                ${
+                  cache_percent === undefined
+                    ? nothing
+                    : html`<span
+                        >${cache_percent.toFixed(1)}% of input cached</span
+                      >`
+                }
+              </header>
+              <dl class="llm-token-grid">
+                <div class="llm-primary-metric">
+                  <dt>Total</dt>
+                  <dd>${formatTokens(overview.usage.total_tokens)}</dd>
+                </div>
+                <div>
+                  <dt>Input</dt>
+                  <dd>${formatTokens(overview.usage.input_tokens)}</dd>
+                </div>
+                <div>
+                  <dt>Output</dt>
+                  <dd>${formatTokens(overview.usage.output_tokens)}</dd>
+                </div>
+                <div>
+                  <dt>Cache read</dt>
+                  <dd>${formatTokens(overview.usage.cache_read_tokens)}</dd>
+                </div>
+                ${
+                  overview.usage.cache_write_tokens === undefined
+                    ? nothing
+                    : html`<div>
+                        <dt>Cache write</dt>
+                        <dd>
+                          ${formatTokens(overview.usage.cache_write_tokens)}
+                        </dd>
+                      </div>`
+                }
+                <div>
+                  <dt>Reasoning</dt>
+                  <dd>${formatTokens(overview.usage.reasoning_tokens)}</dd>
+                </div>
+              </dl>
+            </section>
+          </div>
+
+          <dl class="metadata-grid llm-metadata-grid">
             ${
-              overview.latency_ms !== undefined &&
-              overview.first_response_ms !== undefined
+              overview.request_classification
                 ? html`
-                    <div
-                      class="llm-timing-bar"
-                      title="First response ${formatMilliseconds(overview.first_response_ms)} of ${formatMilliseconds(overview.latency_ms)} total"
-                    >
-                      <span style=${`width: ${first_response_percent}%`}></span>
+                    <div>
+                      <dt>Purpose</dt>
+                      <dd>Compaction</dd>
+                    </div>
+                    <div>
+                      <dt>Detection source</dt>
+                      <dd>
+                        ${classificationSourceLabel(overview.request_classification.source)}
+                      </dd>
                     </div>
                   `
                 : nothing
             }
-            <dl class="llm-timing-grid">
-              <div>
-                <dt>First response</dt>
-                <dd>${formatMilliseconds(overview.first_response_ms)}</dd>
-              </div>
-              ${
-                overview.stream && overview.streamed_ms !== undefined
-                  ? html`<div>
+            <div>
+              <dt>Timestamp</dt>
+              <dd>
+                ${ts === undefined ? "—" : formatTimestamp(ts, this.timezone)}
+              </dd>
+            </div>
+            <div>
+              <dt>Storage day</dt>
+              <dd>${this.day}</dd>
+            </div>
+            <div>
+              <dt>Account</dt>
+              <dd title=${displayValue(overview.account_id)}>
+                ${displayValue(overview.account_id)}
+              </dd>
+            </div>
+            ${
+              overview.stream && overview.streamed_ms !== undefined
+                ? html`
+                    <div>
                       <dt>Streaming</dt>
-                      <dd>${formatMilliseconds(overview.streamed_ms)}</dd>
-                    </div>`
-                  : nothing
-              }
-              <div class="llm-primary-metric">
-                <dt>Total</dt>
-                <dd>${formatMilliseconds(overview.latency_ms)}</dd>
-              </div>
-            </dl>
-          </section>
-        </div>
-
-        ${this.renderContentSummary()}
-
-        <dl class="metadata-grid llm-metadata-grid">
-          ${
-            overview.request_classification
-              ? html`
-                  <div>
-                    <dt>Purpose</dt>
-                    <dd>Compaction</dd>
-                  </div>
-                  <div>
-                    <dt>Detection source</dt>
-                    <dd>
-                      ${classificationSourceLabel(overview.request_classification.source)}
-                    </dd>
-                  </div>
-                `
-              : nothing
-          }
-          <div>
-            <dt>Timestamp</dt>
-            <dd>
-              ${ts === undefined ? "—" : formatTimestamp(ts, this.timezone)}
-            </dd>
-          </div>
-          <div>
-            <dt>Storage day</dt>
-            <dd>${this.day}</dd>
-          </div>
-          <div>
-            <dt>Account</dt>
-            <dd title=${displayValue(overview.account_id)}>
-              ${displayValue(overview.account_id)}
-            </dd>
-          </div>
-          <div>
-            <dt>Pipeline</dt>
-            <dd title=${pipeline || "—"}>${pipeline || "—"}</dd>
-          </div>
-        </dl>
+                      <dd>${overview.streamed_ms.toLocaleString()} ms</dd>
+                    </div>
+                  `
+                : nothing
+            }
+            <div>
+              <dt>Pipeline</dt>
+              <dd title=${pipeline || "—"}>${pipeline || "—"}</dd>
+            </div>
+          </dl>
+        </details>
       </section>
     `;
   }

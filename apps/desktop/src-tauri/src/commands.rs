@@ -41,8 +41,7 @@ pub async fn reload_gateway() -> Result<String, String> {
 }
 #[tauri::command]
 pub async fn gateway_runtime_status() -> Result<Option<GatewayRuntime>, String> {
-  let (executable, path) = blocking(|| Ok((gateway::executable()?, config::path()?))).await?;
-  gateway::runtime_status(tokio::process::Command::new(executable), path)
+  gateway::runtime_status(blocking(config::path).await?)
     .await
     .map_err(|error| format!("{error:#}"))
 }
@@ -85,4 +84,25 @@ pub async fn read_usage() -> Result<Vec<data::UsageSummary>, String> {
 #[tauri::command]
 pub async fn read_daily_activity() -> Result<Vec<tokn_viewer::DailyActivity>, String> {
   blocking(data::daily_activity).await
+}
+
+#[tauri::command]
+pub async fn read_storage_summary() -> Result<tokn_viewer::StorageSummary, String> {
+  blocking(data::storage_summary).await
+}
+
+#[tauri::command]
+pub async fn read_recent_requests() -> Result<Vec<tokn_viewer::RecentRequest>, String> {
+  blocking(|| {
+    let dir = config::load()?.persistence().resolve_paths()?.requests_dir;
+    Ok(tokn_viewer::recent_requests(&dir, 50)?)
+  })
+  .await
+}
+
+#[tauri::command]
+pub async fn read_live_requests() -> Result<Option<gateway::LiveSnapshot>, String> {
+  gateway::live_requests(blocking(config::path).await?)
+    .await
+    .map_err(|error| format!("{error:#}"))
 }

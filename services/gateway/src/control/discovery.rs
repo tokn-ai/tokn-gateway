@@ -1,12 +1,13 @@
 use super::{
-  read_message, write_message, ControlReply, ControlRequest, FrontendInfo, CONTROL_PROTOCOL_VERSION, START_TIMEOUT,
+  control_socket_path, read_message, write_message, ControlReply, ControlRequest, FrontendInfo,
+  CONTROL_PROTOCOL_VERSION, START_TIMEOUT,
 };
 use crate::supervision::{self, ParentLease};
 use anyhow::{Context, Result};
 use serde::de::DeserializeOwned;
 use std::fs::OpenOptions;
 use std::future::Future;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::BufReader;
@@ -47,10 +48,6 @@ pub enum LaunchMode {
   ReuseOrLaunch,
   RequireExisting,
   RequireNew,
-}
-
-pub fn control_socket_path(dir: &Path) -> PathBuf {
-  dir.join("frontend.sock")
 }
 
 pub async fn discover_or_launch<S: DeserializeOwned>(

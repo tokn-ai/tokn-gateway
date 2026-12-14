@@ -40,21 +40,25 @@ export class RequestList extends LitElement {
         ${requests.map((request) => {
           const outcome = requestOutcome(request);
           const selected = this.selected_key === requestKey(request);
-          const method = request.inbound_req_method;
-          const path = requestPath(request);
+          const route = [request.inbound_req_method, requestPath(request)]
+            .filter(Boolean)
+            .join(" ");
+          const title = request.model || route;
+          const context =
+            [request.account_id, request.provider_id]
+              .filter(Boolean)
+              .join(" · ") || route;
           return html`
             <li>
               <button
                 type="button"
                 class="request-row ${selected ? "selected" : ""}"
+                data-tone=${outcome.tone}
                 data-request-key=${requestKey(request)}
                 aria-current=${selected ? "true" : "false"}
                 @click=${() => this.selectRequest(request)}
               >
-                <span class="request-route" title=${path}>
-                  ${method ? html`<strong>${method}</strong>` : nothing}
-                  <span>${path}</span>
-                </span>
+                <span class="request-title" title=${route}>${title}</span>
                 <time
                   class="row-time"
                   datetime=${new Date(request.ts).toISOString()}
@@ -62,9 +66,6 @@ export class RequestList extends LitElement {
                   >${formatTimestamp(request.ts, this.timezone, true)}</time
                 >
                 <span class="row-context">
-                  <span class="status ${outcome.tone}" title=${outcome.title}>
-                    ${outcome.label}
-                  </span>
                   ${
                     request.request_classification?.purpose === "compaction"
                       ? html`<span
@@ -74,9 +75,10 @@ export class RequestList extends LitElement {
                         >`
                       : nothing
                   }
-                  ${request.model ? html`<span title=${request.model}>${request.model}</span>` : nothing}
-                  ${request.model && request.provider_id ? html`<span aria-hidden="true">·</span>` : nothing}
-                  ${request.provider_id ? html`<span title=${request.provider_id}>${request.provider_id}</span>` : nothing}
+                  <span title=${context}>${context}</span>
+                </span>
+                <span class="status ${outcome.tone}" title=${outcome.title}>
+                  ${outcome.label}
                 </span>
               </button>
             </li>

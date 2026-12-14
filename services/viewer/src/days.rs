@@ -35,6 +35,23 @@ pub(super) struct DayFile {
 
 pub use tokn_persistence::requests::is_valid_request_day;
 
+pub(super) enum DayFileKind {
+  Live,
+  Archive,
+}
+
+pub(super) fn identify_day_file(path: &Path) -> Option<(&str, DayFileKind)> {
+  let (day, kind) = if let Some(day) = IndexedArchiveFormat::day_from_path(path) {
+    (day, DayFileKind::Archive)
+  } else if ArchiveFormat::from_path(path).is_some() {
+    let stem = path.file_stem()?.to_str()?;
+    (stem.strip_suffix(".db")?, DayFileKind::Archive)
+  } else {
+    (path.file_name()?.to_str()?.strip_suffix(".db")?, DayFileKind::Live)
+  };
+  is_valid_request_day(day).then_some((day, kind))
+}
+
 /// List all request-day databases from newest to oldest with their availability.
 pub fn list_request_days(requests_dir: &Path) -> Result<Vec<RequestDay>> {
   Ok(
@@ -60,26 +77,9 @@ pub(super) fn request_day_files(requests_dir: &Path) -> Result<Vec<DayFile>> {
     if !entry.file_type()?.is_file() {
       continue;
     }
-    let mut path = entry.path();
-    if let Some(day) = IndexedArchiveFormat::day_from_path(&path) {
-      if is_valid_request_day(day) {
-        days.insert(day.to_owned());
-      }
-      continue;
+    if let Some((day, _)) = identify_day_file(&entry.path()) {
+      days.insert(day.to_owned());
     }
-    if ArchiveFormat::from_path(&path).is_some() {
-      path.set_extension("");
-    }
-    if path.extension().is_none_or(|extension| extension != "db") {
-      continue;
-    }
-    let Some(day) = path.file_stem().and_then(|value| value.to_str()) else {
-      continue;
-    };
-    if !is_valid_request_day(day) {
-      continue;
-    }
-    days.insert(day.to_owned());
   }
   Ok(
     days
