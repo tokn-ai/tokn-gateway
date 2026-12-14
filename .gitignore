@@ -11,5 +11,6 @@ __pycache__/
 /bindings/typescript/tokn_sdk.*.node
 /tmp/docker-trials/
 /tmp/docker-agent-tests/
+/artifacts/agent-validation/
 /tmp/release-python/
 /scripts/node_modules/

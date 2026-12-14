@@ -9,6 +9,7 @@ export type AgentTestCase = {
   upstream_model?: string;
   display_name?: string;
   expected_text?: string;
+  reasoning_effort?: "none" | "high";
 };
 
 export type PreparedAgentTest = {
