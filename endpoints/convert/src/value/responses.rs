@@ -77,16 +77,49 @@ pub(crate) fn request_from_chat(mut req: IrRequest) -> Result<Value> {
       req.extras.remove("stream_options");
     }
   }
-  if req.extras.get("reasoning_effort").is_some_and(Value::is_string) {
-    req.extras.remove("enable_thinking");
+  let mut disabled = req.extras.remove("enable_thinking").and_then(|value| value.as_bool()) == Some(false);
+  if let Some(reasoning) = req.reasoning.as_mut().and_then(Value::as_object_mut) {
+    if let Some(mode @ ("enabled" | "adaptive" | "disabled")) = reasoning.get("type").and_then(Value::as_str) {
+      disabled |= mode == "disabled";
+      reasoning.remove("type");
+      reasoning.remove("budget_tokens");
+      reasoning.remove("clear_thinking");
+    }
+    if reasoning.is_empty() {
+      req.reasoning = None;
+    }
   }
-  for tool in &mut req.tools {
+  if disabled && !req.extras.get("reasoning_effort").is_some_and(Value::is_string) {
+    if let Some(reasoning) = req.reasoning.get_or_insert_with(|| json!({})).as_object_mut() {
+      reasoning
+        .entry("effort")
+        .or_insert_with(|| Value::String("none".into()));
+    }
+  }
+  preserve_function_tool_strictness(&mut req.tools);
+  request_to_value(&req)
+}
+
+pub(crate) fn request_from_messages(mut req: IrRequest) -> Result<Value> {
+  let output_config = req.extras.remove("output_config");
+  let effort = if req.reasoning.as_ref().and_then(|thinking| thinking["type"].as_str()) == Some("disabled") {
+    Some("none")
+  } else {
+    output_config.as_ref().and_then(|config| config["effort"].as_str())
+  };
+  req.reasoning = effort.map(|effort| json!({"effort": effort}));
+  req.extras.remove("context_management");
+  preserve_function_tool_strictness(&mut req.tools);
+  request_to_value(&req)
+}
+
+fn preserve_function_tool_strictness(tools: &mut [Value]) {
+  for tool in tools {
     if let Some(function) = tool.get_mut("function").and_then(Value::as_object_mut) {
-      // Preserve the Chat Completions default when Responses applies schema normalization.
+      // Responses can normalize unspecified strictness and make optional arguments required.
       function.entry("strict").or_insert(Value::Bool(false));
     }
   }
-  request_to_value(&req)
 }
 
 pub fn request_to_value(req: &IrRequest) -> Result<Value> {

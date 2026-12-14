@@ -36,10 +36,14 @@ impl Events for Silent {
 }
 
 fn state() -> Shared<ExecutionState> {
+  state_for("openai", "https://backend.example/v1")
+}
+
+fn state_for(driver: &str, base_url: &str) -> Shared<ExecutionState> {
   let config = serde_json::from_value(json!({
     "schema_version":2,
     "defaults":{"provider":{"kind":"fixed","provider":"upstream"}},
-    "providers":{"upstream":{"driver":"openai","base_url":"https://backend.example/v1"}}
+    "providers":{"upstream":{"driver":driver,"base_url":base_url}}
   }))
   .unwrap();
   let rules = tokn_config::v2::compile_execution(&config).unwrap();
@@ -132,7 +136,7 @@ async fn skips_unrepresentable_endpoints_before_selecting_a_fallback() {
     (image, Endpoint::Messages, Endpoint::Responses),
     (document, Endpoint::Responses, Endpoint::Messages),
   ] {
-    let state = state();
+    let state = state_for("opencode-go", "https://backend.example/v1");
     for (binding, endpoint) in state.bindings.iter().zip([incompatible, compatible]) {
       binding.models.with(|models| {
         models.get_mut("model").unwrap().endpoints = Some(vec![endpoint]);
@@ -144,6 +148,15 @@ async fn skips_unrepresentable_endpoints_before_selecting_a_fallback() {
     assert!(matches!(resolved.target, Target::Account { binding: 1, .. }));
     assert_eq!(resolved.endpoint, compatible);
   }
+}
+
+#[test]
+fn inventory_cannot_enable_unsupported_official_openai_endpoints() {
+  let state = state_for("openai", "https://api.openai.com/v1");
+  let binding = &state.bindings[0];
+  assert!(binding.supports("model", Endpoint::Responses));
+  assert!(!binding.supports("model", Endpoint::ChatCompletions));
+  assert!(!binding.supports("model", Endpoint::Messages));
 }
 
 #[tokio::test]

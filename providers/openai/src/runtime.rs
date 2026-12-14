@@ -15,7 +15,7 @@ pub use tokn_core::{account as config, provider, util};
 pub use codex::CodexProvider;
 pub use openai::OpenAiProvider;
 
-use tokn_auth::descriptor::{EndpointSpec, ProviderDescriptor};
+use tokn_auth::descriptor::{EndpointSpec, PathRewrite, ProviderDescriptor};
 use tokn_auth::provider::CredentialFlavor;
 use tokn_core::provider::ProviderTarget;
 
@@ -25,7 +25,7 @@ pub const CODEX_OAUTH_TOKEN_URL: &str = "https://auth.openai.com/oauth/token";
 pub const CODEX_DEVICE_VERIFY_URL: &str = "https://auth.openai.com/codex/device";
 pub const CODEX_DEVICE_REDIRECT_URL: &str = "https://auth.openai.com/deviceauth/callback";
 
-pub static DEFAULT_ENDPOINTS_OPENAI: &[Endpoint] = &[Endpoint::ChatCompletions, Endpoint::Responses];
+pub static DEFAULT_ENDPOINTS_OPENAI: &[Endpoint] = &[Endpoint::Responses];
 pub static DEFAULT_ENDPOINTS_CODEX: &[Endpoint] = &[Endpoint::Responses];
 
 pub(crate) fn openai_operation_url(target: &ProviderTarget, endpoint: Endpoint) -> Result<reqwest::Url> {
@@ -55,23 +55,20 @@ pub static DESCRIPTOR_OPENAI: ProviderDescriptor = ProviderDescriptor {
   hosts: &["api.openai.com"],
   base_url: openai::OPENAI_BASE_URL,
   credentials: &[CredentialFlavor::ApiKey],
-  endpoints: &[
-    EndpointSpec {
-      endpoint: Endpoint::ChatCompletions,
-      method: "POST",
-      path: "/v1/chat/completions",
-      aliases: &[],
-    },
-    EndpointSpec {
-      endpoint: Endpoint::Responses,
-      method: "POST",
-      path: "/v1/responses",
-      aliases: &[],
-    },
-  ],
+  endpoints: &[EndpointSpec {
+    endpoint: Endpoint::Responses,
+    method: "POST",
+    path: "/v1/responses",
+    aliases: &[],
+  }],
   model_endpoint_rules: Some(&[]),
   operation_url: openai_operation_url,
-  rewrites: &[],
+  // The proxy also accepts Chat Completions as an inbound path for translation.
+  rewrites: &[PathRewrite {
+    method: "POST",
+    src: "/v1/chat/completions",
+    path: "/v1/chat/completions",
+  }],
   auth_urls: &[],
   matches_url,
   validate: openai::validate,

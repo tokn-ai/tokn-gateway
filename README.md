@@ -452,7 +452,7 @@ credential kind, for example `OPENAI_API_KEY`, `DEEPSEEK_API_KEY`,
 | id | auth | primary endpoints |
 | --- | --- | --- |
 | `github-copilot` | GitHub OAuth refresh token | chat completions |
-| `openai` | API key | chat completions, responses |
+| `openai` | API key | responses |
 | `codex` | OpenAI refresh token or API key | responses |
 | `opencode-go` | API key | chat completions, responses, messages (model-dependent) |
 | `deepseek` | API key | chat completions, messages |
@@ -462,6 +462,11 @@ credential kind, for example `OPENAI_API_KEY`, `DEEPSEEK_API_KEY`,
 
 Provider ids are canonical config values. Z.ai and Zhipu coding-plan ids use
 coding-plan upstream paths; the non-coding ids use the regular PAAS paths.
+
+Official OpenAI routes use Responses upstream. Managed routes with
+`operation = "translate_compatible"` accept Chat Completions and Messages client
+requests and translate the response back to the requested API. Custom OpenAI-compatible
+base URLs also support native Chat Completions.
 
 Per-account `base_url` can override the provider default. Manual account
 commands write account records to `auth.yaml`; linked agents keep transferred

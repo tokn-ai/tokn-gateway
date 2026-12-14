@@ -49,6 +49,9 @@ pub fn normalise_tool(value: &Value) -> Value {
     if let Some(schema) = obj.get("input_schema") {
       inner.insert("parameters".into(), schema.clone());
     }
+    if let Some(strict) = obj.get("strict") {
+      inner.insert("strict".into(), strict.clone());
+    }
     return json!({ "type": "function", "function": Value::Object(inner) });
   }
 

@@ -333,7 +333,7 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn proxy_provider_resolve_selects_account_for_provider() {
+  async fn proxy_provider_switch_requires_a_native_openai_endpoint() {
     let cfg = RunConfig::builder().with_str(keys::PROVIDER_ID, "openai").build();
     let account = AccountConfig {
       id: "acct-openai".into(),
@@ -365,11 +365,21 @@ mod tests {
     })
     .unwrap();
 
-    let res = ProxyProviderResolve::new(pool)
-      .resolve(&ctx_with(cfg), &fake_extracted())
-      .await
-      .unwrap();
+    let resolve = ProxyProviderResolve::new(pool);
+    let mut ctx = ctx_with(cfg);
+    let rejected = resolve.resolve(&ctx, &fake_extracted()).await.unwrap_err();
+    assert!(matches!(
+      rejected.inner(),
+      RequestsError::NoAccount {
+        endpoint: Endpoint::ChatCompletions,
+        ..
+      }
+    ));
+
+    ctx.request_endpoint = Endpoint::Responses.into();
+    let res = resolve.resolve(&ctx, &fake_extracted()).await.unwrap();
     assert_eq!(res.account_id, "acct-openai");
     assert_eq!(res.provider_id, "openai");
+    assert_eq!(res.route.upstream_endpoint(), Some(Endpoint::Responses));
   }
 }
