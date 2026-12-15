@@ -668,10 +668,21 @@ async fn friendly_request_turns_non_success_status_into_sdk_error() {
     .await
     .expect_err("non-success status should fail");
 
+  assert_eq!(error.account_retry_after(), None);
   assert!(matches!(
     error,
     Error::GenerateResponseStatus { status: 502, body } if body.contains("mock failure")
   ));
+
+  let blocked = client
+    .generate("llama-cpp/mock-model")
+    .prompt("try during cooldown")
+    .send()
+    .await
+    .expect_err("the only eligible account is cooling down");
+  let delay = blocked.account_retry_after().expect("SDK preserves pool cooldown");
+  assert!(!delay.is_zero() && delay <= std::time::Duration::from_secs(60));
+  assert_eq!(mock.requests().len(), 1);
 
   mock.shutdown().await;
 }

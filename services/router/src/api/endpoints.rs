@@ -183,7 +183,7 @@ pub(crate) fn pipeline_error_to_api_error(err: tokn_requests::PipelineError) -> 
     RequestsError::InvalidAccessPolicy => ApiError::internal("invalid API-key provider policy"),
     RequestsError::InvalidRouteRequest { message } => ApiError::bad_request(message.to_string()),
     RequestsError::NoAccount { endpoint, model } => ApiError::not_implemented(endpoint.to_string(), model.to_string()),
-    RequestsError::AccountsUnavailable => ApiError::AccountsUnavailable,
+    RequestsError::AccountsUnavailable { .. } => ApiError::AccountsUnavailable,
     RequestsError::NoProviderAccount { provider_id } => ApiError::not_implemented("provider", provider_id.to_string()),
     RequestsError::UpstreamStatus { status, body } => match StatusCode::from_u16(*status) {
       Ok(status) => ApiError::upstream(status, body.clone()),

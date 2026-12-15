@@ -139,7 +139,7 @@ pub fn configured_routing_transcript() {
   use tokn_accounts::link::portable::{
     link_pool_metadata, link_provider_metadata, BindingMetadata, DestinationMetadata,
   };
-  use tokn_accounts::selection::{select_route, CandidateBinding, RouteSelection, SelectionRequest};
+  use tokn_accounts::selection::{decide_route, CandidateBinding, RouteDecision, RouteSelection, SelectionRequest};
   use tokn_core::{account::AccountConfig, Endpoint};
   use tokn_policy::{DriverId, ProfileId, ProviderId};
 
@@ -250,7 +250,7 @@ pub fn configured_routing_transcript() {
 
   let decide =
     |metadata: &tokn_accounts::link::portable::PoolMetadata, state: &mut PoolState<usize>, now, model: &str| {
-      select_route(
+      decide_route(
         route,
         SelectionRequest {
           model,
@@ -262,19 +262,18 @@ pub fn configured_routing_transcript() {
           .iter()
           .chain(metadata.fallback())
           .map(|&index| (index, &candidates[index])),
-        |ranks| match state.select(now, None, ranks) {
-          Selection::Selected(index) => Some(index),
-          Selection::CoolingDown { .. } | Selection::NoEligible => None,
-        },
+        || now,
+        |ranks| state.select(now, None, &ranks),
       )
       .unwrap()
     };
-  let record = |selection: RouteSelection<usize>| {
+  let record = |decision: RouteDecision<usize>| {
+    assert_eq!(decision.retry_after, None);
     let RouteSelection::Selected {
       binding,
       model,
       endpoint,
-    } = selection
+    } = decision.selection
     else {
       panic!("expected a configured route selection");
     };
@@ -289,8 +288,11 @@ pub fn configured_routing_transcript() {
   transcript.push(record(decide(main_pool, &mut state, at(0), "primary/unlisted")));
   state.record_failure(at(0), &main_pool.fallback()[0]).unwrap();
   assert_eq!(
-    decide(main_pool, &mut state, at(0), "primary/unlisted"),
-    RouteSelection::Unavailable
+    decide(main_pool, &mut state, at(1), "primary/unlisted"),
+    RouteDecision {
+      selection: RouteSelection::Unavailable,
+      retry_after: Some(at(1))
+    }
   );
   transcript.push(record(decide(
     independent_pool,
@@ -299,8 +301,11 @@ pub fn configured_routing_transcript() {
     "primary/unlisted",
   )));
   assert_eq!(
-    decide(main_pool, &mut state, at(0), "outside/unlisted"),
-    RouteSelection::NoAccount
+    decide(main_pool, &mut state, at(1), "outside/unlisted"),
+    RouteDecision {
+      selection: RouteSelection::NoAccount,
+      retry_after: None
+    }
   );
   transcript.push(record(decide(outside_pool, &mut outside, at(0), "outside/unlisted")));
   transcript.push(record(decide(main_pool, &mut state, at(2), "primary/unlisted")));

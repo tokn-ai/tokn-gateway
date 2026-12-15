@@ -94,6 +94,19 @@ pub enum Error {
 pub type Result<T> = core::result::Result<T, Error>;
 
 impl Error {
+  /// Remaining time until the earliest eligible account cooldown expires.
+  ///
+  /// Measured when routing failed. This is advisory, and does not schedule
+  /// another attempt or reflect an upstream HTTP Retry-After header.
+  pub fn account_retry_after(&self) -> Option<core::time::Duration> {
+    let Self::Request { source } = self else {
+      return None;
+    };
+    #[cfg(feature = "std")]
+    let source = source.pipeline()?;
+    source.account_retry_after()
+  }
+
   pub(crate) fn from_execution(error: session::Error, endpoint: Endpoint) -> Self {
     if let ErrorKind::UnknownProfile { profile } = &error.kind {
       return Self::UnknownProfile {

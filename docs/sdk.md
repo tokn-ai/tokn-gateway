@@ -501,15 +501,23 @@ provider/account linking and route selection in `tokn-accounts`:
 - `link::portable` validates provider destinations, account identities, and pool
   membership from the same `ExecutionRules`. Disabled accounts remain valid pool
   references but cannot be selected; provider URLs are owned by v2 configuration.
-- `selection::select_route` handles provider/driver qualification, model families,
+- `selection::decide_route` handles provider/driver qualification, model families,
   capability evidence, operation fallback, provider scores, and access filtering.
   Both adapters pass only the selected pool's bindings to this algorithm. If a
   provider in the pool and route advertises a concrete model, automatic routing
   requires model support even when that provider is unavailable. Endpoint-only
-  matching remains available for unknown IDs.
+  matching remains available for unknown IDs. The simpler `selection::select_route`
+  entry point remains available for callers that only need the selection.
 - `PoolState` owns round-robin, cooldown, fallback tiers, and session affinity.
   The shared state locks each transaction under std and borrows it locally under
   `no_std`, using the selected adapter's monotonic clock.
+
+When all eligible accounts are cooling down, `error.account_retry_after()`
+returns the time remaining until the earliest permitted account can be tried
+again. The duration is measured at resolution time across compatible operations
+and model family members. Access denials, unsupported requests and transport
+errors return `None`. This information is advisory. The gateway keeps its
+existing HTTP 503 response and the SDK keeps its configured retry budget.
 
 Native provider transformations and credential policy are shared. Model
 discovery and cache refresh happen outside request execution; routing parity

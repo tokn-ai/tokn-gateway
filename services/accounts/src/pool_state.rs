@@ -47,6 +47,17 @@ pub enum Selection<K, M> {
   NoEligible,
 }
 
+impl<K, M> Selection<K, M> {
+  /// Adapt the selected key without losing a cooldown or an empty result.
+  pub fn map<T>(self, f: impl FnOnce(K) -> T) -> Selection<T, M> {
+    match self {
+      Self::Selected(key) => Selection::Selected(f(key)),
+      Self::CoolingDown { retry_at } => Selection::CoolingDown { retry_at },
+      Self::NoEligible => Selection::NoEligible,
+    }
+  }
+}
+
 /// Invalid pool construction or a mutation for a key outside this pool.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PoolError<K> {

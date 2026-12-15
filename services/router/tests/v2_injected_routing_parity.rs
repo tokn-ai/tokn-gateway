@@ -172,6 +172,7 @@ struct Expected<'a> {
   requests: &'a [Observation],
   outcome: Outcome,
   sleeps: Option<&'a [Duration]>,
+  account_retry_after: Option<Duration>,
 }
 
 impl<'a> Expected<'a> {
@@ -180,6 +181,7 @@ impl<'a> Expected<'a> {
       requests,
       outcome: Outcome::Response(status),
       sleeps: None,
+      account_retry_after: None,
     }
   }
 
@@ -188,11 +190,17 @@ impl<'a> Expected<'a> {
       requests,
       outcome: Outcome::Failure { stage, recoverable },
       sleeps: None,
+      account_retry_after: None,
     }
   }
 
   fn with_sleeps(mut self, sleeps: &'a [Duration]) -> Self {
     self.sleeps = Some(sleeps);
+    self
+  }
+
+  fn with_cooldown(mut self, remaining: Duration) -> Self {
+    self.account_retry_after = Some(remaining);
     self
   }
 }
@@ -331,6 +339,9 @@ impl Fixture {
       .await
       .unwrap();
     let standard_status = standard.status();
+    if expected.account_retry_after.is_some() {
+      assert!(!standard.headers().contains_key("retry-after"));
+    }
     let standard_body = to_bytes(standard.into_body(), usize::MAX).await.unwrap();
     let injected = self.injected.execute(endpoint, body, options).await;
     match expected.outcome {
@@ -339,10 +350,11 @@ impl Fixture {
         let error = injected.err().expect("injected route must also fail");
         assert_eq!(error.stage, stage);
         assert_eq!(error.recoverable, recoverable);
+        assert_eq!(error.account_retry_after(), expected.account_retry_after);
         if stage == "resolve" && recoverable {
           assert!(matches!(
             error.kind,
-            tokn_requests::session::ErrorKind::AccountsUnavailable
+            tokn_requests::session::ErrorKind::AccountsUnavailable { .. }
           ));
           assert_eq!(standard_status, StatusCode::SERVICE_UNAVAILABLE);
           let body: Value = serde_json::from_slice(&standard_body).unwrap();
@@ -601,9 +613,13 @@ async fn cooldown_blocks_retries_and_fresh_requests_from_reaching_an_unrelated_p
   config["providers"]["beta"] = json!({"driver": "deepseek"});
   config["retry_policies"] = json!({"policy": {"max_retries": 2, "initial_backoff_ms": 1}});
   config["routes"]["managed"]["retry"] = retry_setting("recoverable");
+  // The selected binding's index differs from its position in the input.
+  let mut disabled = account("disabled", "alpha", "active");
+  disabled.enabled = false;
   let fixture = Fixture::new(
     config,
     vec![
+      disabled,
       account("primary", "alpha", "active"),
       account("other", "beta", "active"),
     ],
@@ -619,7 +635,9 @@ async fn cooldown_blocks_retries_and_fresh_requests_from_reaching_an_unrelated_p
         "gpt-4o",
         Endpoint::ChatCompletions,
         Some(session),
-        Expected::failure("resolve", true, sends).with_sleeps(sleeps),
+        Expected::failure("resolve", true, sends)
+          .with_sleeps(sleeps)
+          .with_cooldown(Duration::from_secs(3600) - backoff[0]),
       )
       .await;
   }

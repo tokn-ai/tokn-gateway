@@ -2,6 +2,7 @@ use super::*;
 use crate::driver::Session as _;
 use core::convert::Infallible;
 use serde_json::json;
+use tokn_accounts::selection::CandidateBinding;
 
 struct NoNetwork;
 impl Transport for NoNetwork {

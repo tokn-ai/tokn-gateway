@@ -126,11 +126,9 @@ impl ResolveStage for V2ProxyResolve {
       binding.provider_id() == provider
     }) {
       PoolAcquire::Selected(binding) => binding,
-      PoolAcquire::CoolingDown { .. } => {
-        return Err(PipelineError::recoverable(
-          Stage::Resolve,
-          RequestsError::AccountsUnavailable,
-        ));
+      PoolAcquire::CoolingDown { retry_at } => {
+        let remaining = retry_at.saturating_duration_since(std::time::Instant::now());
+        return Err(PipelineError::accounts_unavailable(Some(remaining)));
       }
       PoolAcquire::NoEligible => {
         return Err(PipelineError::permanent(

@@ -23,6 +23,16 @@ pub enum PoolAcquire {
   NoEligible,
 }
 
+impl From<PoolAcquire> for Selection<Arc<ProviderBinding>, Instant> {
+  fn from(result: PoolAcquire) -> Self {
+    match result {
+      PoolAcquire::Selected(binding) => Self::Selected(binding),
+      PoolAcquire::CoolingDown { retry_at } => Self::CoolingDown { retry_at },
+      PoolAcquire::NoEligible => Self::NoEligible,
+    }
+  }
+}
+
 /// Failures from mutating pool-local selection state.
 #[derive(Debug, Snafu)]
 #[snafu(visibility(pub))]
@@ -743,12 +753,7 @@ mod tests {
     ) {
       let expected = shared.select(now, session, ranks);
       let actual = runtime.acquire_ranks_with_clock(session, ranks, || now);
-      let actual = match actual {
-        PoolAcquire::Selected(binding) => Selection::Selected(binding.key().clone()),
-        PoolAcquire::CoolingDown { retry_at } => Selection::CoolingDown { retry_at },
-        PoolAcquire::NoEligible => Selection::NoEligible,
-      };
-      assert_eq!(actual, expected);
+      assert_eq!(Selection::from(actual).map(|binding| binding.key().clone()), expected);
     }
 
     let affinity = SessionAffinityPlan::new(Duration::from_secs(5), Duration::from_secs(7));

@@ -16,8 +16,8 @@ use serde_json::Value;
 use tokn_accounts::{
   link::portable::{link_pool_metadata, link_provider_metadata, DestinationMetadata},
   native,
-  pool_state::{AffinityPolicy, PoolState, Selection},
-  selection::{select_route, CandidateBinding, RouteSelection, SelectionRequest},
+  pool_state::{AffinityPolicy, PoolState},
+  selection::RouteSelection,
 };
 use tokn_core::content::{MediaKind, ProviderAssetReference};
 use tokn_core::generation::{GenerationOptions, ReasoningEffort};
@@ -43,6 +43,7 @@ mod media;
 mod media_tests;
 mod native_sse;
 mod response;
+mod routing;
 
 pub use continuation::{
   ContinuationError, ContinuationPolicy, ContinuationStatus as ContinuationOutcome, ProviderOrigin, ProviderState,
@@ -65,12 +66,22 @@ pub trait Clock {
 #[derive(Debug)]
 pub enum ErrorKind {
   Other,
-  UnknownProfile { profile: SmolStr },
+  UnknownProfile {
+    profile: SmolStr,
+  },
   InvalidRoute,
-  NoAccount { model: SmolStr },
-  AccountsUnavailable,
+  NoAccount {
+    model: SmolStr,
+  },
+  /// Earliest remaining cooldown at resolution time, independent of replay policy.
+  AccountsUnavailable {
+    retry_after: Option<Duration>,
+  },
   ProviderAccessDenied,
-  UpstreamStatus { status: u16, body: SmolStr },
+  UpstreamStatus {
+    status: u16,
+    body: SmolStr,
+  },
   Stopped,
   Preparation(crate::preparation::PreparationError),
   Continuation(ContinuationError),
@@ -96,6 +107,14 @@ impl Error {
   fn with_kind(mut self, kind: ErrorKind) -> Self {
     self.kind = kind;
     self
+  }
+
+  /// Time remaining on the earliest eligible account cooldown at resolution.
+  pub fn account_retry_after(&self) -> Option<Duration> {
+    match self.kind {
+      ErrorKind::AccountsUnavailable { retry_after } => retry_after,
+      _ => None,
+    }
   }
 }
 impl fmt::Display for Error {
@@ -205,85 +224,6 @@ impl Binding {
       model,
     )
     .with_provider_account_id(self.account.provider_account_id.as_deref())
-  }
-}
-
-impl CandidateBinding for Binding {
-  fn provider_id(&self) -> &ProviderId {
-    &self.provider
-  }
-  fn driver_id(&self) -> &DriverId {
-    &self.driver
-  }
-  fn has_model(&self, model: &str) -> bool {
-    model.is_empty() || self.models.with(|models| models.contains_key(model))
-  }
-  fn supports(&self, model: &str, endpoint: Endpoint) -> bool {
-    self.has_model(model) && self.has_endpoint(model, endpoint)
-  }
-  fn has_endpoint(&self, model: &str, endpoint: Endpoint) -> bool {
-    self
-      .models
-      .with(|models| {
-        models.get(model).and_then(|m| m.endpoints.as_ref()).map(|endpoints| {
-          endpoints.contains(&endpoint) && native::supports_endpoint(self.driver.as_str(), endpoint, &self.base_url)
-        })
-      })
-      .unwrap_or_else(|| native::supports_model_endpoint(self.driver.as_str(), model, endpoint, &self.base_url))
-  }
-}
-
-struct RequestBinding<'a> {
-  binding: &'a Binding,
-  required: Option<&'a ProviderOrigin>,
-  compatible: bool,
-  media: &'a media::Requirements,
-  input: &'a RequestInput,
-}
-
-impl CandidateBinding for RequestBinding<'_> {
-  fn provider_id(&self) -> &ProviderId {
-    self.binding.provider_id()
-  }
-
-  fn driver_id(&self) -> &DriverId {
-    self.binding.driver_id()
-  }
-
-  fn has_model(&self, model: &str) -> bool {
-    self.binding.has_model(model)
-  }
-
-  fn supports(&self, model: &str, endpoint: Endpoint) -> bool {
-    self.matches(model, endpoint) && self.binding.supports(model, endpoint)
-  }
-
-  fn has_endpoint(&self, model: &str, endpoint: Endpoint) -> bool {
-    self.matches(model, endpoint) && self.binding.has_endpoint(model, endpoint)
-  }
-}
-
-impl RequestBinding<'_> {
-  fn matches(&self, model: &str, endpoint: Endpoint) -> bool {
-    self.compatible
-      && self
-        .required
-        .is_none_or(|origin| origin.model == model && origin.endpoint == endpoint)
-      && self.binding.models.with(|models| {
-        models
-          .get(model)
-          .is_none_or(|capabilities| self.media.accepts(capabilities))
-      })
-      && (self.media.is_text_only()
-        || tokn_convert::media::validate_request(
-          self.input.endpoint,
-          endpoint,
-          self
-            .required
-            .and_then(|_| self.input.continuation.as_ref()?.suffix.as_ref())
-            .unwrap_or(&self.input.body),
-        )
-        .is_ok())
   }
 }
 
@@ -409,34 +349,6 @@ impl ExecutionState {
       pool.standard.with(|current| *current = pools.runtime(id).cloned());
     }
   }
-  fn select(&self, pool: &Pool, now: Duration, session: Option<&str>, ranks: &BTreeMap<usize, i32>) -> Option<usize> {
-    #[cfg(feature = "std")]
-    if let Some(standard) = pool.standard.with(|state| state.clone()) {
-      use tokn_accounts::link::{PoolAcquire, ProviderBindingKey};
-      let keyed = ranks
-        .iter()
-        .map(|(&index, &rank)| {
-          let binding = &self.bindings[index];
-          (
-            ProviderBindingKey::new(binding.provider.clone(), binding.account.id.as_str()),
-            rank,
-          )
-        })
-        .collect();
-      return match standard.acquire_ranks(session, &keyed) {
-        PoolAcquire::Selected(selected) => pool.members.iter().copied().find(|&index| {
-          let binding = &self.bindings[index];
-          &ProviderBindingKey::new(binding.provider.clone(), binding.account.id.as_str()) == selected.key()
-        }),
-        PoolAcquire::CoolingDown { .. } | PoolAcquire::NoEligible => None,
-      };
-    }
-    pool.state.with(|state| match state.select(now, session, ranks) {
-      Selection::Selected(index) => Some(index),
-      Selection::CoolingDown { .. } | Selection::NoEligible => None,
-    })
-  }
-
   fn record_feedback(
     &self,
     pool: &AccountPoolId,
@@ -660,96 +572,6 @@ impl<T: Transport, C: Clock, E: Events> Session<T, C, E> {
     };
     let binding = &self.state.bindings[binding];
     binding.continuation_origin(resolved.endpoint, resolved.model.as_str())
-  }
-
-  fn select_continuation_route(
-    &self,
-    route: &RoutePlan,
-    pool: &Pool,
-    extracted: &RequestInterpretation,
-    required: Option<&ProviderOrigin>,
-  ) -> Result<RouteSelection<usize>, Error> {
-    let selection = self.select_route_avoiding(route, pool, extracted, required, &self.transport_failures)?;
-    if selection == RouteSelection::Unavailable && !self.transport_failures.is_empty() {
-      // Allow a retry on the same account when no other eligible binding is healthy.
-      return self.select_route_avoiding(route, pool, extracted, required, &BTreeSet::new());
-    }
-    Ok(selection)
-  }
-
-  fn select_route_avoiding(
-    &self,
-    route: &RoutePlan,
-    pool: &Pool,
-    extracted: &RequestInterpretation,
-    required: Option<&ProviderOrigin>,
-    avoid: &BTreeSet<usize>,
-  ) -> Result<RouteSelection<usize>, Error> {
-    let request = SelectionRequest {
-      model: &extracted.model,
-      endpoint: self.input.endpoint,
-      allowed_providers: self.input.allowed_providers.as_ref(),
-    };
-    let now = self.observer().clock.now();
-    // Keep all bindings visible to discovery. Only filter the eligible ranks
-    // so a transport retry cannot turn a known model into an unknown one.
-    let acquire = |ranks: &BTreeMap<usize, i32>| {
-      let session = extracted.session_id.as_deref();
-      if avoid.is_empty() {
-        return self.state.select(pool, now, session, ranks);
-      }
-      let mut untried = ranks.clone();
-      untried.retain(|index, _| !avoid.contains(index));
-      self.state.select(pool, now, session, &untried)
-    };
-    let media = media::Requirements::from_request(self.input.endpoint, &self.input.body);
-    let known_modalities = pool.members.iter().any(|&index| {
-      self.state.bindings[index].models.with(|models| {
-        models
-          .values()
-          .any(|metadata| metadata.input_modalities.is_some() || metadata.output_modalities.is_some())
-      })
-    });
-    if required.is_none() && media.is_text_only() && self.input.media_assets.is_empty() && !known_modalities {
-      return select_route(
-        route,
-        request,
-        pool.members.iter().map(|&index| (index, &self.state.bindings[index])),
-        acquire,
-      )
-      .map_err(|error| Error::new("resolve", error).with_kind(ErrorKind::InvalidRoute));
-    }
-    let bindings: Vec<_> = pool
-      .members
-      .iter()
-      .map(|&index| {
-        let binding = &self.state.bindings[index];
-        let compatible = required
-          .is_none_or(|origin| binding.continuation_origin(origin.endpoint, origin.model.as_str()) == *origin)
-          && self
-            .input
-            .media_assets
-            .iter()
-            .all(|asset| media::matches_asset(binding, asset));
-        (
-          index,
-          RequestBinding {
-            binding,
-            required,
-            compatible,
-            media: &media,
-            input: &self.input,
-          },
-        )
-      })
-      .collect();
-    select_route(
-      route,
-      request,
-      bindings.iter().map(|(index, binding)| (*index, binding)),
-      acquire,
-    )
-    .map_err(|error| Error::new("resolve", error).with_kind(ErrorKind::InvalidRoute))
   }
 
   fn shape_managed_body(&self, resolved: &Resolved, body: &Value) -> Result<Value, Error> {
@@ -1042,8 +864,8 @@ impl<T: Transport, C: Clock, E: Events> crate::driver::Session for Session<T, C,
       .continuation
       .as_ref()
       .and_then(|request| request.state.as_ref());
-    let mut selection = self.select_continuation_route(route, pool, extracted, required.map(ProviderState::origin))?;
-    let continuation_compatible = required.is_some() && matches!(selection, RouteSelection::Selected { .. });
+    let mut decision = self.select_continuation_route(route, pool, extracted, required.map(ProviderState::origin))?;
+    let continuation_compatible = required.is_some() && matches!(decision.selection, RouteSelection::Selected { .. });
     if let Some(state) = required.filter(|_| !continuation_compatible) {
       if self
         .input
@@ -1065,7 +887,7 @@ impl<T: Transport, C: Clock, E: Events> crate::driver::Session for Session<T, C,
         state
           .validate_restart()
           .map_err(|error| Self::continuation_error("resolve", error))?;
-        selection = self.select_continuation_route(route, pool, extracted, None)?;
+        decision = self.select_continuation_route(route, pool, extracted, None)?;
       } else {
         return Err(Self::continuation_error(
           "resolve",
@@ -1073,7 +895,7 @@ impl<T: Transport, C: Clock, E: Events> crate::driver::Session for Session<T, C,
         ));
       }
     }
-    match selection {
+    match decision.selection {
       RouteSelection::Selected {
         binding,
         model,
@@ -1106,8 +928,11 @@ impl<T: Transport, C: Clock, E: Events> crate::driver::Session for Session<T, C,
         }))
       }
       RouteSelection::Unavailable => {
-        let mut error = Error::new("resolve", "all eligible accounts are temporarily unavailable")
-          .with_kind(ErrorKind::AccountsUnavailable);
+        let mut error = Error::new("resolve", "all eligible accounts are temporarily unavailable").with_kind(
+          ErrorKind::AccountsUnavailable {
+            retry_after: decision.retry_after,
+          },
+        );
         error.recoverable = true;
         Err(error)
       }
