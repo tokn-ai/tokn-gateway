@@ -126,7 +126,13 @@ impl ResolveStage for V2ProxyResolve {
       binding.provider_id() == provider
     }) {
       PoolAcquire::Selected(binding) => binding,
-      PoolAcquire::CoolingDown { .. } | PoolAcquire::NoEligible => {
+      PoolAcquire::CoolingDown { .. } => {
+        return Err(PipelineError::recoverable(
+          Stage::Resolve,
+          RequestsError::AccountsUnavailable,
+        ));
+      }
+      PoolAcquire::NoEligible => {
         return Err(PipelineError::permanent(
           Stage::Resolve,
           RequestsError::NoProviderAccount {

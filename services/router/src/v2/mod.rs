@@ -439,6 +439,7 @@ pub(crate) struct InboundConnectionInfo {
 
 struct ApiRequestContext {
   access: AccessContext,
+  requested_provider: Option<RequestProvider>,
   connection: InboundConnectionInfo,
   rejection: crate::ingress_record::IngressRecorder,
 }
@@ -1620,6 +1621,9 @@ async fn handle(
   let mut config = api
     .run_config_for_method(endpoint, &method)
     .map_err(|error| ApiError::internal(format!("building v2 request context: {error}")))?;
+  if let Some(RequestProvider(provider)) = context.requested_provider {
+    config = config.with_str(tokn_requests::v2::selection::REQUEST_PROVIDER_KEY, provider.as_str());
+  }
   if let Some(providers) = context.access.providers.provider_ids() {
     config = config.with(
       tokn_requests::stages::ACCESS_ALLOWED_PROVIDERS_KEY,

@@ -335,6 +335,11 @@ pub(super) fn request_service(
       input.profile = Some(profile.to_string());
       input.generation_options = config.generation_options().cloned();
       input.allowed_providers = allowed_providers(&config)?;
+      input.requested_provider = config
+        .get_str(super::selection::REQUEST_PROVIDER_KEY)
+        .map(tokn_policy::ProviderId::new)
+        .transpose()
+        .map_err(|error| super::selection::invalid_route_request(error.to_string()))?;
       input.method = request_method(config.request_method())?;
       input.dry_run = matches!(mode, super::BuildMode::DryRun);
       let response = crate::session::Session::new(state, input, transport, clock, events)
@@ -484,6 +489,7 @@ pub fn pipeline_error(error: crate::session::Error, endpoint: tokn_core::Endpoin
     },
     ErrorKind::ProviderAccessDenied => RequestsError::ProviderAccessDenied,
     ErrorKind::NoAccount { model } => RequestsError::NoAccount { endpoint, model },
+    ErrorKind::AccountsUnavailable => RequestsError::AccountsUnavailable,
     ErrorKind::InvalidRoute | ErrorKind::Continuation(_) => {
       RequestsError::InvalidRouteRequest { message: error.message }
     }

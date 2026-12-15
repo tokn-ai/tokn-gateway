@@ -213,16 +213,19 @@ impl<K: Ord + Clone, M: Moment> PoolState<K, M> {
     Ok(())
   }
 
-  /// Record a failure and return this binding's new retry deadline.
+  /// Record a failure and return this binding's retry deadline.
   ///
-  /// Consecutive failures multiply the configured cooldown by 1, 2, 4, 8, 16,
-  /// then 32. The multiplier stays capped at 32. Both duration and timestamp
-  /// addition saturate; elapsed cooldowns do not reset failure history.
+  /// Concurrent attempts that fail during an active cooldown share its
+  /// deadline. A new failure after expiry doubles the delay up to 32 times
+  /// the base. Only success resets the failure history.
   pub fn record_failure(&mut self, now: M, key: &K) -> Result<M, PoolError<K>> {
     let cooldown = self
       .cooldowns
       .get_mut(key)
       .ok_or_else(|| PoolError::UnknownBinding(key.clone()))?;
+    if let Some(retry_at) = cooldown.retry_at.filter(|&retry_at| retry_at > now) {
+      return Ok(retry_at);
+    }
     cooldown.consecutive_failures = cooldown.consecutive_failures.saturating_add(1);
     let duration = cooldown_duration(self.failure_cooldown, cooldown.consecutive_failures);
     let retry_at = now.saturating_add(duration);
@@ -353,27 +356,44 @@ mod tests {
   }
 
   #[test]
+  fn overlapping_failures_share_one_deadline_and_one_backoff_step() {
+    let mut state = PoolState::new(vec!["a"], vec![], time(60), None).unwrap();
+    for millis in [0, 4, 12, 59_999] {
+      assert_eq!(
+        state.record_failure(Duration::from_millis(millis), &"a").unwrap(),
+        time(60)
+      );
+    }
+    let eligible = ranks([("a", 0)]);
+    assert_eq!(
+      state.select(time(59), None, &eligible),
+      Selection::CoolingDown { retry_at: time(60) }
+    );
+    assert_eq!(state.select(time(60), None, &eligible), Selection::Selected("a"));
+    assert_eq!(state.record_failure(time(60), &"a").unwrap(), time(180));
+    assert_eq!(state.record_failure(time(61), &"a").unwrap(), time(180));
+    state.record_success(time(180), None, &"a").unwrap();
+    assert_eq!(state.record_failure(time(181), &"a").unwrap(), time(241));
+  }
+
+  #[test]
   fn earliest_retry_is_global_to_eligible_bindings_in_both_tiers() {
     let mut state = pool(None);
-    for _ in 0..2 {
-      state.record_failure(time(0), &"a").unwrap();
-    }
-    for _ in 0..3 {
-      state.record_failure(time(0), &"b").unwrap();
-    }
     state.record_failure(time(0), &"fallback").unwrap();
+    state.record_failure(time(1), &"a").unwrap();
+    state.record_failure(time(2), &"b").unwrap();
     // The fallback deadline is earlier than either eligible active binding.
     assert_eq!(
-      state.select(time(1), None, &ranks([("a", 0), ("b", 100), ("fallback", -1)])),
+      state.select(time(2), None, &ranks([("a", 0), ("b", 100), ("fallback", -1)])),
       Selection::CoolingDown { retry_at: time(3) }
     );
     // Removing that binding from request eligibility also removes its deadline.
     assert_eq!(
-      state.select(time(1), None, &ranks([("a", 0), ("b", 100)])),
-      Selection::CoolingDown { retry_at: time(6) }
+      state.select(time(2), None, &ranks([("a", 0), ("b", 100)])),
+      Selection::CoolingDown { retry_at: time(4) }
     );
     assert_eq!(
-      state.select(time(1), None, &ranks([("unknown", 0)])),
+      state.select(time(2), None, &ranks([("unknown", 0)])),
       Selection::NoEligible
     );
   }
@@ -445,8 +465,8 @@ mod tests {
     let eligible = ranks([("a", 100), ("b", 0)]);
     state.record_success(time(0), Some("session"), &"b").unwrap();
     state.record_failure(time(1), &"b").unwrap();
-    state.record_failure(time(2), &"b").unwrap();
-    assert_eq!(state.record_failure(time(3), &"b").unwrap(), time(15));
+    state.record_failure(time(4), &"b").unwrap();
+    assert_eq!(state.record_failure(time(10), &"b").unwrap(), time(22));
     state.record_success(time(11), Some("session"), &"b").unwrap();
     assert_eq!(
       state.select(time(20), Some("session"), &eligible),

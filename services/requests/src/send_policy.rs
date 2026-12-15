@@ -37,12 +37,17 @@ impl ResponsePolicy {
   }
 }
 
-/// The send result needed to update a selected account's health. Transport
-/// adapters supply recoverability using their own concrete error types.
+/// The send result used for account feedback. A received status remains a
+/// response even when the adapter returns it as a pipeline error.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SendOutcome {
-  Response { status: u16 },
-  Failure { recoverable: bool },
+  Response {
+    status: u16,
+  },
+  /// No response status was received. Recoverability only controls replay.
+  Failure {
+    recoverable: bool,
+  },
 }
 
 /// Update to apply to a selected account after its send completes.
@@ -67,8 +72,7 @@ pub enum AccountFeedbackPolicy {
 impl AccountFeedbackPolicy {
   pub const fn feedback(self, outcome: SendOutcome) -> AccountFeedback {
     match outcome {
-      SendOutcome::Failure { recoverable: true } => AccountFeedback::Failure,
-      SendOutcome::Failure { recoverable: false } => AccountFeedback::None,
+      SendOutcome::Failure { .. } => AccountFeedback::None,
       SendOutcome::Response { status } => match self {
         Self::Api => match classify_status(status) {
           StatusDisposition::Success => AccountFeedback::Success,
@@ -192,11 +196,11 @@ mod tests {
   }
 
   #[test]
-  fn failure_feedback_uses_adapter_recoverability() {
+  fn transport_failures_leave_account_health_unchanged() {
     for policy in [AccountFeedbackPolicy::Api, AccountFeedbackPolicy::ForwardProxy] {
       assert_eq!(
         policy.feedback(SendOutcome::Failure { recoverable: true }),
-        AccountFeedback::Failure
+        AccountFeedback::None
       );
       assert_eq!(
         policy.feedback(SendOutcome::Failure { recoverable: false }),

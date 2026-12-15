@@ -221,9 +221,18 @@ impl Fixture {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let upstream = tokio::spawn(async move { axum::serve(listener, upstream_app).await.unwrap() });
+    // Mirror the gateway's initial discovery for each configured driver.
+    let mut models = BTreeMap::new();
     for provider in ["alpha", "beta"] {
+      let driver = config["providers"][provider]["driver"].as_str().unwrap_or("openai");
+      let ids: BTreeSet<SmolStr> = tokn_catalogue::default_models_for(driver)
+        .into_iter()
+        .map(|model| SmolStr::new(model.id))
+        .collect();
+      assert_eq!(ids.contains("gpt-4o"), driver == "openai");
+      models.insert(ProviderId::new(provider).unwrap(), ids);
       config["providers"][provider] = json!({
-        "driver": "openai",
+        "driver": driver,
         "base_url": format!("http://{address}/{provider}/v1")
       });
     }
@@ -240,17 +249,6 @@ impl Fixture {
     .unwrap()
     .pop()
     .unwrap();
-    // Standard OpenAI drivers initialize discovery from this same catalogue.
-    // No model refresh task runs, so the two inventory snapshots stay equal.
-    let models: BTreeSet<SmolStr> = tokn_catalogue::default_models_for("openai")
-      .into_iter()
-      .map(|model| SmolStr::new(model.id))
-      .collect();
-    assert!(models.contains("gpt-4o"));
-    let models = BTreeMap::from([
-      (ProviderId::new("alpha").unwrap(), models.clone()),
-      (ProviderId::new("beta").unwrap(), models),
-    ]);
     let injected_capture = Rc::new(RefCell::new(Capture::new(statuses)));
     let sleeps = Rc::default();
     let injected = BorrowedSession::with_models(
@@ -341,6 +339,16 @@ impl Fixture {
         let error = injected.err().expect("injected route must also fail");
         assert_eq!(error.stage, stage);
         assert_eq!(error.recoverable, recoverable);
+        if stage == "resolve" && recoverable {
+          assert!(matches!(
+            error.kind,
+            tokn_requests::session::ErrorKind::AccountsUnavailable
+          ));
+          assert_eq!(standard_status, StatusCode::SERVICE_UNAVAILABLE);
+          let body: Value = serde_json::from_slice(&standard_body).unwrap();
+          assert_eq!(body["error"]["type"], "service_unavailable");
+          assert_eq!(body["error"]["code"], 503);
+        }
       }
       Outcome::Response(status) => {
         assert_eq!(
@@ -579,6 +587,42 @@ async fn fixed_provider_account_relay_keeps_unknown_model_and_account_filter() {
       )],
     )
     .await;
+}
+
+#[tokio::test]
+async fn cooldown_blocks_retries_and_fresh_requests_from_reaching_an_unrelated_provider() {
+  let mut config = config();
+  add_route(
+    &mut config,
+    "managed",
+    json!({"kind": "capability"}),
+    "translate_compatible",
+  );
+  config["providers"]["beta"] = json!({"driver": "deepseek"});
+  config["retry_policies"] = json!({"policy": {"max_retries": 2, "initial_backoff_ms": 1}});
+  config["routes"]["managed"]["retry"] = retry_setting("recoverable");
+  let fixture = Fixture::new(
+    config,
+    vec![
+      account("primary", "alpha", "active"),
+      account("other", "beta", "active"),
+    ],
+    &[502],
+  )
+  .await;
+  let initial = [chat_observation("primary")];
+  let backoff = [Duration::from_millis(1)];
+  for (session, sends, sleeps) in [("retry", initial.as_slice(), backoff.as_slice()), ("fresh", &[], &[])] {
+    fixture
+      .assert_outcome(
+        "managed",
+        "gpt-4o",
+        Endpoint::ChatCompletions,
+        Some(session),
+        Expected::failure("resolve", true, sends).with_sleeps(sleeps),
+      )
+      .await;
+  }
 }
 
 #[tokio::test]

@@ -65,6 +65,10 @@ pub enum Error {
   #[snafu(display("no configured account supports endpoint '{endpoint}' for model '{model}'"))]
   NotImplemented { endpoint: String, model: String },
 
+  /// A compatible account exists but cannot serve this request yet.
+  #[snafu(display("all eligible accounts are temporarily unavailable"))]
+  AccountsUnavailable,
+
   /// A supplied `x-session-id` was known but its in-memory binding expired.
   /// Maps to 410 so clients replay with a fresh session id.
   #[snafu(display("session expired"))]
@@ -152,6 +156,7 @@ impl Error {
       Error::UnsupportedMediaType { .. } => StatusCode::UNSUPPORTED_MEDIA_TYPE,
       Error::Upstream { status, .. } => *status,
       Error::NotImplemented { .. } => StatusCode::NOT_IMPLEMENTED,
+      Error::AccountsUnavailable => StatusCode::SERVICE_UNAVAILABLE,
       Error::SessionExpired { .. } => StatusCode::GONE,
       Error::BadGateway { .. } => StatusCode::BAD_GATEWAY,
       Error::Internal { .. } => StatusCode::INTERNAL_SERVER_ERROR,
@@ -168,6 +173,7 @@ impl Error {
       Error::UnsupportedMediaType { .. } => "unsupported_media_type",
       Error::Upstream { .. } => "upstream_error",
       Error::NotImplemented { .. } => "not_implemented_error",
+      Error::AccountsUnavailable => "service_unavailable",
       Error::SessionExpired { .. } => "session_expired",
       Error::BadGateway { .. } => "bad_gateway",
       Error::Internal { .. } => "internal_error",
@@ -191,6 +197,7 @@ impl Error {
       Error::NotImplemented { endpoint, model } => {
         format!("no configured account supports endpoint '{endpoint}' for model '{model}'")
       }
+      Error::AccountsUnavailable => self.to_string(),
       Error::SessionExpired { .. } => "session expired".into(),
       Error::BadGateway { message } => message.clone(),
       Error::Internal { message } => message.clone(),
