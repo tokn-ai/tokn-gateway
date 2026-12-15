@@ -290,19 +290,18 @@ impl Drop for StandardEvents {
 pub(super) fn request_service(
   state: Arc<crate::session::ExecutionState>,
   profile: tokn_policy::ProfileId,
-  providers: &tokn_accounts::link::ProviderGraph,
+  metadata: super::StandardMetadata,
   http: &super::HttpClients,
   events: Arc<EventBus>,
   mode: super::BuildMode,
 ) -> crate::RequestService {
-  let bindings: Arc<[_]> = providers.bindings().cloned().collect();
   let managed = http.managed.clone();
   let opaque = http.opaque.clone();
   let clock = TokioRuntime::new();
   crate::RequestService::new(tower::service_fn(move |request: crate::ExecutionRequest| {
     let state = state.clone();
     let profile = profile.clone();
-    let bindings = bindings.clone();
+    let metadata = metadata.clone();
     let transport = ReqwestExchange::with_clients(managed.clone(), opaque.clone());
     let clock = clock.clone();
     let events = StandardEvents::new(events.clone());
@@ -316,7 +315,7 @@ pub(super) fn request_service(
           },
         )
       })?;
-      refresh_models(&state, &bindings);
+      metadata.refresh(&state);
       // Opaque gateway admission can retain only the decoded bytes. Parse the
       // inspection copy here while leaving the original wire payload intact.
       let body = if inbound.body_json.is_null() {

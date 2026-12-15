@@ -337,27 +337,29 @@ impl PoolLookup<'_> {
         }
         ranks
       };
-      #[cfg(feature = "std")]
-      if let Some(runtime) = self.pool.standard.with(|pool| pool.clone()) {
-        return decide_route(
+      match &self.pool.backend {
+        #[cfg(feature = "std")]
+        PoolBackend::Standard(runtime) => decide_route(
           self.route,
           self.request,
           bindings.clone(),
           std::time::Instant::now,
-          |ranks| self.acquire_linked(&runtime, untried(ranks)),
-        );
+          |ranks| self.acquire_linked(runtime, untried(ranks)),
+        ),
+        PoolBackend::Portable(state) => {
+          let now = clock.now();
+          decide_route(
+            self.route,
+            self.request,
+            bindings.clone(),
+            || clock.now(),
+            |ranks| {
+              let ranks = untried(ranks);
+              state.with(|pool| pool.select(now, self.session, &ranks))
+            },
+          )
+        }
       }
-      let now = clock.now();
-      decide_route(
-        self.route,
-        self.request,
-        bindings.clone(),
-        || clock.now(),
-        |ranks| {
-          let ranks = untried(ranks);
-          self.pool.state.with(|pool| pool.select(now, self.session, &ranks))
-        },
-      )
     };
     let invalid = |error| Error::new("resolve", error).with_kind(ErrorKind::InvalidRoute);
     let decision = select(self.transport_failures).map_err(invalid)?;
@@ -376,8 +378,8 @@ impl PoolLookup<'_> {
   ) -> tokn_accounts::pool_state::Selection<usize, std::time::Instant> {
     use tokn_accounts::{link::ProviderBindingKey, pool_state::Selection};
     let keyed = ranks
-      .iter()
-      .map(|(&index, &rank)| {
+      .into_iter()
+      .map(|(index, rank)| {
         let binding = &self.bindings[index];
         (
           ProviderBindingKey::new(binding.provider.clone(), binding.account.id.as_str()),
@@ -385,17 +387,6 @@ impl PoolLookup<'_> {
         )
       })
       .collect();
-    Selection::from(runtime.acquire_ranks(self.session, &keyed)).map(|selected| {
-      // The runtime can only return a key from the supplied ranks. Account
-      // input order may differ from binding indexes when accounts are disabled.
-      ranks
-        .keys()
-        .copied()
-        .find(|&index| {
-          let binding = &self.bindings[index];
-          &binding.provider == selected.provider_id() && binding.account.id == selected.account_id()
-        })
-        .expect("pool selected a ranked binding")
-    })
+    Selection::from(runtime.acquire_ranks(self.session, &keyed)).map(|selected| selected.binding_index())
   }
 }

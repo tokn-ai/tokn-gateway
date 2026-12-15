@@ -391,6 +391,19 @@ acquired for a request. `Services` bundles that exchange, clock, and event sink.
 std response or local borrowed response. It performs no request orchestration.
 The SDK does not depend on the HTTP gateway crate.
 
+The file-backed SDK and the gateway both build a
+`tokn_requests::v2::PreparedExecution` for each configuration generation.
+It links each provider and account pool once. API profiles and proxy relays
+using the same pool share round-robin order, session affinity and cooldowns.
+Reload creates a new generation while existing requests keep their original
+pool handles. Embedded clients can still use `ExecutionState::with_models`
+with their own transport and clock.
+
+For low-level Rust integrations, call `PreparedExecution::new` and then
+`prepared.api_profile(...)` in place of `ExecutionState::use_standard_pools`
+and the standalone `build_api_profile`. This keeps profiles and bindings
+from the same generation together.
+
 ```text
 Client<P>
   ├─ active snapshot → ExecutionState

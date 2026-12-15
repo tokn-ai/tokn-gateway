@@ -19,6 +19,143 @@ struct CapturedRequest {
 }
 
 #[tokio::test]
+async fn api_and_proxy_share_only_their_generation_of_a_profile_pool() {
+  use std::sync::Mutex;
+  use std::time::Duration;
+  use tokn_core::request_event::RoutingOutcome;
+
+  let calls = Arc::new(Mutex::new(Vec::<String>::new()));
+  let seen = calls.clone();
+  let upstream = Router::new().route(
+    "/{*path}",
+    any(move |headers: HeaderMap| {
+      let seen = seen.clone();
+      async move {
+        let mut seen = seen.lock().unwrap();
+        seen.push(headers["authorization"].to_str().unwrap().to_owned());
+        let status = match seen.len() {
+          3 => StatusCode::TOO_MANY_REQUESTS,
+          4 => StatusCode::BAD_GATEWAY,
+          _ => StatusCode::OK,
+        };
+        (status, axum::Json(serde_json::json!({"id":"test"})))
+      }
+    }),
+  );
+  let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let addr = server.local_addr().unwrap();
+  let upstream_task = tokio::spawn(async move { axum::serve(server, upstream).await.unwrap() });
+  let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let proxy = listener.local_addr().unwrap();
+  let config = format!(
+    r#"
+schema_version = 2
+[listeners.api]
+kind = "llm_api"
+bind = "127.0.0.1:4141"
+client_auth = "none"
+[listeners.proxy]
+kind = "forward_proxy"
+bind = "{proxy}"
+client_auth = "none"
+default_http_action = {{ kind = "route", profile = "shared" }}
+default_connect = "reject"
+[profiles.shared]
+route = "relay"
+binding = {{ endpoints = ["responses"] }}
+account_pool = {{ session_ttl_secs = 3600, failure_cooldown_secs = 3600 }}
+[routes.relay]
+kind = "relay"
+destination = {{ kind = "fixed_provider", provider = "local" }}
+credentials = {{ kind = "account_pool" }}
+[providers.local]
+driver = "openai"
+base_url = "http://{addr}/v1"
+"#
+  );
+  let plan = tokn_config::v2::parse(&config, Path::new("shared-runtime.toml")).unwrap();
+  // Sorted keys, account positions and enabled binding indices all differ.
+  let mut accounts = ["disabled", "z", "a"].map(|id| account_with_credentials(id, id));
+  accounts[0].enabled = false;
+  let events = Arc::new(EventBus::new(128));
+  let mut rx = events.subscribe();
+  let build = || {
+    tokn_router::v2::build_runtime_states(
+      plan.clone(),
+      &accounts,
+      Arc::new(AccessStore::disabled()),
+      events.clone(),
+    )
+    .unwrap()
+  };
+  let mut states = build();
+  let app = tokn_router::v2::router(states.llm_api.pop().unwrap());
+  let (stop, stopped) = tokio::sync::oneshot::channel();
+  let proxy_task = tokio::spawn(tokn_router::v2::serve_bound_forward_proxy(
+    states.forward_proxy.pop().unwrap(),
+    listener,
+    async {
+      stopped.await.unwrap();
+    },
+  ));
+  let client = reqwest::Client::builder()
+    .proxy(reqwest::Proxy::all(format!("http://{proxy}")).unwrap())
+    .timeout(Duration::from_secs(5))
+    .build()
+    .unwrap();
+  let via_proxy = |session: &str| {
+    client
+      .post(format!("http://{addr}/v1/responses"))
+      .header("x-session-id", session)
+      .body("{}")
+      .send()
+  };
+  let via_api = |session: &str| {
+    Request::post("/shared/v1/responses")
+      .header("content-type", "application/json")
+      .header("x-session-id", session)
+      .body(Body::from(r#"{"model":"gpt-4o","input":"ping"}"#))
+      .unwrap()
+  };
+
+  // A successful proxy send pins z for the next API call. Each path then
+  // cools one account, making the next proxy request fail locally.
+  assert_eq!(via_proxy("sticky").await.unwrap().status(), StatusCode::OK);
+  assert_eq!(
+    app.clone().oneshot(via_api("sticky")).await.unwrap().status(),
+    StatusCode::OK
+  );
+  assert_eq!(
+    via_proxy("fresh").await.unwrap().status(),
+    StatusCode::TOO_MANY_REQUESTS
+  );
+  assert_eq!(
+    app.oneshot(via_api("other")).await.unwrap().status(),
+    StatusCode::BAD_GATEWAY
+  );
+  assert_eq!(
+    via_proxy("blocked").await.unwrap().status(),
+    StatusCode::SERVICE_UNAVAILABLE
+  );
+  assert_eq!(*calls.lock().unwrap(), ["Bearer z", "Bearer z", "Bearer a", "Bearer z"]);
+  assert!(std::iter::from_fn(|| rx.try_recv().ok()).any(|event| {
+    let Event::Requests(request) = &*event else { return false };
+    let RequestEventPayload::Record(RecordEvent::Routing(record)) = &request.payload else { return false };
+    matches!(&record.routing, RoutingOutcome::CoolingDown { cause: Some(cause), .. } if cause.status == 429 && cause.provider_id == "local")
+  }));
+  let replacement = tokn_router::v2::router(build().llm_api.pop().unwrap());
+  assert_eq!(
+    replacement.oneshot(via_api("new")).await.unwrap().status(),
+    StatusCode::OK
+  );
+  assert_eq!(calls.lock().unwrap().last().unwrap(), "Bearer z");
+  drop(client);
+  stop.send(()).unwrap();
+  proxy_task.await.unwrap().unwrap();
+  upstream_task.abort();
+}
+
+#[tokio::test]
 async fn custom_codex_client_relays_prioritize_compaction_on_api_and_proxy() {
   let (capture_tx, mut capture_rx) = tokio::sync::mpsc::channel(2);
   let upstream = Router::new()

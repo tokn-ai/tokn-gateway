@@ -2,18 +2,18 @@ use crate::api::error::ApiError;
 use futures_util::{stream, StreamExt};
 use parking_lot::RwLock;
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Mutex;
 use tokn_access::AccessContext;
-use tokn_accounts::link::{LinkedAccountPools, ProviderBinding, ProviderBindingKey, ProviderGraph};
-use tokn_accounts::registry::Registry;
+use tokn_accounts::link::{ProviderBinding, ProviderBindingKey};
 use tokn_core::provider::{ModelCache, ModelInfo, Provider};
 use tokn_policy::{
-  GatewayPlan, ModelSelector, ProfileId, ProviderId, ProviderSelector, QualificationNamespace, RelayCredentials,
-  RelayDestination, RoutePlan,
+  ModelSelector, ProfileId, ProviderId, ProviderSelector, QualificationNamespace, RelayCredentials, RelayDestination,
+  RoutePlan,
 };
+use tokn_requests::v2::PreparedExecution;
 use tracing::{debug, warn};
 
 const MODEL_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -55,14 +55,10 @@ struct ProfileProvider {
 }
 
 impl DiscoveryRuntime {
-  pub(super) fn new(
-    plan: &GatewayPlan,
-    providers: &ProviderGraph,
-    pools: &LinkedAccountPools,
-    registry: &Registry,
-    http: reqwest::Client,
-    reachable_profiles: &BTreeSet<ProfileId>,
-  ) -> anyhow::Result<Self> {
+  pub(super) fn new(prepared: &PreparedExecution, http: reqwest::Client) -> anyhow::Result<Self> {
+    let plan = prepared.rules();
+    let providers = prepared.providers();
+    let pools = prepared.pools();
     let mut bindings_by_provider = BTreeMap::<ProviderId, Vec<Arc<ProviderBinding>>>::new();
     for binding in providers.bindings() {
       bindings_by_provider
@@ -73,17 +69,7 @@ impl DiscoveryRuntime {
 
     let mut metadata = BTreeMap::new();
     for (provider_id, destination) in providers.destinations() {
-      let provider_plan = plan
-        .provider(provider_id)
-        .ok_or_else(|| anyhow::anyhow!("linked provider '{provider_id}' is missing from the compiled plan"))?;
-      let descriptor = registry
-        .resolve_provider_descriptor(provider_id.as_str(), provider_plan.driver().as_str())
-        .ok_or_else(|| {
-          anyhow::anyhow!(
-            "linked provider '{provider_id}' references missing driver '{}'",
-            provider_plan.driver()
-          )
-        })?;
+      let descriptor = destination.descriptor();
       let first_binding = bindings_by_provider
         .get(provider_id)
         .and_then(|bindings| bindings.first());
@@ -93,11 +79,11 @@ impl DiscoveryRuntime {
         .unwrap_or(Value::Null);
       let models = first_binding
         .map(|binding| binding.driver().info().default_models.clone())
-        .unwrap_or_else(|| catalogue_models(provider_id, provider_plan.driver().as_str()));
+        .unwrap_or_else(|| catalogue_models(provider_id, destination.driver_id().as_str()));
       metadata.insert(
         provider_id.clone(),
         ProviderMetadata {
-          driver_id: provider_plan.driver().to_string(),
+          driver_id: destination.driver_id().to_string(),
           display_name: descriptor.display_name,
           upstream_url: destination.target().base_url().to_string(),
           auth_kind,
@@ -113,10 +99,7 @@ impl DiscoveryRuntime {
     }
 
     let mut profiles = BTreeMap::new();
-    for profile_id in reachable_profiles {
-      let profile = plan
-        .profile(profile_id)
-        .ok_or_else(|| anyhow::anyhow!("reachable profile '{profile_id}' is missing from the compiled plan"))?;
+    for (profile_id, profile) in plan.profiles() {
       let route = plan.route(profile.route()).ok_or_else(|| {
         anyhow::anyhow!(
           "reachable profile '{profile_id}' references missing route '{}'",
@@ -133,7 +116,8 @@ impl DiscoveryRuntime {
             .account_pool()
             .ok_or_else(|| anyhow::anyhow!("profile '{profile_id}' has no account pool"))?;
           let pool = pools
-            .pool(pool_id)
+            .runtime(pool_id)
+            .map(|runtime| runtime.pool())
             .ok_or_else(|| anyhow::anyhow!("profile '{profile_id}' references missing account pool '{}'", pool_id))?;
           let qualified = match managed.target().model() {
             ModelSelector::Qualified { namespace } => Some(*namespace),
@@ -174,7 +158,8 @@ impl DiscoveryRuntime {
                 .account_pool()
                 .ok_or_else(|| anyhow::anyhow!("profile '{profile_id}' has no account pool"))?;
               let pool = pools
-                .pool(pool_id)
+                .runtime(pool_id)
+                .map(|runtime| runtime.pool())
                 .ok_or_else(|| anyhow::anyhow!("profile '{profile_id}' references missing account pool '{pool_id}'"))?;
               for account in pool.active().iter().chain(pool.fallback()) {
                 let binding = account.binding();

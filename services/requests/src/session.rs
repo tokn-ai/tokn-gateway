@@ -14,7 +14,7 @@ use alloc::{
 use core::{fmt, time::Duration};
 use serde_json::Value;
 use tokn_accounts::{
-  link::portable::{link_pool_metadata, link_provider_metadata, DestinationMetadata},
+  link::portable::{link_pool_metadata, link_provider_metadata, DestinationMetadata, ProviderMetadataGraph},
   native,
   pool_state::{AffinityPolicy, PoolState},
   selection::RouteSelection,
@@ -198,13 +198,19 @@ impl CredentialState {
 }
 struct Pool {
   members: Vec<usize>,
-  state: StateCell<PoolState<usize>>,
+  backend: PoolBackend,
+}
+
+// A standard session and the forward proxy hold the same linked runtime.
+// Embedded execution owns only the portable state machine.
+enum PoolBackend {
+  Portable(StateCell<PoolState<usize>>),
   #[cfg(feature = "std")]
-  standard: StateCell<Option<Shared<tokn_accounts::link::AccountPoolRuntime>>>,
+  Standard(Shared<tokn_accounts::link::AccountPoolRuntime>),
 }
 
 struct Binding {
-  account: AccountConfig,
+  account: Shared<AccountConfig>,
   provider: ProviderId,
   driver: DriverId,
   driver_identity: SmolStr,
@@ -250,10 +256,74 @@ impl ExecutionState {
   ) -> Result<Self, Error> {
     let metadata = link_provider_metadata(&plan, &accounts, native::provider_default_base_url)
       .map_err(|e| Error::new("config", e))?;
-    let destinations = metadata
-      .destinations()
-      .map(|(id, destination)| (id.clone(), destination.clone()))
-      .collect::<BTreeMap<_, _>>();
+    Self::validate_profiles(&plan, &metadata)?;
+    let mut pools = BTreeMap::new();
+    for (id, policy) in link_pool_metadata(&plan, &metadata).map_err(|e| Error::new("config", e))? {
+      let affinity = policy
+        .session_affinity()
+        .map(|p| AffinityPolicy::new(p.ttl(), p.expired_retention()));
+      let state = PoolState::new(
+        policy.active().to_vec(),
+        policy.fallback().to_vec(),
+        policy.failure_cooldown(),
+        affinity,
+      )
+      .map_err(|e| Error::new("config", e))?;
+      pools.insert(
+        id,
+        Pool {
+          members: policy.active().iter().chain(policy.fallback()).copied().collect(),
+          backend: PoolBackend::Portable(StateCell::new(state)),
+        },
+      );
+    }
+    Ok(Self::from_metadata(
+      plan,
+      &metadata,
+      |i| Shared::new(accounts[i].clone()),
+      models,
+      pools,
+    ))
+  }
+
+  #[cfg(feature = "std")]
+  pub(crate) fn from_standard(
+    plan: ExecutionRules,
+    providers: &tokn_accounts::link::ProviderGraph,
+    runtimes: &tokn_accounts::link::AccountPoolRuntimes,
+  ) -> Result<Self, Error> {
+    let metadata = providers.metadata();
+    Self::validate_profiles(&plan, metadata)?;
+    let pools = runtimes
+      .runtimes()
+      .map(|(id, runtime)| {
+        let pool = runtime.pool();
+        let members = pool
+          .active()
+          .iter()
+          .chain(pool.fallback())
+          .map(|account| account.binding().binding_index())
+          .collect();
+        (
+          id.clone(),
+          Pool {
+            members,
+            backend: PoolBackend::Standard(runtime.clone()),
+          },
+        )
+      })
+      .collect();
+    let accounts = providers.accounts();
+    Ok(Self::from_metadata(
+      plan,
+      metadata,
+      |i| accounts.as_slice()[i].config().clone(),
+      BTreeMap::new(),
+      pools,
+    ))
+  }
+
+  fn validate_profiles(plan: &ExecutionRules, metadata: &ProviderMetadataGraph) -> Result<(), Error> {
     for (id, profile) in plan.profiles() {
       let route = plan
         .route(profile.route())
@@ -264,11 +334,10 @@ impl ExecutionState {
           format!("profile '{id}' uses unsupported header patches"),
         ));
       }
-      RetryPolicy::from_route(&plan, route)
-        .map_err(|error| Error::new("config", format!("profile '{id}': {error}")))?;
+      RetryPolicy::from_route(plan, route).map_err(|error| Error::new("config", format!("profile '{id}': {error}")))?;
       if let RoutePlan::Relay(relay) = route {
         if let RelayDestination::FixedProvider(provider) = relay.destination() {
-          if !destinations.contains_key(provider) {
+          if metadata.destination(provider).is_none() {
             return Err(Error::new(
               "config",
               format!("profile '{id}' references an unknown provider"),
@@ -289,52 +358,45 @@ impl ExecutionState {
         ));
       }
     }
+    Ok(())
+  }
+
+  fn from_metadata(
+    plan: ExecutionRules,
+    metadata: &ProviderMetadataGraph,
+    account: impl Fn(usize) -> Shared<AccountConfig>,
+    models: BTreeMap<ProviderId, ModelInventory>,
+    pools: BTreeMap<AccountPoolId, Pool>,
+  ) -> Self {
+    let destinations = metadata
+      .destinations()
+      .map(|(id, destination)| (id.clone(), destination.clone()))
+      .collect::<BTreeMap<_, _>>();
     let bindings = metadata
       .bindings()
       .iter()
       .map(|binding| {
         let provider = binding.provider_id();
         let destination = &destinations[provider];
+        let account = account(binding.account_order());
         Binding {
-          account: accounts[binding.account_order()].clone(),
+          account: account.clone(),
           provider: provider.clone(),
           driver: binding.driver_id().clone(),
           driver_identity: SmolStr::new(binding.driver_identity()),
           base_url: destination.base_url().to_string(),
           models: StateCell::new(models.get(provider).cloned().unwrap_or_default()),
-          credentials: StateCell::new(CredentialState::new(accounts[binding.account_order()].clone())),
+          credentials: StateCell::new(CredentialState::new((*account).clone())),
           cleartext: destination.cleartext_policy(),
         }
       })
       .collect();
-    let mut pools = BTreeMap::new();
-    for (id, policy) in link_pool_metadata(&plan, &metadata).map_err(|e| Error::new("config", e))? {
-      let affinity = policy
-        .session_affinity()
-        .map(|p| AffinityPolicy::new(p.ttl(), p.expired_retention()));
-      let state = PoolState::new(
-        policy.active().to_vec(),
-        policy.fallback().to_vec(),
-        policy.failure_cooldown(),
-        affinity,
-      )
-      .map_err(|e| Error::new("config", e))?;
-      pools.insert(
-        id,
-        Pool {
-          members: policy.active().iter().chain(policy.fallback()).copied().collect(),
-          state: StateCell::new(state),
-          #[cfg(feature = "std")]
-          standard: StateCell::new(None),
-        },
-      );
-    }
-    Ok(Self {
+    Self {
       plan,
       destinations,
       bindings,
       pools,
-    })
+    }
   }
 
   pub fn set_binding_models(&self, provider: &ProviderId, account_id: &str, models: ModelInventory) {
@@ -342,12 +404,6 @@ impl ExecutionState {
       if &binding.provider == provider && binding.account.id == account_id {
         binding.models.with(|current| *current = models.clone());
       }
-    }
-  }
-  #[cfg(feature = "std")]
-  pub fn use_standard_pools(&self, pools: &tokn_accounts::link::AccountPoolRuntimes) {
-    for (id, pool) in &self.pools {
-      pool.standard.with(|current| *current = pools.runtime(id).cloned());
     }
   }
   fn record_feedback(
@@ -364,23 +420,24 @@ impl ExecutionState {
       source,
       status,
     });
-    #[cfg(feature = "std")]
-    if let Some(standard) = pool.standard.with(|state| state.clone()) {
-      let binding = &self.bindings[index];
-      let key = tokn_accounts::link::ProviderBindingKey::new(binding.provider.clone(), binding.account.id.as_str());
-      return match cause {
-        None => standard.record_success(session, &key),
-        Some(cause) => standard.record_failure_with_cause(&key, cause).map(|_| ()),
+    match &pool.backend {
+      #[cfg(feature = "std")]
+      PoolBackend::Standard(standard) => {
+        let binding = &self.bindings[index];
+        let key = tokn_accounts::link::ProviderBindingKey::new(binding.provider.clone(), binding.account.id.as_str());
+        match cause {
+          None => standard.record_success(session, &key),
+          Some(cause) => standard.record_failure_with_cause(&key, cause).map(|_| ()),
+        }
+        .map_err(|error| Error::new("send", error))
       }
-      .map_err(|error| Error::new("send", error));
+      PoolBackend::Portable(state) => state
+        .with(|state| match cause {
+          None => state.record_success(now, session, &index),
+          Some(cause) => state.record_failure_with_cause(now, &index, Some(cause)).map(|_| ()),
+        })
+        .map_err(|error| Error::new("send", error)),
     }
-    pool
-      .state
-      .with(|state| match cause {
-        None => state.record_success(now, session, &index),
-        Some(cause) => state.record_failure_with_cause(now, &index, Some(cause)).map(|_| ()),
-      })
-      .map_err(|error| Error::new("send", error))
   }
 }
 

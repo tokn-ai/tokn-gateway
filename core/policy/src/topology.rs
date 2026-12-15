@@ -49,6 +49,23 @@ impl ExecutionRules {
       providers,
     }
   }
+  /// Limit runtime validation to admitted profiles. Keep all named resources
+  /// so linking still validates every provider and account pool.
+  pub fn for_profiles(&self, profiles: &BTreeSet<ProfileId>) -> Self {
+    Self {
+      profiles: self
+        .profiles
+        .iter()
+        .filter(|(id, _)| profiles.contains(*id))
+        .map(|(id, plan)| (id.clone(), plan.clone()))
+        .collect(),
+      routes: self.routes.clone(),
+      retry_policies: self.retry_policies.clone(),
+      account_pools: self.account_pools.clone(),
+      providers: self.providers.clone(),
+    }
+  }
+
   pub fn profiles(&self) -> &BTreeMap<ProfileId, ProfilePlan> {
     &self.profiles
   }

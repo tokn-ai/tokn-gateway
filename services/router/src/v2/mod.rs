@@ -5,6 +5,7 @@ mod discovery;
 mod ingress_record_tests;
 mod model_refresh;
 pub(crate) mod mounts;
+mod profiles;
 mod selector;
 mod worker;
 
@@ -24,7 +25,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use parking_lot::Mutex;
-use selector::{ProxyPoolAwareSend, V2ClientResolve, V2ProxyResolve, V2_PROXY_ORIGIN_KEY};
+use profiles::build_profile_runtimes;
+use selector::V2_PROXY_ORIGIN_KEY;
 use smol_str::SmolStr;
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
@@ -35,9 +37,6 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::OnceLock;
 use tokn_access::AccessContext;
-use tokn_accounts::link::{
-  build_account_pool_runtimes, link_account_pools, link_provider_graph, AccountPoolRuntimes, ProviderGraph,
-};
 use tokn_accounts::registry::Registry;
 use tokn_core::account::AccountConfig;
 use tokn_core::event::{Event as CoreEvent, EventBus};
@@ -47,16 +46,10 @@ use tokn_core::upstream_url::{CanonicalHttpOrigin, CanonicalUpstreamUrl, Clearte
 use tokn_core::AgentId;
 use tokn_policy::{
   ClientAuthPlan, ConnectAction, CredentialPolicy, DriverId, ForwardProxyListenerPlan, GatewayPlan, HttpAction,
-  HttpMatch, IngressAuthority, ListenerId, ListenerPlan, LlmApiListenerPlan, ProfileId, ProviderId, RelayCredentials,
-  RelayDestination, RouteKind, RoutePlan,
+  HttpMatch, IngressAuthority, ListenerId, ListenerPlan, LlmApiListenerPlan, ProfileId, ProviderId, RouteKind,
 };
-use tokn_requests::stages::{
-  PassthroughBuildHeaders, PassthroughConvertRequest, PassthroughConvertResponse, PassthroughExtract, ProxySend,
-};
-use tokn_requests::v2::{build_api_profile, wire_agent, ApiProfileRuntime, BuildMode as PipelineMode, HttpClients};
-use tokn_requests::{
-  ExecutionRequest, Pipeline, Profile, RawInbound, RequestService, RetryPolicy, RunConfig, RunConfigBuilder,
-};
+use tokn_requests::v2::{ApiProfileRuntime, BuildMode as PipelineMode};
+use tokn_requests::{ExecutionRequest, RawInbound, RunConfig, RunConfigBuilder};
 use tower_http::request_id::SetRequestIdLayer;
 
 use crate::request_id::REQUEST_ID_HEADER;
@@ -67,7 +60,7 @@ const ADMIN_RELOAD_ACTION: &str = "reload";
 #[derive(Clone)]
 struct ProfileRuntime {
   api: Option<ApiProfileRuntime>,
-  proxy_service: Option<tokn_service::HttpService>,
+  proxy_service: tokn_service::HttpService,
   route_kind: RouteKind,
   record_mode: &'static str,
   credential_policy: CredentialPolicy,
@@ -296,10 +289,7 @@ impl ForwardProxyState {
     let (parts, body) = request.into_parts();
     let runtime = self.select_profile(ingress, &parts.method, &parts.uri)?;
     *rejection = rejection.clone().with_mode(runtime.record_mode);
-    let service = runtime
-      .proxy_service
-      .as_ref()
-      .ok_or_else(|| ApiError::internal("selected profile cannot run on a forward-proxy listener"))?;
+    let service = &runtime.proxy_service;
     let path_and_query = parts.uri.path_and_query().map_or("/", |value| value.as_str());
     let origin = canonical_origin(scheme, ingress);
     let inbound_url = format!("{origin}{path_and_query}");
@@ -842,6 +832,28 @@ struct LinkedRuntimes {
   provider_drivers: Arc<BTreeMap<ProviderId, DriverId>>,
 }
 
+impl LinkedRuntimes {
+  fn api_state(
+    &self,
+    id: &ListenerId,
+    listener: &LlmApiListenerPlan,
+    access: &Arc<tokn_access::AccessStore>,
+    events: &Arc<EventBus>,
+    request_limits: tokn_config::v2::RequestLimitsPlan,
+  ) -> AppState {
+    AppState {
+      listener_id: id.clone(),
+      listener: listener.clone(),
+      profiles: self.profiles.clone(),
+      discovery: self.discovery.clone(),
+      mounts: self.mounts.clone(),
+      access: access.clone(),
+      events: events.clone(),
+      request_limits,
+    }
+  }
+}
+
 /// Build one shared v2 runtime generation for every configured listener.
 pub fn build_runtime_states(
   plan: GatewayPlan,
@@ -887,10 +899,9 @@ fn build_runtime_states_inner(
   events: Arc<EventBus>,
   load_tls: bool,
 ) -> anyhow::Result<RuntimeStates> {
-  let plan = Arc::new(plan);
   let outbound = service.outbound().to_http_client_options();
   let request_limits = service.request_limits();
-  let linked = build_profile_runtimes(plan.clone(), accounts, events.clone(), &outbound, PipelineMode::Full)?;
+  let linked = build_profile_runtimes(&plan, accounts, events.clone(), &outbound, PipelineMode::Full)?;
   let identity = Arc::new(ProxyIdentitySources {
     accounts: AccountIdentityResolver::from_accounts(accounts),
     registry: Registry::builtin(),
@@ -900,16 +911,9 @@ fn build_runtime_states_inner(
   let mut forward_proxy = Vec::new();
   for (listener_id, listener) in plan.listeners() {
     match listener {
-      ListenerPlan::LlmApi(listener) => llm_api.push(AppState {
-        listener_id: listener_id.clone(),
-        listener: listener.clone(),
-        profiles: linked.profiles.clone(),
-        discovery: linked.discovery.clone(),
-        mounts: linked.mounts.clone(),
-        access: access.clone(),
-        events: events.clone(),
-        request_limits,
-      }),
+      ListenerPlan::LlmApi(listener) => {
+        llm_api.push(linked.api_state(listener_id, listener, &access, &events, request_limits))
+      }
       ListenerPlan::ForwardProxy(listener) => {
         let ca = listener
           .tls()
@@ -997,309 +1001,21 @@ fn build_api_states(
   events: Arc<EventBus>,
   mode: PipelineMode,
 ) -> anyhow::Result<Vec<AppState>> {
-  let plan = Arc::new(plan);
   let outbound = service.outbound().to_http_client_options();
   let request_limits = service.request_limits();
-  let linked = build_profile_runtimes(plan.clone(), accounts, events.clone(), &outbound, mode)?;
+  let linked = build_profile_runtimes(&plan, accounts, events.clone(), &outbound, mode)?;
   Ok(
     plan
       .listeners()
       .iter()
       .filter_map(|(listener_id, listener)| match listener {
-        ListenerPlan::LlmApi(listener) => Some(AppState {
-          listener_id: listener_id.clone(),
-          listener: listener.clone(),
-          profiles: linked.profiles.clone(),
-          discovery: linked.discovery.clone(),
-          mounts: linked.mounts.clone(),
-          access: access.clone(),
-          events: events.clone(),
-          request_limits,
-        }),
+        ListenerPlan::LlmApi(listener) => {
+          Some(linked.api_state(listener_id, listener, &access, &events, request_limits))
+        }
         ListenerPlan::ForwardProxy(_) => None,
       })
       .collect(),
   )
-}
-
-fn build_profile_runtimes(
-  plan: Arc<GatewayPlan>,
-  accounts: &[AccountConfig],
-  events: Arc<EventBus>,
-  outbound: &tokn_core::util::http::HttpClientOptions,
-  mode: PipelineMode,
-) -> anyhow::Result<LinkedRuntimes> {
-  let mut reachable_profiles = BTreeSet::new();
-  for listener in plan.listeners().values() {
-    if let ListenerPlan::ForwardProxy(listener) = listener {
-      collect_profile(listener.default_http_action(), &mut reachable_profiles);
-      for binding in listener.http_bindings() {
-        collect_profile(binding.action(), &mut reachable_profiles);
-      }
-    }
-  }
-  reachable_profiles.extend(
-    plan
-      .profiles()
-      .iter()
-      .filter(|(_, profile)| profile.api_binding().is_some())
-      .map(|(id, _)| id.clone()),
-  );
-
-  let registry = Registry::builtin();
-  let providers = link_provider_graph(&plan, accounts, &registry)?;
-  let linked_pools = link_account_pools(&plan, &providers)?;
-  let managed_http = tokn_core::util::http::build_managed_client(outbound)?;
-  let opaque_http = tokn_core::util::http::build_opaque_client(outbound)?;
-  let http = HttpClients {
-    managed: managed_http.clone(),
-    opaque: opaque_http.clone(),
-  };
-  let discovery = Arc::new(discovery::DiscoveryRuntime::new(
-    &plan,
-    &providers,
-    &linked_pools,
-    &registry,
-    managed_http.clone(),
-    &reachable_profiles,
-  )?);
-  let pools = build_account_pool_runtimes(&linked_pools);
-  // Runtime-only profile checks apply to profiles admitted by this gateway.
-  // Provider and pool resources remain complete, matching their existing
-  // global linking/validation and preserving shared proxy/API pool state.
-  let execution_rules = tokn_policy::ExecutionRules::new(
-    plan
-      .profiles()
-      .iter()
-      .filter(|(id, _)| reachable_profiles.contains(*id))
-      .map(|(id, profile)| (id.clone(), profile.clone()))
-      .collect(),
-    plan.execution().routes().clone(),
-    plan.execution().retry_policies().clone(),
-    plan.execution().account_pools().clone(),
-    plan.execution().providers().clone(),
-  );
-  let execution = tokn_requests::session::ExecutionState::new(execution_rules, accounts.to_vec())?;
-  execution.use_standard_pools(&pools);
-  let execution = Arc::new(execution);
-
-  let mut profiles = BTreeMap::new();
-  for profile_id in reachable_profiles {
-    let profile_plan = plan
-      .profile(&profile_id)
-      .ok_or_else(|| anyhow::anyhow!("listener references missing profile '{profile_id}'"))?;
-    let route = plan.route(profile_plan.route()).ok_or_else(|| {
-      anyhow::anyhow!(
-        "profile '{profile_id}' references missing route '{}'",
-        profile_plan.route()
-      )
-    })?;
-    let agent_id = wire_agent(profile_plan.wire_identity());
-    let api = build_api_profile(
-      plan.execution(),
-      &profile_id,
-      &providers,
-      &http,
-      execution.clone(),
-      events.clone(),
-      mode,
-    )?;
-    let (proxy_service, proxy_destination) = match route {
-      RoutePlan::Managed(_) => {
-        let service = api
-          .as_ref()
-          .expect("managed profiles support API execution")
-          .http_service()
-          .clone();
-        (Some(service), ProxyDestination::Managed)
-      }
-      RoutePlan::Relay(route) => {
-        let proxy_service = build_proxy_relay_service(
-          &profile_id,
-          route,
-          &plan,
-          &providers,
-          &pools,
-          opaque_http.clone(),
-          events.clone(),
-        )?;
-        let proxy_destination = match route.destination() {
-          RelayDestination::Original => ProxyDestination::Original,
-          RelayDestination::FixedProvider(provider) => {
-            let destination = providers
-              .destination(provider)
-              .ok_or_else(|| anyhow::anyhow!("profile '{profile_id}' references missing provider '{provider}'"))?;
-            ProxyDestination::Fixed {
-              provider: destination.provider_id().clone(),
-              driver: destination.driver_id().clone(),
-              base: destination.target().base_url().clone(),
-            }
-          }
-        };
-        (Some(proxy_service), proxy_destination)
-      }
-    };
-    let runtime = ProfileRuntime {
-      api,
-      proxy_service,
-      route_kind: route.kind(),
-      record_mode: route.record_mode(),
-      credential_policy: route.credential_policy(),
-      agent_id,
-      proxy_destination,
-    };
-    profiles.insert(profile_id, runtime);
-  }
-  Ok(LinkedRuntimes {
-    profiles: Arc::new(profiles),
-    discovery,
-    mounts: Arc::new(mounts::ApiMounts::new(&plan)?),
-    provider_drivers: Arc::new(
-      providers
-        .destinations()
-        .map(|(provider, destination)| (provider.clone(), destination.driver_id().clone()))
-        .collect(),
-    ),
-  })
-}
-
-fn build_proxy_relay_service(
-  profile_id: &ProfileId,
-  route: &tokn_policy::RelayRoute,
-  plan: &GatewayPlan,
-  providers: &ProviderGraph,
-  pools: &AccountPoolRuntimes,
-  http: reqwest::Client,
-  events: Arc<EventBus>,
-) -> anyhow::Result<tokn_service::HttpService> {
-  let profile_plan = plan
-    .profile(profile_id)
-    .ok_or_else(|| anyhow::anyhow!("missing profile '{profile_id}'"))?;
-  let policy = plan.route(profile_plan.route()).expect("validated profile route");
-  let retry = RetryPolicy::from_route(plan.execution(), policy)?;
-  let name = format!("v2-{profile_id}-proxy");
-  let history = selector::ProxyRouting {
-    profile_id: SmolStr::new(profile_id.as_str()),
-    route_id: SmolStr::new(profile_plan.route().as_str()),
-    mode: policy.record_mode(),
-  };
-  let profile = match route.credentials() {
-    RelayCredentials::AccountPool => {
-      let account_pool = profile_plan
-        .account_pool()
-        .ok_or_else(|| anyhow::anyhow!("profile '{profile_id}' has no account pool"))?;
-      let origins = match route.destination() {
-        RelayDestination::FixedProvider(_) => BTreeMap::new(),
-        RelayDestination::Original => provider_origins(plan, providers, pools, account_pool, policy)?,
-      };
-      let (resolve, selection_state) = V2ProxyResolve::new(history, route, account_pool, pools, origins)?;
-      let build_headers = match route.destination() {
-        RelayDestination::FixedProvider(_) => PassthroughBuildHeaders::router_auth(),
-        RelayDestination::Original => PassthroughBuildHeaders::preserve_host_with_router_auth(),
-      };
-      Profile::full(
-        name,
-        Arc::new(PassthroughExtract),
-        Arc::new(resolve),
-        Arc::new(build_headers),
-        Arc::new(PassthroughConvertRequest),
-        Arc::new(ProxyPoolAwareSend::new(http, selection_state)),
-        Arc::new(PassthroughConvertResponse::new()),
-      )
-    }
-    RelayCredentials::Client => {
-      let allowed_origins = if matches!(route.destination(), RelayDestination::Original) {
-        policy
-          .providers()
-          .map(|ids| restricted_provider_origins(plan, providers, ids))
-          .transpose()?
-      } else {
-        None
-      };
-      let fixed_provider = match route.destination() {
-        RelayDestination::FixedProvider(provider) => Some(provider.clone()),
-        RelayDestination::Original => None,
-      };
-      let build_headers = match route.destination() {
-        RelayDestination::FixedProvider(_) => PassthroughBuildHeaders::new(),
-        RelayDestination::Original => PassthroughBuildHeaders::preserve_host(),
-      };
-      Profile::full(
-        name,
-        Arc::new(PassthroughExtract),
-        Arc::new(V2ClientResolve::new(history, fixed_provider).with_allowed_origins(allowed_origins)),
-        Arc::new(build_headers),
-        Arc::new(PassthroughConvertRequest),
-        Arc::new(ProxySend::forward_all_statuses(http)),
-        Arc::new(PassthroughConvertResponse::new()),
-      )
-    }
-  };
-  Ok(RequestService::http_from_pipeline(Arc::new(Pipeline::new_with_retry(
-    Arc::new(profile),
-    events,
-    retry,
-  ))))
-}
-
-fn provider_origins(
-  plan: &GatewayPlan,
-  providers: &ProviderGraph,
-  pools: &AccountPoolRuntimes,
-  pool_id: &tokn_policy::AccountPoolId,
-  route: &RoutePlan,
-) -> anyhow::Result<BTreeMap<String, tokn_policy::ProviderId>> {
-  let pool = plan
-    .account_pool(pool_id)
-    .ok_or_else(|| anyhow::anyhow!("origin relay references missing account-pool policy '{pool_id}'"))?;
-  let runtime = pools
-    .runtime(pool_id)
-    .ok_or_else(|| anyhow::anyhow!("origin relay references missing account pool '{pool_id}'"))?;
-  let bound_providers = runtime
-    .pool()
-    .active()
-    .iter()
-    .chain(runtime.pool().fallback())
-    .map(|account| account.binding().provider_id())
-    .collect::<BTreeSet<_>>();
-  let eligible = plan.providers().keys().filter(|provider_id| {
-    route.allows_provider(provider_id)
-      && bound_providers.contains(provider_id)
-      && pool
-        .selector()
-        .providers()
-        .is_none_or(|allowed| allowed.contains(*provider_id))
-  });
-  let eligible = eligible.cloned().collect();
-  restricted_provider_origins(plan, providers, &eligible)
-}
-
-fn restricted_provider_origins(
-  plan: &GatewayPlan,
-  providers: &ProviderGraph,
-  eligible: &BTreeSet<ProviderId>,
-) -> anyhow::Result<BTreeMap<String, ProviderId>> {
-  let mut origins = BTreeMap::new();
-  for provider_id in eligible {
-    let provider = plan
-      .provider(provider_id)
-      .ok_or_else(|| anyhow::anyhow!("route references missing provider '{provider_id}'"))?;
-    let target = providers
-      .target(provider_id)
-      .ok_or_else(|| anyhow::anyhow!("route has no target for provider '{provider_id}'"))?;
-    let mut claimed = provider
-      .origins()
-      .iter()
-      .map(|origin| origin.as_str().to_string())
-      .collect::<BTreeSet<_>>();
-    claimed.insert(target.base_url().origin().to_string());
-    for origin in claimed {
-      if let Some(first) = origins.insert(origin.clone(), provider_id.clone()) {
-        anyhow::bail!("proxy origin '{origin}' maps to both provider '{first}' and provider '{provider_id}'");
-      }
-    }
-  }
-  Ok(origins)
 }
 
 fn proxy_destination(
@@ -1727,7 +1443,8 @@ mod tests {
   use tokn_core::account::{AccountTier, AuthType, Secret};
   use tokn_core::request_event::StageEvent;
   use tokn_policy::{HostPattern, OperationId, WireIdentity, WireIdentityId};
-  use tokn_policy::{ManagedRetry, RelayRetry};
+  use tokn_policy::{ManagedRetry, RelayCredentials, RelayDestination, RelayRetry, RoutePlan};
+  use tokn_requests::v2::wire_agent;
   use tower::ServiceExt;
 
   fn canonical_host(value: &str) -> tokn_policy::CanonicalHost {
@@ -1748,7 +1465,7 @@ mod tests {
       BTreeMap::new(),
     );
     let linked = build_profile_runtimes(
-      Arc::new(plan),
+      &plan,
       &[],
       Arc::new(EventBus::noop()),
       &Default::default(),
@@ -2213,7 +1930,7 @@ allow_insecure_public = true
   async fn original_client_proxy_uses_linked_codex_driver_with_custom_provider_identity() {
     use tokn_requests::pipeline::ctx::PipelineCtx;
     use tokn_requests::pipeline::stages::{ConvertRequestStage, ExtractStage, ResolveStage};
-    use tokn_requests::stages::ProxyResolve;
+    use tokn_requests::stages::{PassthroughConvertRequest, PassthroughExtract, ProxyResolve};
 
     let plan = tokn_config::v2::parse(
       r#"

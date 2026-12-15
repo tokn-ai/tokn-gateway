@@ -78,18 +78,8 @@ operation = "preserve"
   let plan = tokn_config::v2::parse(&config, std::path::Path::new("discovery-refresh.toml")).unwrap();
   let accounts =
     ["a", "b"].map(|id| serde_json::from_value(json!({"id": id, "provider": "local", "api_key": id})).unwrap());
-  let registry = Registry::builtin();
-  let graph = tokn_accounts::link::link_provider_graph(&plan, &accounts, &registry).unwrap();
-  let pools = tokn_accounts::link::link_account_pools(&plan, &graph).unwrap();
-  DiscoveryRuntime::new(
-    &plan,
-    &graph,
-    &pools,
-    &registry,
-    reqwest::Client::builder().no_proxy().build().unwrap(),
-    &plan.profiles().keys().cloned().collect(),
-  )
-  .unwrap()
+  let prepared = PreparedExecution::new(plan.into_execution(), &accounts).unwrap();
+  DiscoveryRuntime::new(&prepared, reqwest::Client::builder().no_proxy().build().unwrap()).unwrap()
 }
 
 #[tokio::test]

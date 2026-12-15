@@ -8,7 +8,7 @@ use tokn_core::provider::Endpoint;
 use tokn_core::util::http::HttpClientOptions;
 use tokn_requests::session::Error as SessionError;
 use tokn_requests::v2::adapters::{into_standard_response, ReqwestExchange, StandardEvents, TokioRuntime};
-use tokn_requests::v2::{prepare_execution, HttpClients};
+use tokn_requests::v2::{HttpClients, PreparedExecution};
 
 use crate::client::Snapshot;
 use crate::response::RawResponse;
@@ -204,7 +204,7 @@ fn load_snapshot(source: &Source) -> Result<Snapshot<HttpClients>> {
       _ => None,
     })
     .collect();
-  let (execution, metadata) = prepare_execution(&rules, &accounts)
+  let (execution, metadata) = PreparedExecution::new(rules, &accounts)
     .map_err(|source| Error::BuildEngine { source })?
     .into_parts();
   let pool =
