@@ -24,6 +24,9 @@ use tokn_policy::{ExecutionRules, ProfileId, ProviderId, RelayDestination, Route
 #[cfg(test)]
 use tokn_policy::{GatewayPlan, ManagedRoute, OperationPolicy, QualificationNamespace, RouteId};
 
+/// Explicit in-process destination, independent of the client's provider allowlist.
+pub const REQUEST_PROVIDER_KEY: &str = "route.requested_provider";
+
 pub struct SelectionState {
   pool: Arc<AccountPoolRuntime>,
   bindings: Box<[Arc<ProviderBinding>]>,
@@ -63,8 +66,13 @@ impl SelectionState {
       Ok(response) => SendOutcome::Response {
         status: response.status,
       },
-      Err(error) => SendOutcome::Failure {
-        recoverable: error.recoverable,
+      Err(error) => match error.inner() {
+        RequestsError::UpstreamStatus { status, .. } | RequestsError::UpstreamReadFailed { status, .. } => {
+          SendOutcome::Response { status: *status }
+        }
+        _ => SendOutcome::Failure {
+          recoverable: error.recoverable,
+        },
       },
     };
     // Feedback belongs to the send result, before response conversion and
@@ -159,6 +167,7 @@ impl V2AccountSelector {
         endpoint,
       } => selected(binding, endpoint, model),
       RouteSelection::NoAccount => SelectorOutcome::NoAccount,
+      RouteSelection::Unavailable => SelectorOutcome::Unavailable,
       RouteSelection::ProviderAccessDenied => SelectorOutcome::ProviderAccessDenied,
     })
   }
@@ -477,10 +486,28 @@ driver = "openai"
       .iter()
       .find(|binding| binding.account_id() == "inside")
       .unwrap();
-    state.pool.record_failure(binding.key()).unwrap();
+    let record_error = |error| {
+      state.record_send_result(
+        AccountFeedbackPolicy::Api,
+        binding,
+        None,
+        &Err(PipelineError::recoverable(Stage::Send, error)),
+      );
+    };
+    record_error(RequestsError::Other {
+      source: "connection closed before headers".into(),
+    });
     assert!(matches!(
       selector.select(&allowed_ctx, &extracted).await.unwrap(),
-      SelectorOutcome::NoAccount
+      SelectorOutcome::Selected { .. }
+    ));
+    record_error(RequestsError::UpstreamStatus {
+      status: 502,
+      body: String::new(),
+    });
+    assert!(matches!(
+      selector.select(&allowed_ctx, &extracted).await.unwrap(),
+      SelectorOutcome::Unavailable
     ));
     assert!(matches!(
       selector.select(&context(Some(&[])), &extracted).await.unwrap(),

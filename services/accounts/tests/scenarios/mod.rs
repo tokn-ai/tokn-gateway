@@ -92,12 +92,8 @@ pub fn pool_selection_transcript() {
 
   // A fresh pool over the same keys owns independent cursors and cooldowns.
   let mut independent = PoolState::new(vec![a.clone(), b.clone()], vec![fallback.clone()], at(2), None).unwrap();
-  for _ in 0..2 {
-    independent.record_failure(at(0), &a).unwrap();
-  }
-  for _ in 0..3 {
-    independent.record_failure(at(0), &b).unwrap();
-  }
+  independent.record_failure(at(0), &a).unwrap();
+  independent.record_failure(at(0), &b).unwrap();
   independent.record_failure(at(0), &fallback).unwrap();
   assert_eq!(
     independent.select(at(1), None, &ranks),
@@ -106,8 +102,12 @@ pub fn pool_selection_transcript() {
   assert_eq!(selected(pool.select(at(9), None, &ranks)), b);
 
   let mut backoff = PoolState::new(vec![a.clone()], vec![], at(2), None).unwrap();
+  let mut now = at(10);
   for delay in [2, 4, 8, 16, 32, 64, 64, 64] {
-    assert_eq!(backoff.record_failure(at(10), &a).unwrap(), at(10 + delay));
+    let deadline = now + at(delay);
+    assert_eq!(backoff.record_failure(now, &a).unwrap(), deadline);
+    assert_eq!(backoff.record_failure(now + at(1), &a).unwrap(), deadline);
+    now = deadline;
   }
 }
 
@@ -290,7 +290,7 @@ pub fn configured_routing_transcript() {
   state.record_failure(at(0), &main_pool.fallback()[0]).unwrap();
   assert_eq!(
     decide(main_pool, &mut state, at(0), "primary/unlisted"),
-    RouteSelection::NoAccount
+    RouteSelection::Unavailable
   );
   transcript.push(record(decide(
     independent_pool,

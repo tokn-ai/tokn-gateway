@@ -704,6 +704,22 @@ api_key = "router-secret"
     .contains("x-request-id: client-proxy-request\r\n"));
   assert!(request.ends_with("hello"));
 
+  // The upstream has closed its listener. The only eligible account is
+  // cooling down, so the next request must fail locally.
+  let unavailable = reqwest::Client::builder()
+    .proxy(reqwest::Proxy::all(format!("http://{proxy_addr}")).unwrap())
+    .timeout(std::time::Duration::from_secs(5))
+    .build()
+    .unwrap()
+    .post(format!("http://{upstream_addr}/custom"))
+    .body("hello")
+    .send()
+    .await
+    .unwrap();
+  assert_eq!(unavailable.status().as_u16(), 503);
+  let body: serde_json::Value = serde_json::from_slice(&unavailable.bytes().await.unwrap()).unwrap();
+  assert_eq!(body["error"]["type"], "service_unavailable");
+
   shutdown_tx.send(()).unwrap();
   proxy_task.await.unwrap().unwrap();
 }

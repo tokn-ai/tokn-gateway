@@ -228,7 +228,7 @@ impl AccountPoolRuntime {
   }
 
   /// Record one failure and cool only this pool's exact account/provider
-  /// tuple. Returns the new retry deadline for logging or scheduling.
+  /// tuple. Overlapping failures return the same retry deadline.
   pub fn record_failure(&self, key: &ProviderBindingKey) -> PoolRuntimeResult<Instant> {
     self.record_failure_with_clock(key, Instant::now)
   }
@@ -582,13 +582,15 @@ mod tests {
     let runtime = runtimes.runtime(&pool_id("default")).unwrap();
     let first_key = ProviderBindingKey::new(provider_id("first"), "first-account");
     let second_key = ProviderBindingKey::new(provider_id("second"), "second-account");
-    runtime.record_failure(&first_key).unwrap();
-    let later_retry = runtime.record_failure(&first_key).unwrap();
-    let earliest_retry = runtime.record_failure(&second_key).unwrap();
+    let now = Instant::now();
+    let earliest_retry = runtime.record_failure_with_clock(&second_key, || now).unwrap();
+    let later_retry = runtime
+      .record_failure_with_clock(&first_key, || now + Duration::from_secs(1))
+      .unwrap();
 
     assert!(earliest_retry < later_retry);
     assert!(matches!(
-      runtime.acquire(None, |_| true),
+      runtime.acquire_ranked_with_clock(None, |_| true, |_| 0, || now + Duration::from_secs(2)),
       PoolAcquire::CoolingDown { retry_at } if retry_at == earliest_retry
     ));
   }

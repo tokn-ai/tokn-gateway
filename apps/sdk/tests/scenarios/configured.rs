@@ -837,11 +837,11 @@ pub fn retry_fallback_affinity() {
 /// Recoverable status and transport failures use the same retry budget and
 /// exponential schedule, including immediate retries without timer calls.
 pub fn retry_schedule_and_exhaustion() {
-  for initial_backoff_ms in [2, 0] {
-    let sent = RefCell::new(Vec::new());
+  for (initial_backoff_ms, second_status) in [(2, 0), (0, 0), (2, 500)] {
+    let requests = RefCell::new(Vec::new());
     let runtime = TestRuntime::default();
     let trace = runtime.clone();
-    let replies = [503, 0, 502].map(|status| Reply {
+    let replies = [503, second_status, 502].map(|status| Reply {
       status,
       content_type: "application/json",
       bytes: br#"{"error":{"message":"retry exhausted"}}"#,
@@ -853,7 +853,10 @@ pub fn retry_schedule_and_exhaustion() {
         account_config("secondary", "secondary-key", "active"),
         account_config("backup", "backup-key", "fallback"),
       ],
-      Adapter::new(MemoryTransport::new(&sent, replies), runtime),
+      Adapter::new(
+        MemoryTransport::new(&requests, replies.into_iter().chain([Reply::json(CHAT_JSON)])),
+        runtime,
+      ),
     )
     .unwrap();
     let error = run(
@@ -865,7 +868,7 @@ pub fn retry_schedule_and_exhaustion() {
     assert_eq!(error.stage, "send");
     assert!(error.recoverable);
     assert!(error.message.contains("upstream 502"));
-    let sent = sent.borrow();
+    let sent = requests.borrow();
     let credentials: Vec<_> = sent
       .iter()
       .map(|request| request.headers.get("authorization").unwrap().as_str())
@@ -903,27 +906,43 @@ pub fn retry_schedule_and_exhaustion() {
     drop(trace);
     drop(sent);
 
-    // The final failure still cools its account after consuming the retry
-    // budget, leaving no eligible account for the next independent request.
-    let error = run(client.chat_completions().create(&chat())).unwrap_err();
-    assert_eq!(error.stage, "resolve");
+    // The first and final HTTP failures cool their accounts. The next
+    // independent request can still use a binding that lost its connection.
+    let next = run(client.chat_completions().create(&chat()));
+    if second_status == 0 {
+      next.unwrap();
+      assert_eq!(
+        requests.borrow()[3].headers.get("authorization").unwrap().as_str(),
+        "Bearer secondary-key"
+      );
+    } else {
+      let error = next.unwrap_err();
+      assert_eq!(error.stage, "resolve");
+      assert!(error.recoverable);
+      assert!(error.message.contains("temporarily unavailable"));
+    }
   }
 }
 
-/// Transport classification controls cooldown independently of whether replay
-/// is enabled or has any remaining budget.
+/// Transport errors affect retry selection only within the current request.
 pub fn transport_failure_account_feedback() {
-  for (recoverable, retry_budget) in [(false, Some(2)), (true, None)] {
+  for (recoverable, retry_budget, has_backup) in [
+    (false, Some(2), true),
+    (true, None, true),
+    (true, Some(1), true),
+    (true, Some(1), false),
+  ] {
     let sent = RefCell::new(Vec::new());
     let runtime = TestRuntime::default();
     let trace = runtime.clone();
     let plan = retry_budget.map_or_else(|| plan("openai"), |max_retries| retry_plan(max_retries, 2));
+    let mut accounts = vec![account_config("primary", "primary-key", "active")];
+    if has_backup {
+      accounts.push(account_config("backup", "backup-key", "fallback"));
+    }
     let client = Client::new(
       plan,
-      vec![
-        account_config("primary", "primary-key", "active"),
-        account_config("backup", "backup-key", "fallback"),
-      ],
+      accounts,
       Adapter::new(
         MemoryTransport::new(
           &sent,
@@ -934,6 +953,7 @@ pub fn transport_failure_account_feedback() {
               bytes: &[],
             },
             Reply::json(CHAT_JSON),
+            Reply::json(CHAT_JSON),
           ],
         )
         .with_recoverable_errors(recoverable),
@@ -941,26 +961,36 @@ pub fn transport_failure_account_feedback() {
       ),
     )
     .unwrap();
-    let error = run(client.chat_completions().create(&chat())).unwrap_err();
-    assert_eq!(error.stage, "send");
-    assert_eq!(error.recoverable, recoverable);
-    assert_eq!(sent.borrow().len(), 1);
-    assert!(trace.0.borrow().sleeps.is_empty());
+    let result = run(client.chat_completions().create(&chat()));
+    let replay = recoverable && retry_budget.is_some();
+    if replay {
+      result.unwrap();
+      assert_eq!(trace.0.borrow().sleeps, [Duration::from_millis(2)]);
+    } else {
+      let error = result.unwrap_err();
+      assert_eq!(error.stage, "send");
+      assert_eq!(error.recoverable, recoverable);
+      assert!(trace.0.borrow().sleeps.is_empty());
+    }
 
     run(client.chat_completions().create(&chat())).unwrap();
     let sent = sent.borrow();
-    assert_eq!(sent.len(), 2);
+    assert_eq!(sent.len(), if replay { 3 } else { 2 });
     assert_eq!(
       sent[0].headers.get("authorization").unwrap().as_str(),
       "Bearer primary-key"
     );
     assert_eq!(
       sent[1].headers.get("authorization").unwrap().as_str(),
-      if recoverable {
+      if replay && has_backup {
         "Bearer backup-key"
       } else {
         "Bearer primary-key"
       }
+    );
+    assert_eq!(
+      sent.last().unwrap().headers.get("authorization").unwrap().as_str(),
+      "Bearer primary-key"
     );
   }
 }

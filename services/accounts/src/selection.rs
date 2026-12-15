@@ -22,6 +22,12 @@ const BUILTIN_OPERATION_ORDER: [Endpoint; 3] = [Endpoint::ChatCompletions, Endpo
 pub trait CandidateBinding {
   fn provider_id(&self) -> &ProviderId;
   fn driver_id(&self) -> &DriverId;
+  /// Model discovery is independent of request-specific endpoint and media constraints.
+  fn has_model(&self, model: &str) -> bool {
+    BUILTIN_OPERATION_ORDER
+      .iter()
+      .any(|&endpoint| self.supports(model, endpoint))
+  }
   fn supports(&self, model: &str, operation: Endpoint) -> bool;
   fn has_endpoint(&self, model: &str, operation: Endpoint) -> bool;
 }
@@ -43,6 +49,8 @@ pub enum RouteSelection<T> {
     endpoint: Endpoint,
   },
   NoAccount,
+  /// Eligible accounts exist, but none can be acquired right now.
+  Unavailable,
   ProviderAccessDenied,
 }
 
@@ -52,8 +60,8 @@ pub enum RouteSelection<T> {
 /// bindings in other pools must not contribute to access-denial diagnostics.
 /// Eligibility and ranking finish before each call to `acquire`, allowing the
 /// platform to lock or borrow pool state only for the selection transaction.
-/// The callback returns `None` for both cooldown and exhaustion; ownership,
-/// synchronization, clocks, and cooldown deadlines remain with the platform.
+/// The callback receives nonempty ranks and returns `None` when all those
+/// accounts are temporarily unavailable. Cooldown deadlines stay with the pool.
 ///
 /// Relay destination admission and client-owned credentials are handled by the
 /// caller. An origin-based relay must be resolved before using account routing.
@@ -78,51 +86,73 @@ where
       if !provider_allowed(provider.as_str(), request.allowed_providers) {
         return Ok(RouteSelection::ProviderAccessDenied);
       }
-      let ranks = bindings
+      let ranks: BTreeMap<_, _> = bindings
         .filter(|(_, binding)| binding.provider_id() == provider && route.allows_provider(provider))
         .map(|(key, _)| (key, 0))
         .collect();
+      if ranks.is_empty() {
+        return Ok(RouteSelection::NoAccount);
+      }
       return Ok(match acquire(&ranks) {
         Some(binding) => RouteSelection::Selected {
           binding,
           model: SmolStr::new(request.model),
           endpoint: request.endpoint,
         },
-        None => RouteSelection::NoAccount,
+        None => RouteSelection::Unavailable,
       });
     }
   };
   let candidates = model_candidates(managed, request.model)?;
   let operations = operation_candidates(managed.operation(), request.endpoint);
-  let mut matching_binding_exists = false;
-  let mut allowed_matching_binding_exists = false;
+  let mut denied = false;
+  let mut unavailable = false;
   for candidate in candidates {
-    for evidence in candidate.evidence.order().iter().copied() {
-      for endpoint in operations.iter().copied() {
-        let mut ranks = BTreeMap::new();
-        for (key, binding) in bindings.clone() {
-          if !route.allows_provider(binding.provider_id())
-            || !managed_binding_matches(managed, &candidate, evidence, endpoint, binding)
-          {
-            continue;
-          }
-          matching_binding_exists = true;
-          if provider_allowed(binding.provider_id().as_str(), request.allowed_providers) {
-            allowed_matching_binding_exists = true;
-            ranks.insert(key, model_provider_score(managed, &candidate, binding));
-          }
-        }
-        if let Some(binding) = acquire(&ranks) {
-          return Ok(RouteSelection::Selected {
-            binding,
-            model: candidate.model.clone(),
-            endpoint,
-          });
+    // Decide whether the model is known before applying access, operation,
+    // or health filters. None of those filters can make a known ID unknown.
+    let evidence = match candidate.evidence {
+      DiscoveryEvidence::Preferred => {
+        if bindings
+          .clone()
+          .any(|(_, binding)| route.allows_provider(binding.provider_id()) && binding.has_model(&candidate.model))
+        {
+          DiscoveryEvidence::Required
+        } else {
+          DiscoveryEvidence::Ignored
         }
       }
+      evidence => evidence,
+    };
+    for endpoint in operations.iter().copied() {
+      let mut ranks = BTreeMap::new();
+      for (key, binding) in bindings.clone() {
+        if !route.allows_provider(binding.provider_id())
+          || !managed_binding_matches(managed, &candidate, evidence, endpoint, binding)
+        {
+          continue;
+        }
+        if provider_allowed(binding.provider_id().as_str(), request.allowed_providers) {
+          ranks.insert(key, model_provider_score(managed, &candidate, binding));
+        } else {
+          denied = true;
+        }
+      }
+      if ranks.is_empty() {
+        continue;
+      }
+      if let Some(binding) = acquire(&ranks) {
+        return Ok(RouteSelection::Selected {
+          binding,
+          model: candidate.model,
+          endpoint,
+        });
+      }
+      unavailable = true;
     }
   }
-  Ok(if matching_binding_exists && !allowed_matching_binding_exists {
+  Ok(if unavailable {
+    RouteSelection::Unavailable
+  } else if denied {
     RouteSelection::ProviderAccessDenied
   } else {
     RouteSelection::NoAccount
@@ -154,20 +184,10 @@ pub struct ModelCandidate {
 pub enum DiscoveryEvidence {
   /// Family expansion requires evidence so its configured fallback order remains meaningful.
   Required,
-  /// Automatic concrete routing prefers evidence, then lets a compatible upstream decide.
+  /// Automatic concrete routing requires evidence whenever the route knows the model.
   Preferred,
   /// Explicit destinations already identify where the request should go.
   Ignored,
-}
-
-impl DiscoveryEvidence {
-  pub fn order(self) -> &'static [DiscoveryEvidence] {
-    match self {
-      Self::Required => &[Self::Required],
-      Self::Preferred => &[Self::Required, Self::Ignored],
-      Self::Ignored => &[Self::Ignored],
-    }
-  }
 }
 
 #[derive(Clone, Debug)]
@@ -266,7 +286,7 @@ pub fn managed_binding_matches(
     && candidate.constraint.matches(binding)
     && match evidence {
       DiscoveryEvidence::Required => binding.supports(candidate.model.as_str(), operation),
-      DiscoveryEvidence::Preferred => unreachable!("preferred discovery expands into concrete matching passes"),
+      DiscoveryEvidence::Preferred => unreachable!("automatic discovery is resolved before matching"),
       DiscoveryEvidence::Ignored => binding.has_endpoint(candidate.model.as_str(), operation),
     }
 }
@@ -314,6 +334,9 @@ impl CandidateBinding for crate::link::ProviderBinding {
   fn driver_id(&self) -> &DriverId {
     self.driver_id()
   }
+  fn has_model(&self, model: &str) -> bool {
+    self.driver().has_model(model)
+  }
   fn supports(&self, model: &str, operation: Endpoint) -> bool {
     self.driver().supports(model, operation)
   }
@@ -329,6 +352,9 @@ impl<T: CandidateBinding + ?Sized> CandidateBinding for alloc::sync::Arc<T> {
   }
   fn driver_id(&self) -> &DriverId {
     (**self).driver_id()
+  }
+  fn has_model(&self, model: &str) -> bool {
+    (**self).has_model(model)
   }
   fn supports(&self, model: &str, operation: Endpoint) -> bool {
     (**self).supports(model, operation)
@@ -420,29 +446,97 @@ mod tests {
   }
 
   #[test]
-  fn discovery_precedes_operation_fallback_and_unproven_providers() {
+  fn automatic_routing_never_broadens_discovery_on_cooldown() {
     let bindings = [
-      binding("unproven", &[], &[Endpoint::Responses]),
-      binding("discovered", &["model"], &[Endpoint::Messages]),
+      binding("deepseek", &["deepseek-chat"], &[Endpoint::ChatCompletions]),
+      binding("openai", &["gpt-6.2-sol"], &[Endpoint::Responses]),
     ];
     let route = managed(ModelSelector::Capability);
     let mut state = pool(vec![0, 1], vec![]);
+    let chat = SelectionRequest {
+      endpoint: Endpoint::ChatCompletions,
+      ..request("gpt-6.2-sol")
+    };
+    assert_eq!(
+      select(&route, chat, &bindings, &mut state, None),
+      RouteSelection::Selected {
+        binding: 1,
+        model: "gpt-6.2-sol".into(),
+        endpoint: Endpoint::Responses,
+      }
+    );
+    state.record_failure(Duration::ZERO, &1).unwrap();
+    for session in [Some("retry"), Some("fresh"), None] {
+      assert_eq!(
+        select(&route, chat, &bindings, &mut state, session),
+        RouteSelection::Unavailable
+      );
+    }
+    let allowed = BTreeSet::from(["deepseek".to_string()]);
+    let restricted = SelectionRequest {
+      allowed_providers: Some(&allowed),
+      ..chat
+    };
+    assert_eq!(
+      select(&route, restricted, &bindings, &mut state, None),
+      RouteSelection::ProviderAccessDenied
+    );
+    // A genuinely unknown model can still be sent to a compatible endpoint.
+    assert_eq!(
+      select(
+        &route,
+        SelectionRequest {
+          model: "custom",
+          ..chat
+        },
+        &bindings,
+        &mut state,
+        None
+      ),
+      RouteSelection::Selected {
+        binding: 0,
+        model: "custom".into(),
+        endpoint: Endpoint::ChatCompletions,
+      }
+    );
+  }
+
+  #[test]
+  fn cooldown_can_change_the_operation_only_for_another_discovered_binding() {
+    let bindings = [
+      binding("first", &["model"], &[Endpoint::Responses]),
+      binding("unproven", &[], &[Endpoint::Responses]),
+      binding("other", &["model"], &[Endpoint::Messages]),
+    ];
+    let route = managed(ModelSelector::Capability);
+    let mut state = pool(vec![0, 1], vec![2]);
+    state.record_failure(Duration::ZERO, &0).unwrap();
     assert_eq!(
       select(&route, request("model"), &bindings, &mut state, None),
       RouteSelection::Selected {
-        binding: 1,
+        binding: 2,
         model: "model".into(),
         endpoint: Endpoint::Messages,
       }
     );
-    state.record_failure(Duration::ZERO, &1).unwrap();
+  }
+
+  #[test]
+  fn incompatible_operation_does_not_make_a_known_model_unknown() {
+    let bindings = [
+      binding("known", &["model"], &[Endpoint::Messages]),
+      binding("other", &[], &[Endpoint::Responses]),
+    ];
+    let route = RoutePlan::Managed(ManagedRoute::new(
+      ManagedTarget::new(ProviderSelector::Any, ModelSelector::Capability),
+      OperationPolicy::Preserve,
+      None,
+      ManagedRetry::Never,
+    ));
+    let mut state = pool(vec![0, 1], vec![]);
     assert_eq!(
       select(&route, request("model"), &bindings, &mut state, None),
-      RouteSelection::Selected {
-        binding: 0,
-        model: "model".into(),
-        endpoint: Endpoint::Responses,
-      }
+      RouteSelection::NoAccount
     );
   }
 
@@ -477,7 +571,7 @@ mod tests {
     state.record_failure(Duration::ZERO, &1).unwrap();
     assert_eq!(
       select(&route, request("family"), &bindings, &mut state, None),
-      RouteSelection::NoAccount
+      RouteSelection::Unavailable
     );
   }
 
@@ -554,7 +648,7 @@ mod tests {
     };
     assert_eq!(
       select(&route, allowed_request, &bindings, &mut state, None),
-      RouteSelection::NoAccount
+      RouteSelection::Unavailable
     );
     let denied_request = SelectionRequest {
       allowed_providers: Some(&denied),

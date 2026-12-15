@@ -68,6 +68,7 @@ pub enum ErrorKind {
   UnknownProfile { profile: SmolStr },
   InvalidRoute,
   NoAccount { model: SmolStr },
+  AccountsUnavailable,
   ProviderAccessDenied,
   UpstreamStatus { status: u16, body: SmolStr },
   Stopped,
@@ -214,8 +215,11 @@ impl CandidateBinding for Binding {
   fn driver_id(&self) -> &DriverId {
     &self.driver
   }
+  fn has_model(&self, model: &str) -> bool {
+    model.is_empty() || self.models.with(|models| models.contains_key(model))
+  }
   fn supports(&self, model: &str, endpoint: Endpoint) -> bool {
-    (model.is_empty() || self.models.with(|models| models.contains_key(model))) && self.has_endpoint(model, endpoint)
+    self.has_model(model) && self.has_endpoint(model, endpoint)
   }
   fn has_endpoint(&self, model: &str, endpoint: Endpoint) -> bool {
     self
@@ -244,6 +248,10 @@ impl CandidateBinding for RequestBinding<'_> {
 
   fn driver_id(&self) -> &DriverId {
     self.binding.driver_id()
+  }
+
+  fn has_model(&self, model: &str) -> bool {
+    self.binding.has_model(model)
   }
 
   fn supports(&self, model: &str, endpoint: Endpoint) -> bool {
@@ -470,6 +478,8 @@ pub struct RequestInput {
   pub profile: Option<String>,
   pub generation_options: Option<GenerationOptions>,
   pub allowed_providers: Option<BTreeSet<String>>,
+  /// Explicit in-process destination, still subject to the route and access policy.
+  pub requested_provider: Option<ProviderId>,
   pub content_encoding: Option<String>,
   pub method: &'static str,
   pub dry_run: bool,
@@ -510,6 +520,7 @@ impl RequestInput {
       profile: None,
       generation_options: None,
       allowed_providers: None,
+      requested_provider: None,
       content_encoding,
       method: "POST",
       dry_run: false,
@@ -567,6 +578,8 @@ pub struct Session<T: Transport, C: Clock, E: Events> {
   limits: Limits,
   attempt: u32,
   retry: RetryPolicy,
+  /// Bindings that failed before receiving a status on this request only.
+  transport_failures: BTreeSet<usize>,
   terminal: bool,
   stage: Stage,
   native_request: Option<Value>,
@@ -582,6 +595,7 @@ impl<T: Transport, C: Clock, E: Events> Session<T, C, E> {
       limits: Limits::default(),
       attempt: 0,
       retry: RetryPolicy::default(),
+      transport_failures: BTreeSet::new(),
       terminal: false,
       stage: Stage::Extract,
       native_request: None,
@@ -655,12 +669,39 @@ impl<T: Transport, C: Clock, E: Events> Session<T, C, E> {
     extracted: &RequestInterpretation,
     required: Option<&ProviderOrigin>,
   ) -> Result<RouteSelection<usize>, Error> {
+    let selection = self.select_route_avoiding(route, pool, extracted, required, &self.transport_failures)?;
+    if selection == RouteSelection::Unavailable && !self.transport_failures.is_empty() {
+      // Allow a retry on the same account when no other eligible binding is healthy.
+      return self.select_route_avoiding(route, pool, extracted, required, &BTreeSet::new());
+    }
+    Ok(selection)
+  }
+
+  fn select_route_avoiding(
+    &self,
+    route: &RoutePlan,
+    pool: &Pool,
+    extracted: &RequestInterpretation,
+    required: Option<&ProviderOrigin>,
+    avoid: &BTreeSet<usize>,
+  ) -> Result<RouteSelection<usize>, Error> {
     let request = SelectionRequest {
       model: &extracted.model,
       endpoint: self.input.endpoint,
       allowed_providers: self.input.allowed_providers.as_ref(),
     };
     let now = self.observer().clock.now();
+    // Keep all bindings visible to discovery. Only filter the eligible ranks
+    // so a transport retry cannot turn a known model into an unknown one.
+    let acquire = |ranks: &BTreeMap<usize, i32>| {
+      let session = extracted.session_id.as_deref();
+      if avoid.is_empty() {
+        return self.state.select(pool, now, session, ranks);
+      }
+      let mut untried = ranks.clone();
+      untried.retain(|index, _| !avoid.contains(index));
+      self.state.select(pool, now, session, &untried)
+    };
     let media = media::Requirements::from_request(self.input.endpoint, &self.input.body);
     let known_modalities = pool.members.iter().any(|&index| {
       self.state.bindings[index].models.with(|models| {
@@ -674,7 +715,7 @@ impl<T: Transport, C: Clock, E: Events> Session<T, C, E> {
         route,
         request,
         pool.members.iter().map(|&index| (index, &self.state.bindings[index])),
-        |ranks| self.state.select(pool, now, extracted.session_id.as_deref(), ranks),
+        acquire,
       )
       .map_err(|error| Error::new("resolve", error).with_kind(ErrorKind::InvalidRoute));
     }
@@ -706,7 +747,7 @@ impl<T: Transport, C: Clock, E: Events> Session<T, C, E> {
       route,
       request,
       bindings.iter().map(|(index, binding)| (*index, binding)),
-      |ranks| self.state.select(pool, now, extracted.session_id.as_deref(), ranks),
+      acquire,
     )
     .map_err(|error| Error::new("resolve", error).with_kind(ErrorKind::InvalidRoute))
   }
@@ -781,7 +822,7 @@ impl Drop for CredentialLease<'_> {
 }
 
 impl<T: Transport, C: Clock, E: Events> Session<T, C, E> {
-  async fn ensure_credentials(&mut self, index: usize) -> Result<AccountConfig, Error> {
+  async fn ensure_credentials(&mut self, index: usize, pool: &AccountPoolId) -> Result<AccountConfig, Error> {
     use core::task::Poll;
     let shared = self.state.clone();
     let binding = &shared.bindings[index];
@@ -822,6 +863,9 @@ impl<T: Transport, C: Clock, E: Events> Session<T, C, E> {
       .map_err(|source| {
         let mut error = Error::new("send", &source);
         error.recoverable = transport.recoverable(&source);
+        if error.recoverable {
+          self.transport_failures.insert(index);
+        }
         error
       })?;
     if !(200..300).contains(&head.status) {
@@ -830,6 +874,11 @@ impl<T: Transport, C: Clock, E: Events> Session<T, C, E> {
       let mut error = Error::new("send", format!("credential exchange {}: {detail}", head.status));
       error.recoverable =
         crate::driver::classify_status(head.status) == crate::driver::StatusDisposition::RecoverableFailure;
+      if error.recoverable {
+        self
+          .state
+          .record_feedback(pool, index, None, self.observer().clock.now(), AccountFeedback::Failure)?;
+      }
       return Err(error);
     }
     let bytes = read_all(&mut **transport, self.limits.max_response_bytes)
@@ -913,6 +962,16 @@ impl<T: Transport, C: Clock, E: Events> crate::driver::Session for Session<T, C,
       .plan
       .route(profile.route())
       .ok_or_else(|| Error::new("resolve", "unknown route"))?;
+    let scoped;
+    let route = if let Some(provider) = &self.input.requested_provider {
+      if !route.allows_provider(provider) {
+        return Err(Error::new("resolve", "provider is excluded by the route").with_kind(ErrorKind::InvalidRoute));
+      }
+      scoped = route.clone().with_providers(Some(BTreeSet::from([provider.clone()])));
+      &scoped
+    } else {
+      route
+    };
     media::validate_assets(&self.input.media_assets, self.observer().clock.unix_seconds())?;
     if !self.input.media_assets.is_empty() && matches!(route, RoutePlan::Relay(_)) {
       return Err(Error::new(
@@ -1045,6 +1104,12 @@ impl<T: Transport, C: Clock, E: Events> crate::driver::Session for Session<T, C,
         Err(Error::new("resolve", reason).with_kind(ErrorKind::NoAccount {
           model: extracted.model.clone(),
         }))
+      }
+      RouteSelection::Unavailable => {
+        let mut error = Error::new("resolve", "all eligible accounts are temporarily unavailable")
+          .with_kind(ErrorKind::AccountsUnavailable);
+        error.recoverable = true;
+        Err(error)
       }
       RouteSelection::ProviderAccessDenied => {
         Err(Error::new("resolve", "provider access denied").with_kind(ErrorKind::ProviderAccessDenied))
@@ -1250,20 +1315,8 @@ impl<T: Transport, C: Clock, E: Events> crate::driver::Session for Session<T, C,
       return Err(error);
     }
     let mut prepared = converted.prepared.clone();
-    if let Target::Account { binding, .. } = resolved.target {
-      let account = match self.ensure_credentials(binding).await {
-        Ok(account) => account,
-        Err(error) => {
-          self.record_send_outcome(
-            &resolved.target,
-            extracted.session_id.as_deref(),
-            SendOutcome::Failure {
-              recoverable: error.recoverable,
-            },
-          )?;
-          return Err(error);
-        }
-      };
+    if let Target::Account { binding, ref pool } = resolved.target {
+      let account = self.ensure_credentials(binding, pool).await?;
       self.stage = Stage::Send;
       let driver = self.state.bindings[binding].driver.as_str();
       let vars = self.template_vars();
@@ -1316,13 +1369,11 @@ impl<T: Transport, C: Clock, E: Events> crate::driver::Session for Session<T, C,
       Err(source) => {
         let mut error = Error::new("send", &source);
         error.recoverable = transport.recoverable(&source);
-        self.record_send_outcome(
-          &resolved.target,
-          extracted.session_id.as_deref(),
-          SendOutcome::Failure {
-            recoverable: error.recoverable,
-          },
-        )?;
+        if error.recoverable {
+          if let Target::Account { binding, .. } = resolved.target {
+            self.transport_failures.insert(binding);
+          }
+        }
         return Err(error);
       }
     };

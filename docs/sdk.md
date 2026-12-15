@@ -503,7 +503,10 @@ provider/account linking and route selection in `tokn-accounts`:
   references but cannot be selected; provider URLs are owned by v2 configuration.
 - `selection::select_route` handles provider/driver qualification, model families,
   capability evidence, operation fallback, provider scores, and access filtering.
-  Both adapters pass only the selected pool's bindings to this algorithm.
+  Both adapters pass only the selected pool's bindings to this algorithm. If a
+  provider in the pool and route advertises a concrete model, automatic routing
+  requires model support even when that provider is unavailable. Endpoint-only
+  matching remains available for unknown IDs.
 - `PoolState` owns round-robin, cooldown, fallback tiers, and session affinity.
   The shared state locks each transaction under std and borrows it locally under
   `no_std`, using the selected adapter's monotonic clock.
@@ -528,8 +531,9 @@ The shared session supplies error facts and the transport method to `next_delay`
   initial delay; a zero delay skips the timer.
 - Safe-method policies allow only GET, HEAD, OPTIONS, and TRACE. SDK LLM API
   calls use POST, so account relays require an explicit buffered policy to replay.
-- The shared driver resolves an account again for every retry. Account cooldown
-  still applies to recoverable send failures even when retries are disabled.
+- The shared driver resolves an account again for every retry. After a transport
+  failure, the session prefers an untried eligible account. If none is available,
+  it may retry the original account within the configured budget.
 
 Timers and concrete transport-error classification remain platform services.
 HTTP status handling and account feedback share `tokn_requests::send_policy`.
@@ -537,13 +541,18 @@ Response handling and pool feedback are separate decisions:
 
 | Request path | Received status handling | Account feedback |
 | --- | --- | --- |
-| Managed or account-credential API | Below 400 proceeds; 4xx fails permanently; 500 and above fails recoverably | Successful send records success; recoverable failure starts cooldown; permanent failure leaves state unchanged |
+| Managed or account-credential API | Below 400 proceeds. 4xx fails permanently. 500 and above fails recoverably. | Below 400 records success. 4xx leaves state unchanged. 500 and above starts cooldown. |
 | Client-credential v2 relay | Every status is forwarded | No account feedback |
 | Account-credential v2 forward proxy | Every status is forwarded | 401, 403, 408, 425, 429, and 500–599 start cooldown; other received statuses record success |
 | Legacy standard proxy | Below 500 is forwarded; 500 and above fails recoverably | No v2 account feedback |
 
-Forwarding an HTTP error does not itself trigger replay. A recoverable send
-error cools the selected v2 account even if retries are disabled or exhausted.
+Forwarding an HTTP error does not itself trigger replay. A transport error
+before response headers leaves shared account health and affinity unchanged.
+Status-based cooldown applies even if retries are disabled or exhausted.
+Overlapping failures share the active deadline. A failure after expiry doubles
+the delay up to 32 times the configured base. Success resets the delay.
+If every eligible account is cooling down, resolution returns a recoverable
+`AccountsUnavailable` error (HTTP 503 at the gateway) without sending a request.
 Successful send feedback commits session affinity before response decoding or
 stream consumption; a later body failure does not replay or cool that account.
 Shared execution state uses brief synchronized transactions under std and local

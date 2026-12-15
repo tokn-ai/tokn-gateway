@@ -646,13 +646,18 @@ provider. Equal-scored healthy accounts retain round-robin behavior. Account
 tier, session affinity, cooldown, route provider restrictions, and endpoint
 compatibility still apply; provider-qualified requests do not use these scores.
 
-Model discovery is evidence for automatic routing, not a complete list of IDs
-an upstream accepts. Automatic routing first prefers a provider that advertises
-the concrete model, then falls back to an endpoint-compatible provider and lets
-the upstream decide whether the ID exists. Fixed-provider and provider/driver-
-qualified requests go directly to their compatible destination. Provider access
-restrictions and endpoint compatibility still apply. Named model families
-continue choosing discovered members in their configured order.
+Automatic routing checks the profile's pool and route for providers that
+advertise the requested model. If any do, only those providers can receive
+the request, including retries. If none do, the gateway may send the unknown
+ID to a compatible endpoint. Fixed-provider and provider/driver-qualified
+requests use their explicit destination. Named families try discovered members
+in their configured order. Access and endpoint restrictions always apply.
+
+When every eligible account is cooling down, the gateway returns HTTP 503
+(`service_unavailable`). Failures during the same cooldown share one deadline.
+Connection failures before an HTTP response leave account health unchanged.
+When retries are enabled, a managed request tries another eligible account
+if available and can retry the same account otherwise.
 
 All API-capable profiles are visible on every `llm_api`
 listener. Named profiles default to `/{profile}/v1`; `default` uses `/v1`.

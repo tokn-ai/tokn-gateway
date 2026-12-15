@@ -451,6 +451,7 @@ fn proxy_pipeline_error_to_api_error(err: &tokn_requests::PipelineError, host_wi
     RequestsError::ProviderAccessDenied => ApiError::forbidden("API key does not allow the requested provider"),
     RequestsError::InvalidAccessPolicy => ApiError::internal("invalid API-key provider policy"),
     RequestsError::NoAccount { endpoint, model } => ApiError::not_implemented(endpoint.to_string(), model.to_string()),
+    RequestsError::AccountsUnavailable => ApiError::AccountsUnavailable,
     RequestsError::NoProviderAccount { provider_id } => ApiError::bad_request(format!(
       "switch mode requires a recognized provider URL with a configured account, got provider '{provider_id}'"
     )),
