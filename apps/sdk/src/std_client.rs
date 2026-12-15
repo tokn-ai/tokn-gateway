@@ -204,9 +204,9 @@ fn load_snapshot(source: &Source) -> Result<Snapshot<HttpClients>> {
       _ => None,
     })
     .collect();
-  let (execution, metadata) = PreparedExecution::new(rules, &accounts)
+  let execution = PreparedExecution::new(rules, &accounts)
     .map_err(|source| Error::BuildEngine { source })?
-    .into_parts();
+    .into_execution();
   let pool =
     HttpClients::build(&service.outbound().to_http_client_options()).map_err(|source| Error::BuildEngine { source })?;
   let default_profile = source
@@ -219,7 +219,6 @@ fn load_snapshot(source: &Source) -> Result<Snapshot<HttpClients>> {
     pool,
     default_profile,
     profile_aliases,
-    metadata: Some(metadata),
     files: Some(FileMetadata {
       config_path,
       auth_path,

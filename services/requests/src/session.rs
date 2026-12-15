@@ -39,6 +39,8 @@ use tokn_service::transport::{Request, ResponseHead, Transport};
 pub mod continuation;
 mod events;
 mod media;
+mod models;
+use models::{ModelSnapshot, ModelSource};
 #[cfg(all(test, feature = "std"))]
 mod media_tests;
 mod native_sse;
@@ -215,12 +217,18 @@ struct Binding {
   driver: DriverId,
   driver_identity: SmolStr,
   base_url: String,
-  models: StateCell<ModelInventory>,
+  models: StateCell<ModelSource>,
   credentials: StateCell<CredentialState>,
   cleartext: CleartextHttpPolicy,
 }
 
 impl Binding {
+  #[cfg(all(test, feature = "std"))]
+  fn model_snapshot(&self) -> Shared<ModelSnapshot> {
+    // Release the binding lock before any provider-local rebuild.
+    self.models.with(|source| source.clone()).snapshot()
+  }
+
   fn continuation_origin(&self, endpoint: Endpoint, model: &str) -> ProviderOrigin {
     ProviderOrigin::new(
       self.provider.as_str(),
@@ -281,7 +289,10 @@ impl ExecutionState {
       plan,
       &metadata,
       |i| Shared::new(accounts[i].clone()),
-      models,
+      models
+        .into_iter()
+        .map(|(id, entries)| (id, ModelSource::supplied(entries)))
+        .collect(),
       pools,
     ))
   }
@@ -313,12 +324,20 @@ impl ExecutionState {
         )
       })
       .collect();
+    // The linked target and its model cache are shared by every account
+    // under this configured provider, even when a driver serves many targets.
+    let mut models = BTreeMap::new();
+    for binding in providers.bindings() {
+      models
+        .entry(binding.provider_id().clone())
+        .or_insert_with(|| ModelSource::live(binding.driver().clone()));
+    }
     let accounts = providers.accounts();
     Ok(Self::from_metadata(
       plan,
       metadata,
       |i| accounts.as_slice()[i].config().clone(),
-      BTreeMap::new(),
+      models,
       pools,
     ))
   }
@@ -365,7 +384,7 @@ impl ExecutionState {
     plan: ExecutionRules,
     metadata: &ProviderMetadataGraph,
     account: impl Fn(usize) -> Shared<AccountConfig>,
-    models: BTreeMap<ProviderId, ModelInventory>,
+    models: BTreeMap<ProviderId, ModelSource>,
     pools: BTreeMap<AccountPoolId, Pool>,
   ) -> Self {
     let destinations = metadata
@@ -385,7 +404,12 @@ impl ExecutionState {
           driver: binding.driver_id().clone(),
           driver_identity: SmolStr::new(binding.driver_identity()),
           base_url: destination.base_url().to_string(),
-          models: StateCell::new(models.get(provider).cloned().unwrap_or_default()),
+          models: StateCell::new(
+            models
+              .get(provider)
+              .cloned()
+              .unwrap_or_else(|| ModelSource::supplied(ModelInventory::new())),
+          ),
           credentials: StateCell::new(CredentialState::new((*account).clone())),
           cleartext: destination.cleartext_policy(),
         }
@@ -400,10 +424,12 @@ impl ExecutionState {
   }
 
   pub fn set_binding_models(&self, provider: &ProviderId, account_id: &str, models: ModelInventory) {
-    for binding in &self.bindings {
-      if &binding.provider == provider && binding.account.id == account_id {
-        binding.models.with(|current| *current = models.clone());
-      }
+    if let Some(binding) = self
+      .bindings
+      .iter()
+      .find(|binding| &binding.provider == provider && binding.account.id == account_id)
+    {
+      binding.models.with(|current| *current = ModelSource::supplied(models));
     }
   }
   fn record_feedback(
@@ -524,7 +550,11 @@ impl<T: Transport> Drop for Exchange<T> {
 
 #[derive(Clone)]
 enum Target {
-  Account { binding: usize, pool: AccountPoolId },
+  Account {
+    binding: usize,
+    pool: AccountPoolId,
+    models: Shared<ModelSnapshot>,
+  },
   Client,
 }
 #[derive(Clone)]
@@ -588,7 +618,7 @@ impl<T: Transport, C: Clock, E: Events> Session<T, C, E> {
 }
 impl<T: Transport, C: Clock, E: Events> Session<T, C, E> {
   fn record_response(&self, target: &Target, session_id: Option<&str>, status: u16) -> Result<(), Error> {
-    let Target::Account { binding, pool } = target else {
+    let Target::Account { binding, pool, .. } = target else {
       return Ok(());
     };
     let failure = match AccountFeedbackPolicy::Api.feedback(SendOutcome::Response { status }) {
@@ -637,14 +667,14 @@ impl<T: Transport, C: Clock, E: Events> Session<T, C, E> {
   }
 
   fn shape_managed_body(&self, resolved: &Resolved, body: &Value) -> Result<Value, Error> {
-    let Target::Account { binding, .. } = resolved.target else {
+    let Target::Account {
+      binding, ref models, ..
+    } = resolved.target
+    else {
       unreachable!("managed request requires an account")
     };
     let binding = &self.state.bindings[binding];
-    let metadata = binding
-      .models
-      .with(|models| models.get(&resolved.model).cloned())
-      .unwrap_or_default();
+    let metadata = models.entries.get(&resolved.model);
     let body = crate::preparation::prepare_managed_body(
       self.input.endpoint,
       body,
@@ -652,8 +682,8 @@ impl<T: Transport, C: Clock, E: Events> Session<T, C, E> {
         endpoint: resolved.endpoint,
         provider_id: binding.driver.as_str(),
         model: &resolved.model,
-        reasoning_efforts: metadata.reasoning_efforts.as_deref(),
-        reasoning_supported: metadata.reasoning_supported,
+        reasoning_efforts: metadata.and_then(|m| m.reasoning_efforts.as_deref()),
+        reasoning_supported: metadata.and_then(|m| m.reasoning_supported),
       },
       self.input.generation_options.as_ref(),
     )
@@ -662,7 +692,7 @@ impl<T: Transport, C: Clock, E: Events> Session<T, C, E> {
       binding.driver.as_str(),
       resolved.endpoint,
       body,
-      metadata.reasoning_supported,
+      metadata.and_then(|m| m.reasoning_supported),
     )
     .map_err(|error| Error::new("convert_request", error))?;
     if self.input.continuation.is_some() && resolved.endpoint == Endpoint::Responses {
@@ -1056,7 +1086,7 @@ impl<T: Transport, C: Clock, E: Events> crate::driver::Session for Session<T, C,
       return Err(error);
     }
     let mut prepared = converted.prepared.clone();
-    if let Target::Account { binding, ref pool } = resolved.target {
+    if let Target::Account { binding, ref pool, .. } = resolved.target {
       let account = self.ensure_credentials(binding, pool).await?;
       self.stage = Stage::Send;
       let driver = self.state.bindings[binding].driver.as_str();

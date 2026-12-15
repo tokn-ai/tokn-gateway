@@ -402,7 +402,12 @@ with their own transport and clock.
 For low-level Rust integrations, call `PreparedExecution::new` and then
 `prepared.api_profile(...)` in place of `ExecutionState::use_standard_pools`
 and the standalone `build_api_profile`. This keeps profiles and bindings
-from the same generation together.
+from the same generation together. Use `prepared.into_execution()` to obtain
+the linked session state. It owns the model sources and observes changes
+without a separate `StandardMetadata::refresh` call. Each attempt uses a
+shared, immutable inventory per configured provider. A model list or
+capability update takes effect on the next attempt. Injected clients can
+still replace the inventory for one binding with `set_binding_models`.
 
 ```text
 Client<P>

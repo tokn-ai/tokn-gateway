@@ -4,72 +4,50 @@
 use super::*;
 use tokn_accounts::selection::{decide_route, CandidateBinding, RouteDecision, SelectionRequest};
 
-impl CandidateBinding for Binding {
-  fn provider_id(&self) -> &ProviderId {
-    &self.provider
-  }
-  fn driver_id(&self) -> &DriverId {
-    &self.driver
-  }
-  fn has_model(&self, model: &str) -> bool {
-    model.is_empty() || self.models.with(|models| models.contains_key(model))
-  }
-  fn supports(&self, model: &str, endpoint: Endpoint) -> bool {
-    self.has_model(model) && self.has_endpoint(model, endpoint)
-  }
-  fn has_endpoint(&self, model: &str, endpoint: Endpoint) -> bool {
-    self
-      .models
-      .with(|models| {
-        models.get(model).and_then(|m| m.endpoints.as_ref()).map(|endpoints| {
-          endpoints.contains(&endpoint) && native::supports_endpoint(self.driver.as_str(), endpoint, &self.base_url)
-        })
-      })
-      .unwrap_or_else(|| native::supports_model_endpoint(self.driver.as_str(), model, endpoint, &self.base_url))
-  }
-}
-
 struct RequestBinding<'a> {
   binding: &'a Binding,
+  models: Shared<ModelSnapshot>,
   required: Option<&'a ProviderOrigin>,
-  compatible: bool,
+  assets_match: bool,
+  origin_matches: bool,
   media: &'a media::Requirements,
   input: &'a RequestInput,
 }
 
 impl CandidateBinding for RequestBinding<'_> {
   fn provider_id(&self) -> &ProviderId {
-    self.binding.provider_id()
+    &self.binding.provider
   }
 
   fn driver_id(&self) -> &DriverId {
-    self.binding.driver_id()
+    &self.binding.driver
   }
 
   fn has_model(&self, model: &str) -> bool {
-    self.binding.has_model(model)
+    model.is_empty() || self.models.entries.contains_key(model)
   }
 
   fn supports(&self, model: &str, endpoint: Endpoint) -> bool {
-    self.matches(model, endpoint) && self.binding.supports(model, endpoint)
+    self.has_model(model) && self.has_endpoint(model, endpoint)
   }
 
   fn has_endpoint(&self, model: &str, endpoint: Endpoint) -> bool {
-    self.matches(model, endpoint) && self.binding.has_endpoint(model, endpoint)
+    self.matches(model, endpoint) && self.binding.has_endpoint(&self.models, model, endpoint)
   }
 }
 
 impl RequestBinding<'_> {
   fn matches(&self, model: &str, endpoint: Endpoint) -> bool {
-    self.compatible
+    self.assets_match
+      && (self.required.is_none() || self.origin_matches)
       && self
         .required
         .is_none_or(|origin| origin.model == model && origin.endpoint == endpoint)
-      && self.binding.models.with(|models| {
-        models
-          .get(model)
-          .is_none_or(|capabilities| self.media.accepts(capabilities))
-      })
+      && self
+        .models
+        .entries
+        .get(model)
+        .is_none_or(|capabilities| self.media.accepts(capabilities))
       && (self.media.is_text_only()
         || tokn_convert::media::validate_request(
           self.input.endpoint,
@@ -169,7 +147,9 @@ impl<T: Transport, C: Clock, E: Events> Session<T, C, E> {
       .continuation
       .as_ref()
       .and_then(|request| request.state.as_ref());
-    let mut decision = self.select_continuation_route(route, pool, extracted, required.map(ProviderState::origin))?;
+    let media = media::Requirements::from_request(self.input.endpoint, &self.input.body);
+    let mut candidates = self.request_bindings(pool, &media, required.map(ProviderState::origin));
+    let mut decision = self.select_continuation_route(route, pool, extracted, &candidates)?;
     let continuation_compatible = required.is_some() && matches!(decision.selection, RouteSelection::Selected { .. });
     if let Some(state) = required.filter(|_| !continuation_compatible) {
       if self
@@ -192,7 +172,10 @@ impl<T: Transport, C: Clock, E: Events> Session<T, C, E> {
         state
           .validate_restart()
           .map_err(|error| Self::continuation_error("resolve", error))?;
-        decision = self.select_continuation_route(route, pool, extracted, None)?;
+        for (_, candidate) in &mut candidates {
+          candidate.required = None;
+        }
+        decision = self.select_continuation_route(route, pool, extracted, &candidates)?;
       } else {
         return Err(Self::continuation_error(
           "resolve",
@@ -206,12 +189,17 @@ impl<T: Transport, C: Clock, E: Events> Session<T, C, E> {
         model,
         endpoint,
       } => {
+        let (_, selected) = candidates
+          .into_iter()
+          .find(|(index, _)| *index == binding)
+          .ok_or_else(|| Error::new("resolve", "selected account is outside its pool"))?;
         let resolved = Resolved {
           target: Target::Account {
+            models: selected.models,
             binding,
             pool: pool_id.clone(),
           },
-          provider: self.state.bindings[binding].provider.clone(),
+          provider: selected.binding.provider.clone(),
           endpoint,
           model,
           wire_identity: profile.wire_identity().clone(),
@@ -221,7 +209,6 @@ impl<T: Transport, C: Clock, E: Events> Session<T, C, E> {
         Ok(resolved)
       }
       RouteSelection::NoAccount => {
-        let media = media::Requirements::from_request(self.input.endpoint, &self.input.body);
         let reason = if !media.is_text_only() || !self.input.media_assets.is_empty() {
           "no eligible account satisfies this request's media capabilities, endpoint, and resource scope"
         } else {
@@ -247,12 +234,59 @@ impl<T: Transport, C: Clock, E: Events> Session<T, C, E> {
     }
   }
 
+  fn request_bindings<'a>(
+    &'a self,
+    pool: &Pool,
+    media: &'a media::Requirements,
+    required: Option<&'a ProviderOrigin>,
+  ) -> Vec<(usize, RequestBinding<'a>)> {
+    // Pin one revision per live provider through selection, a possible
+    // continuation restart and generation shaping. Retries can see updates.
+    #[cfg(feature = "std")]
+    let mut providers = BTreeMap::new();
+    pool
+      .members
+      .iter()
+      .map(|&index| {
+        let binding = &self.state.bindings[index];
+        let source = binding.models.with(|source| source.clone());
+        let models = match source {
+          ModelSource::Supplied(snapshot) => snapshot,
+          #[cfg(feature = "std")]
+          ModelSource::Live(live) => providers
+            .entry(&binding.provider)
+            .or_insert_with(|| live.snapshot())
+            .clone(),
+        };
+        let origin_matches =
+          required.is_none_or(|origin| binding.continuation_origin(origin.endpoint, origin.model.as_str()) == *origin);
+        let assets_match = self
+          .input
+          .media_assets
+          .iter()
+          .all(|asset| media::matches_asset(binding, asset));
+        (
+          index,
+          RequestBinding {
+            binding,
+            models,
+            required,
+            assets_match,
+            origin_matches,
+            media,
+            input: &self.input,
+          },
+        )
+      })
+      .collect()
+  }
+
   fn select_continuation_route(
     &self,
     route: &RoutePlan,
     pool: &Pool,
     extracted: &RequestInterpretation,
-    required: Option<&ProviderOrigin>,
+    bindings: &[(usize, RequestBinding<'_>)],
   ) -> Result<RouteDecision<usize>, Error> {
     let lookup = PoolLookup {
       route,
@@ -268,47 +302,17 @@ impl<T: Transport, C: Clock, E: Events> Session<T, C, E> {
       bindings: &self.state.bindings,
     };
     let clock = &self.observer().clock;
-    let members = pool.members.iter().map(|&index| (index, &self.state.bindings[index]));
-    let media = media::Requirements::from_request(self.input.endpoint, &self.input.body);
-    if required.is_none()
-      && media.is_text_only()
-      && self.input.media_assets.is_empty()
-      && !members.clone().any(|(_, binding)| binding.has_known_modalities())
-    {
-      return lookup.select(clock, members);
-    }
-    let bindings: Vec<_> = members
-      .map(|(index, binding)| {
-        let compatible = required
-          .is_none_or(|origin| binding.continuation_origin(origin.endpoint, origin.model.as_str()) == *origin)
-          && self
-            .input
-            .media_assets
-            .iter()
-            .all(|asset| media::matches_asset(binding, asset));
-        (
-          index,
-          RequestBinding {
-            binding,
-            required,
-            compatible,
-            media: &media,
-            input: &self.input,
-          },
-        )
-      })
-      .collect();
     lookup.select(clock, bindings.iter().map(|(index, binding)| (*index, binding)))
   }
 }
 
 impl Binding {
-  fn has_known_modalities(&self) -> bool {
-    self.models.with(|models| {
-      models
-        .values()
-        .any(|metadata| metadata.input_modalities.is_some() || metadata.output_modalities.is_some())
-    })
+  pub(super) fn has_endpoint(&self, models: &ModelSnapshot, model: &str, endpoint: Endpoint) -> bool {
+    let driver = self.driver.as_str();
+    match models.endpoint(model, endpoint) {
+      Some(supported) => supported && native::supports_endpoint(driver, endpoint, &self.base_url),
+      None => native::supports_model_endpoint(driver, model, endpoint, &self.base_url),
+    }
   }
 }
 

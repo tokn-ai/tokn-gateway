@@ -8,6 +8,7 @@ use bytes::Bytes;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 
 pub mod error;
@@ -28,7 +29,7 @@ pub enum AuthKind {
   StaticApiKey,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Modalities {
   pub text: bool,
   pub audio: bool,
@@ -56,14 +57,14 @@ impl Modalities {
   };
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(untagged)]
 pub enum Interleaved {
   Disabled(bool),
   Field { field: String },
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Capabilities {
   pub temperature: bool,
   pub reasoning: bool,
@@ -76,26 +77,26 @@ pub struct Capabilities {
   pub interleaved: Interleaved,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Cost {
   pub input: f64,
   pub output: f64,
   pub cache: Option<CacheCost>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct CacheCost {
   pub read: f64,
   pub write: f64,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Limits {
   pub context: u32,
   pub output: u32,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct ModelInfo {
   pub id: String,
   pub name: String,
@@ -130,23 +131,38 @@ pub struct ProviderInfo {
 /// identity and effort metadata together without erasing catalogue knowledge.
 #[derive(Debug, Default)]
 pub struct ModelCache {
+  revision: AtomicU64,
   inner: RwLock<Option<CachedModels>>,
   catalogue: RwLock<Option<Vec<ModelInfo>>>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 struct CachedModels {
   ids: HashSet<String>,
   reasoning_efforts: HashMap<String, Vec<ReasoningEffort>>,
 }
 
 impl ModelCache {
+  /// Changes whenever either source publishes different routing evidence.
+  /// Writers increment before releasing their source lock, so a reader can
+  /// detect any intervening publication by checking before and after a read.
+  pub fn revision(&self) -> u64 {
+    self.revision.load(Ordering::Acquire)
+  }
+
+  fn replace<T: PartialEq>(&self, source: &RwLock<Option<T>>, next: T) {
+    if let Ok(mut guard) = source.write() {
+      if guard.as_ref() != Some(&next) {
+        *guard = Some(next);
+        self.revision.fetch_add(1, Ordering::Release);
+      }
+    }
+  }
+
   /// Replace the provider's catalogue snapshot, including a successful empty
   /// result. An empty snapshot differs from a catalogue not yet refreshed.
   pub fn set_catalogue(&self, models: Vec<ModelInfo>) {
-    if let Ok(mut guard) = self.catalogue.write() {
-      *guard = Some(models);
-    }
+    self.replace(&self.catalogue, models);
   }
 
   /// The latest catalogue snapshot, or `None` before the first refresh.
@@ -175,12 +191,13 @@ impl ModelCache {
   }
 
   pub fn set(&self, ids: HashSet<String>) {
-    if let Ok(mut g) = self.inner.write() {
-      *g = Some(CachedModels {
+    self.replace(
+      &self.inner,
+      CachedModels {
         ids,
         reasoning_efforts: HashMap::new(),
-      });
-    }
+      },
+    );
   }
 
   /// Cache a successful upstream list, including explicit effort capabilities.
@@ -199,9 +216,7 @@ impl ModelCache {
       }
     }
     if !cached.ids.is_empty() {
-      if let Ok(mut guard) = self.inner.write() {
-        *guard = Some(cached);
-      }
+      self.replace(&self.inner, cached);
     }
   }
 
@@ -629,6 +644,38 @@ mod tests {
       limit: Limits { context: 0, output: 0 },
       release_date: None,
     }
+  }
+
+  #[test]
+  fn model_revisions_track_replacements_including_capability_only_changes() {
+    let cache = ModelCache::default();
+    let mut initial = model("one", None);
+    let start = cache.revision();
+    cache.set_catalogue(vec![initial.clone()]);
+    assert_ne!(cache.revision(), start);
+    let revision = cache.revision();
+    cache.set_catalogue(vec![initial.clone()]);
+    cache.set_models(&[]);
+    cache.set_models(&[serde_json::json!({"ignored":"missing id"})]);
+    assert_eq!(cache.revision(), revision);
+    initial.capabilities.input.image = true;
+    cache.set_catalogue(vec![initial]);
+    assert_ne!(cache.revision(), revision);
+    let revision = cache.revision();
+    cache.set(HashSet::from(["one".into()]));
+    assert_ne!(cache.revision(), revision);
+    let revision = cache.revision();
+    cache.set_models(&[serde_json::json!({"id":"one"})]);
+    assert_eq!(cache.revision(), revision);
+    cache.set_models(&[serde_json::json!({"id":"one","supported_reasoning_levels":[]})]);
+    assert_ne!(cache.revision(), revision);
+    let revision = cache.revision();
+    cache.set(HashSet::from(["one".into()]));
+    assert_ne!(cache.revision(), revision, "set also clears live effort metadata");
+    let revision = cache.revision();
+    cache.set_catalogue(Vec::new());
+    assert_ne!(cache.revision(), revision);
+    assert!(cache.contains("one"));
   }
 
   #[test]

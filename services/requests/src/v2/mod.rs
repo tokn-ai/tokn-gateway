@@ -34,33 +34,10 @@ pub struct HttpClients {
   pub opaque: reqwest::Client,
 }
 
-/// Provider model caches belonging to one immutable execution configuration.
-///
-/// This is runtime metadata, separate from the HTTP, clock, and event adapters.
-/// Refreshing it only copies current model capabilities into the shared state;
-/// no lock is retained while a request is executing.
-#[derive(Clone)]
-pub struct StandardMetadata {
-  bindings: Arc<[Arc<tokn_accounts::link::ProviderBinding>]>,
-}
-
-impl StandardMetadata {
-  fn new(providers: &ProviderGraph) -> Self {
-    Self {
-      bindings: providers.bindings().cloned().collect(),
-    }
-  }
-
-  pub fn refresh(&self, execution: &ExecutionState) {
-    adapters::refresh_models(execution, &self.bindings);
-  }
-}
-
 /// Standard provider linking and mutable account state for a shared session.
 /// HTTP clients and per-request exchanges are deliberately constructed separately.
 pub struct PreparedExecution {
   execution: Arc<ExecutionState>,
-  metadata: StandardMetadata,
   providers: ProviderGraph,
   pools: AccountPoolRuntimes,
 }
@@ -73,11 +50,8 @@ impl PreparedExecution {
     let linked = link_execution_account_pools(&plan, &providers)?;
     let pools = build_account_pool_runtimes(&linked);
     let execution = Arc::new(ExecutionState::from_standard(plan, &providers, &pools)?);
-    let metadata = StandardMetadata::new(&providers);
-    metadata.refresh(&execution);
     Ok(Self {
       execution,
-      metadata,
       providers,
       pools,
     })
@@ -95,8 +69,8 @@ impl PreparedExecution {
     &self.pools
   }
 
-  pub fn into_parts(self) -> (Arc<ExecutionState>, StandardMetadata) {
-    (self.execution, self.metadata)
+  pub fn into_execution(self) -> Arc<ExecutionState> {
+    self.execution
   }
 }
 
@@ -251,14 +225,7 @@ impl PreparedExecution {
       }
       _ => None,
     };
-    let service = adapters::request_service(
-      self.execution.clone(),
-      id.clone(),
-      self.metadata.clone(),
-      http,
-      events,
-      mode,
-    );
+    let service = adapters::request_service(self.execution.clone(), id.clone(), http, events, mode);
     let http = service.http_service();
     Ok(Some(ApiProfileRuntime {
       service,
