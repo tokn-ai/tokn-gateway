@@ -7,7 +7,7 @@ use tokn_config::v2::{
   RawProfileBinding, RawProviderSelector, RawQualificationNamespace, RawRelayCredentials, RawRelayDestination,
   RawRequestLimits, RawRetryPolicy, RawRoute, RawRouteRetry, RawService, RawWireIdentity, SCHEMA_VERSION,
 };
-use tokn_config::{Config, ProxyProviderMode, RouteMode};
+use tokn_config::{Config, ExecutionConfigInput, ProxyProviderMode, RouteMode};
 use tokn_core::account::AccountConfig;
 
 use super::analysis::{
@@ -65,25 +65,57 @@ impl V2Projection {
   }
 }
 
-/// An in-memory legacy projection for the shared client configuration path.
+/// In-memory input for the shared client configuration path.
 ///
-/// HTTP listeners, proxy admission, and profile paths are deliberately absent.
+/// Legacy projection omits gateway admission. Native input is left intact.
 /// The caller compiles `raw_config` with `tokn_config::v2::compile_execution_config`
 /// before linking its runtime resources.
 #[derive(Clone, Debug)]
 pub struct V2ExecutionProjection {
   raw_config: RawConfig,
+  profile_aliases: BTreeMap<String, String>,
   accounts: Vec<AccountConfig>,
   warnings: Vec<V2ProjectionWarning>,
 }
 
 impl V2ExecutionProjection {
+  /// Normalize file-backed client inputs without reading or writing a store.
+  /// Current credentials own duplicate IDs. Preserve legacy-only accounts in
+  /// input order and leave duplicate legacy IDs for projection to reject.
+  pub fn from_input(input: ExecutionConfigInput, mut accounts: Vec<AccountConfig>) -> Result<Self, V2ProjectionError> {
+    match input {
+      ExecutionConfigInput::V2(raw_config) => Ok(Self {
+        raw_config,
+        profile_aliases: BTreeMap::new(),
+        accounts,
+        warnings: Vec::new(),
+      }),
+      ExecutionConfigInput::Legacy {
+        loaded,
+        inline_accounts,
+      } => {
+        let current_ids: BTreeSet<_> = accounts.iter().map(|account| account.id.clone()).collect();
+        accounts.extend(
+          inline_accounts
+            .into_iter()
+            .filter(|account| !current_ids.contains(&account.id)),
+        );
+        project_v2_execution_config(&loaded.config, &accounts)
+      }
+    }
+  }
+
+  /// Original legacy names mapped to their allocated v2 resource IDs.
+  pub fn profile_aliases(&self) -> &BTreeMap<String, String> {
+    &self.profile_aliases
+  }
+
   pub fn raw_config(&self) -> &RawConfig {
     &self.raw_config
   }
 
-  /// Ephemeral account copies with enabled account destinations promoted to
-  /// provider definitions, using the same normalization as gateway projection.
+  /// Native accounts pass through unchanged. Legacy projection promotes
+  /// enabled account destinations using the gateway normalization rules.
   pub fn accounts(&self) -> &[AccountConfig] {
     &self.accounts
   }
@@ -197,6 +229,7 @@ fn project_resources(
   let (projected_accounts, providers) = project_accounts_and_providers(accounts, options, &mut warnings)?;
   let mut ids = IdentifierAllocator::with_reserved(DEFAULT_POLICY_ID);
   let mut profiles = BTreeMap::new();
+  let mut profile_aliases = BTreeMap::new();
   let mut routes = BTreeMap::new();
 
   for policy in policies {
@@ -205,6 +238,7 @@ fn project_resources(
       Some(profile) => {
         let allocated = ids.allocate(profile);
         if allocated != profile {
+          profile_aliases.insert(profile.to_owned(), allocated.clone());
           warnings.push(V2ProjectionWarning::ProfileResourceRenamed {
             profile: profile.to_string(),
             resource_id: allocated.clone(),
@@ -287,6 +321,7 @@ fn project_resources(
   Ok((
     V2ExecutionProjection {
       raw_config,
+      profile_aliases,
       accounts: projected_accounts,
       warnings,
     },
@@ -692,6 +727,7 @@ mod tests {
     assert!(raw.connect_rules.is_empty());
     assert!(raw.profiles.values().all(|profile| profile.binding.is_none()));
     assert!(compiled.execution().profiles().contains_key("profile"));
+    assert_eq!(projection.profile_aliases()[".."], "profile");
     assert!(projection
       .warnings()
       .contains(&V2ProjectionWarning::ProfileResourceRenamed {

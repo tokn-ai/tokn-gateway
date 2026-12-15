@@ -17,6 +17,8 @@ mod analysis;
 mod compose;
 mod resources;
 
+pub use resources::account_destination_warnings;
+
 pub use compose::{project_v2_config, project_v2_execution_config, V2ExecutionProjection, V2Projection};
 
 /// Explicit choices that can relax a safety check during projection.
@@ -97,7 +99,7 @@ impl std::fmt::Display for V2BehaviorChange {
   }
 }
 
-/// A non-fatal diagnostic produced with a projection.
+/// A non-fatal diagnostic from preparing a projected or native v2 configuration.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum V2ProjectionWarning {
   BehaviorChange(V2BehaviorChange),
@@ -107,6 +109,11 @@ pub enum V2ProjectionWarning {
   ProfileResourceRenamed {
     profile: String,
     resource_id: String,
+  },
+  /// An enabled account carries a different destination from its v2 provider.
+  AccountBaseUrlIgnored {
+    provider: String,
+    count: usize,
   },
   AccountBaseUrlPromoted {
     provider: String,
@@ -144,6 +151,10 @@ impl std::fmt::Display for V2ProjectionWarning {
       Self::ProfileResourceRenamed { profile, resource_id } => {
         write!(formatter, "legacy profile `{profile}` was projected as v2 resource `{resource_id}`")
       }
+      Self::AccountBaseUrlIgnored { provider, count } => write!(
+        formatter,
+        "native v2 ignores conflicting account base_url settings for provider `{provider}` ({count} affected). Set base_url in [providers.{provider}] to change the destination"
+      ),
       Self::AccountBaseUrlPromoted {
         provider,
         accounts,

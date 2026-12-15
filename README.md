@@ -485,8 +485,19 @@ Official OpenAI routes use Responses upstream. Managed routes with
 requests and translate the response back to the requested API. Custom OpenAI-compatible
 base URLs also support native Chat Completions.
 
-Per-account `base_url` can override the provider default. Manual account
-commands write account records to `auth.yaml`; linked agents keep transferred
+In native v2, set the destination in `config.toml` under
+`[providers.<id>]`. An omitted `base_url` uses the provider or driver default.
+An enabled account with a conflicting URL in its credentials file triggers a
+warning. The provider destination still wins. Inspect it before sending traffic
+with `tokn-gateway smoke provider llama-cpp --format json`.
+
+```toml
+# In a config.toml with schema_version = 2
+[providers.llama-cpp]
+base_url = "http://127.0.0.1:8080/v1"
+```
+
+Manual account commands write account records to `auth.yaml`. Linked agents keep transferred
 credentials in their own `auth.d/<agent>.yaml` fragment. The gateway loads both
 locations as one account pool, while preserving the file that owns each account
 when credentials are refreshed or removed.
@@ -500,8 +511,12 @@ accounts:
     tier: active
     auth_type: bearer
     api_key: unused
-    base_url: http://127.0.0.1:8080/v1
 ```
+
+For unversioned configs, the gateway projects a shared account-level
+`base_url` into the provider definition in memory. Enabled accounts for the
+same provider must agree on the destination. Use separate provider IDs in v2
+when two accounts need different upstream URLs.
 
 ## Commands
 

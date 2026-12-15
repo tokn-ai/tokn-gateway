@@ -60,8 +60,11 @@ loads accounts from `auth.yaml` and `auth.d`, then adds inline legacy accounts
 whose IDs are absent from that store. Store accounts take precedence when an
 inline account has the same ID. Account-level destinations are promoted to v2
 provider destinations; conflicting destinations within a provider are rejected.
-Native v2 input uses `[providers.<id>].base_url`, while account files supply
-credentials and do not override that destination.
+Native v2 takes the destination from `[providers.<id>].base_url` or the
+provider default. An enabled account with a conflicting URL produces a
+`ConfigWarning::AccountBaseUrlIgnored` warning with the affected provider
+and account count. The warning omits both URLs. To use distinct destinations
+for the same driver, configure separate provider IDs.
 
 Projection follows v2 routing and selection semantics. Unsupported legacy
 recipes fail during loading. Inspect `client.config_warnings()` for behavior
@@ -70,9 +73,8 @@ and request profile options accept original legacy names. Generated resource
 IDs are also accepted unless an original name shadows them; original names
 take precedence in a projected legacy snapshot. Legacy API/proxy listener
 settings are outside SDK execution; the client neither compiles nor starts those
-listeners. A successful reload
-replaces warnings with the new snapshot, including an empty list for native
-v2 input; a failed reload preserves the previous warnings and runtime.
+listeners. A successful reload replaces the warning list along with the
+active snapshot. A failed reload preserves the previous warnings and runtime.
 
 The client-bound builder is the shortest path for a one-off request:
 

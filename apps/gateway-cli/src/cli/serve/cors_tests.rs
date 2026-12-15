@@ -90,24 +90,21 @@ async fn cors_reload_reads_both_schemas_and_preserves_permissions_after_invalid_
       insecure_allow_remote: false,
       no_proxy: false,
     };
-    let source = if legacy {
-      RuntimeSource::ProjectedLegacy {
-        config_path: config_path.clone(),
-        auth_path,
-        args,
-      }
-    } else {
-      RuntimeSource::NativeV2 {
-        config_path: config_path.clone(),
-        auth_path,
-        args,
-      }
+    let source = RuntimeSource {
+      schema: if legacy {
+        tokn_config::ConfigSchema::Legacy
+      } else {
+        tokn_config::ConfigSchema::V2
+      },
+      config_path: config_path.clone(),
+      auth_path,
+      args,
     };
     let loaded = source.load().unwrap();
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let server = tokio::spawn(serve_fixture(
-      loaded.compiled,
-      loaded.accounts,
+      loaded.effective.compiled,
+      loaded.effective.accounts,
       loaded.args,
       Some(source),
       shutdown_rx,

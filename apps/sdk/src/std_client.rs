@@ -1,14 +1,14 @@
-use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokn_auth::{default_auth_path, AuthStore};
-use tokn_config::{v2, ExecutionConfigInput};
+use tokn_config::v2;
 use tokn_core::event::{Event, EventBus};
 use tokn_core::provider::Endpoint;
 use tokn_core::util::http::HttpClientOptions;
 use tokn_requests::session::Error as SessionError;
 use tokn_requests::v2::adapters::{into_standard_response, ReqwestExchange, StandardEvents, TokioRuntime};
 use tokn_requests::v2::{HttpClients, PreparedExecution};
+use tokn_router_legacy_config::v2::{account_destination_warnings, V2ExecutionProjection};
 
 use crate::client::Snapshot;
 use crate::response::RawResponse;
@@ -167,29 +167,13 @@ fn load_snapshot(source: &Source) -> Result<Snapshot<HttpClients>> {
     path: auth_path.clone(),
     source,
   })?;
-  let (raw, accounts, config_warnings) = match input {
-    ExecutionConfigInput::V2(raw) => (raw, credentials.accounts, Vec::new()),
-    ExecutionConfigInput::Legacy {
-      loaded,
-      inline_accounts,
-    } => {
-      // Current auth sources own duplicate ids. Legacy-only accounts remain
-      // usable in memory without migrating or rewriting either credential file.
-      let mut accounts = credentials.accounts;
-      let auth_ids: BTreeSet<_> = accounts.iter().map(|account| account.id.clone()).collect();
-      accounts.extend(
-        inline_accounts
-          .into_iter()
-          .filter(|account| !auth_ids.contains(&account.id)),
-      );
-      tokn_router_legacy_config::v2::project_v2_execution_config(&loaded.config, &accounts)
-        .map_err(|source| Error::ProjectConfig {
-          path: config_path.clone(),
-          source: Box::new(source),
-        })?
-        .into_parts()
-    }
-  };
+  let projection =
+    V2ExecutionProjection::from_input(input, credentials.accounts).map_err(|source| Error::ProjectConfig {
+      path: config_path.clone(),
+      source: Box::new(source),
+    })?;
+  let profile_aliases = projection.profile_aliases().clone();
+  let (raw, accounts, mut config_warnings) = projection.into_parts();
   let (rules, service) = v2::compile_execution_config(&raw, &config_path)
     .map_err(|source| Error::LoadConfig {
       source: tokn_config::Error::V2 {
@@ -197,16 +181,12 @@ fn load_snapshot(source: &Source) -> Result<Snapshot<HttpClients>> {
       },
     })?
     .into_parts();
-  let profile_aliases: BTreeMap<String, String> = config_warnings
-    .iter()
-    .filter_map(|warning| match warning {
-      ConfigWarning::ProfileResourceRenamed { profile, resource_id } => Some((profile.clone(), resource_id.clone())),
-      _ => None,
-    })
-    .collect();
-  let execution = PreparedExecution::new(rules, &accounts)
-    .map_err(|source| Error::BuildEngine { source })?
-    .into_execution();
+  let prepared = PreparedExecution::new(rules, &accounts).map_err(|source| Error::BuildEngine { source })?;
+  config_warnings.extend(account_destination_warnings(&accounts, |name| {
+    let id = tokn_policy::ProviderId::new(name).ok()?;
+    Some(prepared.providers().target(&id)?.base_url().as_str())
+  }));
+  let execution = prepared.into_execution();
   let pool =
     HttpClients::build(&service.outbound().to_http_client_options()).map_err(|source| Error::BuildEngine { source })?;
   let default_profile = source
@@ -262,7 +242,7 @@ impl Client<StdPlatform> {
     self.snapshot.load().files.as_ref().map(|files| files.auth_path.clone())
   }
 
-  /// Warnings from normalizing the active legacy configuration into v2.
+  /// Warnings for the active configuration, including ignored account URLs.
   /// Failed reloads preserve the previous snapshot and its diagnostics.
   pub fn config_warnings(&self) -> Vec<ConfigWarning> {
     self

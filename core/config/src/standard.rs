@@ -1242,6 +1242,50 @@ fn classify_config_document(document: &toml::Value, path: &Path) -> Result<Confi
   schema::detect_toml(document).map_err(|error| error.at_path(path))
 }
 
+/// Policy and optional inline credentials captured from the same legacy file.
+/// Keep account decoding lazy so a persisted store, even an empty one, can
+/// completely supersede stale inline credentials during a migration preview.
+pub struct LegacyMigrationInput {
+  loaded: LoadedConfig,
+  inline_accounts: Option<toml::Value>,
+}
+
+impl LegacyMigrationInput {
+  pub fn read(path: &Path) -> Result<Self> {
+    let mut document = read_gateway_document(path)?;
+    let inline_accounts = take_inline_accounts(&mut document);
+    let loaded = load_legacy_with_sources(document, path)?;
+    Ok(Self {
+      loaded,
+      inline_accounts,
+    })
+  }
+
+  pub fn into_parts(self, persisted: Option<Vec<AccountConfig>>) -> Result<(LoadedConfig, Vec<AccountConfig>)> {
+    let accounts = match persisted {
+      Some(accounts) => accounts,
+      None => decode_inline_accounts(self.inline_accounts, &self.loaded.sources.root)?,
+    };
+    Ok((self.loaded, accounts))
+  }
+}
+
+fn take_inline_accounts(document: &mut toml::Value) -> Option<toml::Value> {
+  document.as_table_mut()?.remove("accounts")
+}
+
+fn decode_inline_accounts(value: Option<toml::Value>, path: &Path) -> Result<Vec<AccountConfig>> {
+  Ok(
+    value
+      .map(toml::Value::try_into)
+      .transpose()
+      .context(error::ParseSnafu {
+        path: path.to_path_buf(),
+      })?
+      .unwrap_or_default(),
+  )
+}
+
 /// Read configuration for an in-process client without validating listeners.
 ///
 /// The primary file must exist. Legacy documents use the same sorted overlays
@@ -1252,18 +1296,10 @@ fn classify_config_document(document: &toml::Value, path: &Path) -> Result<Confi
 /// decoded without compiling gateway admission.
 /// No config or credential files are modified.
 pub fn load_execution_input(path: &Path) -> Result<ExecutionConfigInput> {
-  let document = read_primary_document(path)?;
+  let mut document = read_primary_document(path)?;
   match classify_config_document(&document, path)? {
     ConfigSchema::Legacy => {
-      let inline_accounts = document
-        .get("accounts")
-        .cloned()
-        .map(toml::Value::try_into)
-        .transpose()
-        .context(error::ParseSnafu {
-          path: path.to_path_buf(),
-        })?
-        .unwrap_or_default();
+      let inline_accounts = decode_inline_accounts(take_inline_accounts(&mut document), path)?;
       let config = decode_primary_config(document, path)?;
       let loaded = load_config_overlays(path, config)?;
       loaded.config.validate_execution_input()?;

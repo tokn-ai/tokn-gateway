@@ -3,6 +3,7 @@ use reqwest::{Client, StatusCode};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use tokn_gateway::events::EventObservers;
+use tokn_gateway::runtime::RuntimeConfig;
 
 pub(super) async fn serve_fixture(
   compiled: tokn_config::v2::CompiledConfig,

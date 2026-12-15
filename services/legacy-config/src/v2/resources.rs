@@ -9,6 +9,37 @@ use tokn_core::upstream_url::{CanonicalUpstreamUrl, CleartextHttpPolicy, Invalid
 use super::analysis::EffectivePolicy;
 use super::{V2ProjectionError, V2ProjectionOptions, V2ProjectionWarning};
 
+/// Compare enabled account hints with the effective v2 provider destinations.
+/// A missing destination represents a disabled or unknown provider. Diagnostics
+/// contain neither URL values nor account credentials.
+pub fn account_destination_warnings<'a>(
+  accounts: &[AccountConfig],
+  destination: impl Fn(&str) -> Option<&'a str>,
+) -> Vec<V2ProjectionWarning> {
+  let mut conflicts = BTreeMap::new();
+  for account in accounts.iter().filter(|account| account.enabled) {
+    let Some(hint) = account.base_url.as_deref() else {
+      continue;
+    };
+    let Some(effective) = destination(&account.provider) else {
+      continue;
+    };
+    // Compare canonical prefixes only. An invalid hint cannot override a
+    // valid provider, and parsing it here never authorizes a connection.
+    let canonical = |raw: &str| CanonicalUpstreamUrl::parse(raw, CleartextHttpPolicy::Allow);
+    if !matches!((canonical(hint), canonical(effective)), (Ok(a), Ok(b)) if a == b) {
+      *conflicts.entry(account.provider.as_str()).or_insert(0) += 1;
+    }
+  }
+  conflicts
+    .into_iter()
+    .map(|(provider, count)| V2ProjectionWarning::AccountBaseUrlIgnored {
+      provider: provider.to_owned(),
+      count,
+    })
+    .collect()
+}
+
 pub(super) fn index_accounts(accounts: &[AccountConfig]) -> Result<BTreeMap<&str, &AccountConfig>, V2ProjectionError> {
   let mut index = BTreeMap::new();
   for account in accounts {
@@ -240,6 +271,32 @@ mod tests {
       toml::from_str(&format!("id = {id:?}\nprovider = {provider:?}\nenabled = true\n")).unwrap();
     account.base_url = base_url.map(str::to_string);
     account
+  }
+
+  #[test]
+  fn destination_warnings_aggregate_only_live_conflicts_without_url_values() {
+    let mut disabled = account("disabled", "one", Some("https://old.invalid"));
+    disabled.enabled = false;
+    let accounts = [
+      disabled,
+      account("empty", "one", None),
+      account("same", "one", Some("https://backend.invalid/v1")),
+      account("different", "one", Some("https://private.invalid/v1")),
+      account("invalid", "one", Some("https://secret@private.invalid")),
+      account("omitted", "two", Some("https://old.invalid")),
+    ];
+    let warnings = account_destination_warnings(&accounts, |id| (id == "one").then_some("https://backend.invalid/v1/"));
+    assert_eq!(
+      warnings,
+      [V2ProjectionWarning::AccountBaseUrlIgnored {
+        provider: "one".into(),
+        count: 2
+      }]
+    );
+    let text = warnings[0].to_string();
+    assert!(text.contains("[providers.one]"));
+    assert!(!text.contains("secret"));
+    assert!(!text.contains("invalid"));
   }
 
   fn policy() -> EffectivePolicy {

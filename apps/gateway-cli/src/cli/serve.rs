@@ -6,10 +6,13 @@ use anyhow::{Context, Result};
 use clap::Args;
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use tokn_config::{ConfigSchema, SchemaConfig};
 use tokn_core::util::shutdown::ShutdownSignal;
-use tokn_gateway::runtime::{self, BindOptions, ReloadCandidate, ReloadRequest, RuntimeConfig, RuntimeMode};
+use tokn_gateway::runtime::{self, BindOptions, ReloadCandidate, ReloadRequest, RuntimeMode};
 use tokn_router::v2::ReloadError;
-use tokn_router_legacy_config::v2::{V2ProjectionOptions, V2ProjectionWarning};
+use tokn_router_legacy_config::v2::V2ProjectionOptions;
+#[cfg(test)]
+use tokn_router_legacy_config::v2::V2ProjectionWarning;
 
 #[derive(Args, Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct ServeArgs {
@@ -53,80 +56,67 @@ pub(super) async fn run_direct(cfg_path: Option<PathBuf>, args: ServeArgs) -> Re
     "--ab-test requires the Unix frontend/worker runtime"
   );
   args.rollout.policy()?;
-  let config = tokn_config::load_config(cfg_path.as_deref())?;
-  let resolved_cfg_path = config.path().to_path_buf();
-  match config.schema() {
-    tokn_config::ConfigSchema::Legacy => run_projected_legacy(resolved_cfg_path, config, args).await,
-    tokn_config::ConfigSchema::V2 => run_v2(resolved_cfg_path, config, args).await,
-  }
+  let (source, loaded) = load_runtime(cfg_path, args)?;
+  let shutdown = ShutdownSignal::new().context("install shutdown signal handlers")?;
+  run_loaded(source, loaded, None, async {
+    shutdown.wait().await.map_err(Into::into)
+  })
+  .await
 }
 
-#[cfg(unix)]
 pub(super) fn load_runtime(cfg_path: Option<PathBuf>, args: ServeArgs) -> Result<(RuntimeSource, LoadedRuntime)> {
   let config = tokn_config::load_config(cfg_path.as_deref())?;
-  let config_path = config.path().to_path_buf();
-  let auth_path = tokn_auth::default_auth_path()?;
-  let source = match config.schema() {
-    tokn_config::ConfigSchema::Legacy => RuntimeSource::ProjectedLegacy {
-      config_path,
-      auth_path,
-      args,
-    },
-    tokn_config::ConfigSchema::V2 => {
-      anyhow::ensure!(
-        !args.with_proxy && args.proxy_route_mode.is_none(),
-        "v2 listeners are declared in config; remove --with-proxy/--proxy-route-mode"
-      );
-      RuntimeSource::NativeV2 {
-        config_path,
-        auth_path,
-        args,
-      }
-    }
+  let source = RuntimeSource {
+    schema: config.schema(),
+    config_path: config.path().to_path_buf(),
+    auth_path: tokn_auth::default_auth_path()?,
+    args,
   };
-  let loaded = source.load_matching_schema(config)?;
+  let loaded = source.prepare(config)?;
   Ok((source, loaded))
 }
 
+/// Keep the original flags for reload. Legacy projection consumes the bind
+/// and proxy overrides on a copy each time a generation is built.
 #[derive(Clone)]
-pub(super) enum RuntimeSource {
-  NativeV2 {
-    config_path: PathBuf,
-    auth_path: PathBuf,
-    args: ServeArgs,
-  },
-  ProjectedLegacy {
-    config_path: PathBuf,
-    auth_path: PathBuf,
-    args: ServeArgs,
-  },
+pub(super) struct RuntimeSource {
+  schema: ConfigSchema,
+  config_path: PathBuf,
+  auth_path: PathBuf,
+  args: ServeArgs,
 }
 
 pub(super) struct LoadedRuntime {
-  pub(super) compiled: tokn_config::v2::CompiledConfig,
-  accounts: Vec<tokn_core::account::AccountConfig>,
+  pub(super) effective: EffectiveV2Config,
   pub(super) args: ServeArgs,
-  warnings: Vec<V2ProjectionWarning>,
-  config_path: PathBuf,
 }
 
 impl RuntimeSource {
+  pub(super) fn config_path(&self) -> &Path {
+    &self.config_path
+  }
+
+  fn prepare(&self, mut config: SchemaConfig) -> Result<LoadedRuntime> {
+    let mut args = self.args.clone();
+    let options = apply_serve_overrides(&mut config, &mut args)?;
+    let accounts = tokn_auth::AuthStore::load(Some(&self.auth_path), Some(config.path()))?.accounts;
+    let effective = compile_effective_v2_config(config, accounts, options)?;
+    Ok(LoadedRuntime { effective, args })
+  }
+
   #[cfg(test)]
   fn load(&self) -> Result<LoadedRuntime> {
     let config = tokn_config::load_config(Some(self.config_path()))?;
-    if config.schema() != self.expected_schema() {
-      anyhow::bail!("config schema changed; restart the gateway to switch runtime sources");
-    }
-    self.load_matching_schema(config)
+    self.checked_candidate(config).map_err(Into::into)
   }
 
-  fn checked_candidate(&self, config: tokn_config::SchemaConfig) -> Result<LoadedRuntime, ReloadError> {
-    if config.schema() != self.expected_schema() {
+  fn checked_candidate(&self, config: SchemaConfig) -> Result<LoadedRuntime, ReloadError> {
+    if config.schema() != self.schema {
       return Err(ReloadError::RestartRequired(
         "config schema changed; restart the gateway to switch runtime sources".into(),
       ));
     }
-    self.load_matching_schema(config).map_err(invalid_reload)
+    self.prepare(config).map_err(invalid_reload)
   }
 
   fn reload_candidate(&self, request: ReloadRequest) -> Result<ReloadCandidate, ReloadError> {
@@ -141,14 +131,9 @@ impl RuntimeSource {
         (loaded, Some(revision))
       }
     };
-    if !loaded.warnings.is_empty() {
-      log_projection_warnings(&loaded.config_path, &loaded.warnings);
-    }
+    loaded.effective.log_warnings();
     Ok(ReloadCandidate {
-      config: RuntimeConfig {
-        compiled: loaded.compiled,
-        accounts: loaded.accounts,
-      },
+      config: loaded.effective.into_runtime(),
       revision,
     })
   }
@@ -165,13 +150,9 @@ impl RuntimeSource {
     }
     .map_err(invalid_reload)?;
     let loaded = self.checked_candidate(input.compile().map_err(invalid_reload)?)?;
-    let (auth_path, args) = match self {
-      RuntimeSource::NativeV2 { auth_path, args, .. } | RuntimeSource::ProjectedLegacy { auth_path, args, .. } => {
-        (auth_path, args)
-      }
-    };
+    let args = &self.args;
     let config_identity = tokn_gateway::supervision::config_identity(path).map_err(invalid_reload)?;
-    let auth_identity = std::path::absolute(auth_path).map_err(invalid_reload)?;
+    let auth_identity = std::path::absolute(&self.auth_path).map_err(invalid_reload)?;
     serde_json::to_writer(
       &mut source,
       &(
@@ -183,96 +164,21 @@ impl RuntimeSource {
         args.port,
         args.insecure_allow_remote,
         args.no_proxy,
-        &loaded.accounts,
+        &loaded.effective.accounts,
       ),
     )
     .map_err(invalid_reload)?;
     Ok((loaded, tokn_core::util::digest::sha256_hex(&source)))
   }
-
-  pub(super) fn load_matching_schema(&self, config: tokn_config::SchemaConfig) -> Result<LoadedRuntime> {
-    match (self, config) {
-      (
-        Self::NativeV2 {
-          config_path,
-          auth_path,
-          args,
-        },
-        config @ tokn_config::SchemaConfig::V2 { .. },
-      ) => {
-        let accounts = tokn_auth::AuthStore::load(Some(auth_path), Some(config_path))?.accounts;
-        let effective = compile_effective_v2_config(config, accounts, V2ProjectionOptions::default())?;
-        Ok(LoadedRuntime {
-          compiled: effective.compiled,
-          accounts: effective.accounts,
-          args: args.clone(),
-          warnings: effective.warnings,
-          config_path: effective.config_path,
-        })
-      }
-      (Self::ProjectedLegacy { auth_path, args, .. }, config @ tokn_config::SchemaConfig::Legacy(_)) => {
-        let accounts = tokn_auth::AuthStore::load(Some(auth_path), Some(config.path()))?.accounts;
-        let (effective, args) = prepare_projected_legacy_runtime(config, accounts, args.clone())?;
-        Ok(LoadedRuntime {
-          compiled: effective.compiled,
-          accounts: effective.accounts,
-          args,
-          warnings: effective.warnings,
-          config_path: effective.config_path,
-        })
-      }
-      _ => unreachable!("schema was checked before loading its runtime source"),
-    }
-  }
-
-  pub(super) fn config_path(&self) -> &std::path::Path {
-    match self {
-      Self::NativeV2 { config_path, .. } | Self::ProjectedLegacy { config_path, .. } => config_path,
-    }
-  }
-
-  const fn expected_schema(&self) -> tokn_config::ConfigSchema {
-    match self {
-      Self::NativeV2 { .. } => tokn_config::ConfigSchema::V2,
-      Self::ProjectedLegacy { .. } => tokn_config::ConfigSchema::Legacy,
-    }
-  }
 }
 
-async fn run_projected_legacy(config_path: PathBuf, config: tokn_config::SchemaConfig, args: ServeArgs) -> Result<()> {
-  let source = RuntimeSource::ProjectedLegacy {
-    config_path,
-    auth_path: tokn_auth::default_auth_path()?,
-    args,
-  };
-  let loaded = source.load_matching_schema(config)?;
-  log_projection_warnings(&loaded.config_path, &loaded.warnings);
-  run_v2_runtime(source, loaded).await
-}
-
-async fn run_v2(config_path: PathBuf, config: tokn_config::SchemaConfig, args: ServeArgs) -> Result<()> {
-  if args.with_proxy || args.proxy_route_mode.is_some() {
-    anyhow::bail!(
-      "v2 listeners are declared in config; remove --with-proxy/--proxy-route-mode and configure a forward_proxy listener"
+fn apply_serve_overrides(config: &mut SchemaConfig, args: &mut ServeArgs) -> Result<V2ProjectionOptions> {
+  let SchemaConfig::Legacy(loaded) = config else {
+    anyhow::ensure!(
+      !args.with_proxy && args.proxy_route_mode.is_none(),
+      "v2 listeners are declared in config. Remove --with-proxy/--proxy-route-mode and configure a forward_proxy listener"
     );
-  }
-
-  let source = RuntimeSource::NativeV2 {
-    config_path,
-    auth_path: tokn_auth::default_auth_path()?,
-    args,
-  };
-  let loaded = source.load_matching_schema(config)?;
-  run_v2_runtime(source, loaded).await
-}
-
-fn prepare_projected_legacy_runtime(
-  config: tokn_config::SchemaConfig,
-  accounts: Vec<tokn_core::account::AccountConfig>,
-  mut args: ServeArgs,
-) -> Result<(EffectiveV2Config, ServeArgs)> {
-  let tokn_config::SchemaConfig::Legacy(mut loaded) = config else {
-    unreachable!("projected legacy runtime requires a legacy config")
+    return Ok(V2ProjectionOptions::default());
   };
   let legacy = &mut loaded.config;
   if !args.with_proxy && args.proxy_route_mode.is_some() {
@@ -302,36 +208,11 @@ fn prepare_projected_legacy_runtime(
   };
   args.with_proxy = false;
 
-  let effective = compile_effective_v2_config(
-    tokn_config::SchemaConfig::Legacy(loaded),
-    accounts,
-    V2ProjectionOptions {
-      allow_insecure_public_listener: args.insecure_allow_remote,
-      forward_proxy,
-      ..V2ProjectionOptions::default()
-    },
-  )
-  .context("project legacy config into the in-memory v2 runtime")?;
-  Ok((effective, args))
-}
-
-fn log_projection_warnings(config_path: &std::path::Path, warnings: &[V2ProjectionWarning]) {
-  tracing::warn!(
-    config = %config_path.display(),
-    warning_count = warnings.len(),
-    "legacy config is running through the in-memory v2 runtime"
-  );
-  for warning in warnings {
-    tracing::warn!(config = %config_path.display(), warning = %warning, "legacy-to-v2 projection warning");
-  }
-}
-
-async fn run_v2_runtime(source: RuntimeSource, loaded: LoadedRuntime) -> Result<()> {
-  let shutdown = ShutdownSignal::new().context("install shutdown signal handlers")?;
-  run_loaded(source, loaded, None, async {
-    shutdown.wait().await.map_err(Into::into)
+  Ok(V2ProjectionOptions {
+    allow_insecure_public_listener: args.insecure_allow_remote,
+    forward_proxy,
+    ..V2ProjectionOptions::default()
   })
-  .await
 }
 
 pub(super) async fn run_loaded<F>(
@@ -343,15 +224,11 @@ pub(super) async fn run_loaded<F>(
 where
   F: Future<Output = Result<()>> + Send,
 {
-  let LoadedRuntime {
-    compiled,
-    accounts,
-    args,
-    ..
-  } = loaded;
+  let LoadedRuntime { effective, args } = loaded;
+  effective.log_warnings();
   let mode = runtime_mode(args, frontend_maintenance_dir)?;
   runtime::serve(
-    RuntimeConfig { compiled, accounts },
+    effective.into_runtime(),
     mode,
     move |request| source.reload_candidate(request),
     crate::server_runtime::event_observers,
@@ -533,7 +410,7 @@ client_auth = "none"
     Vec<V2ProjectionWarning>,
     ServeArgs,
   )> {
-    let loaded = tokn_config::SchemaConfig::Legacy(Box::new(tokn_config::LoadedConfig {
+    let mut loaded = SchemaConfig::Legacy(Box::new(tokn_config::LoadedConfig {
       config,
       sources: tokn_config::ConfigSources {
         root: "test-config.toml".into(),
@@ -541,7 +418,9 @@ client_auth = "none"
         fragments: Vec::new(),
       },
     }));
-    let (effective, args) = prepare_projected_legacy_runtime(loaded, accounts, args)?;
+    let mut args = args;
+    let options = apply_serve_overrides(&mut loaded, &mut args)?;
+    let effective = compile_effective_v2_config(loaded, accounts, options)?;
     Ok((effective.compiled, effective.accounts, effective.warnings, args))
   }
 
@@ -847,7 +726,8 @@ default_connect = "{default_connect}"
       v2_reload_config(api_addr, proxy_addr, "reject", 1_048_576),
     )
     .unwrap();
-    let source = RuntimeSource::NativeV2 {
+    let source = RuntimeSource {
+      schema: ConfigSchema::V2,
       config_path: config_path.clone(),
       auth_path,
       args: v2_serve_args(),
@@ -855,8 +735,8 @@ default_connect = "{default_connect}"
     let loaded = source.load().unwrap();
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let server = tokio::spawn(serve_fixture(
-      loaded.compiled,
-      loaded.accounts,
+      loaded.effective.compiled,
+      loaded.effective.accounts,
       loaded.args,
       Some(source),
       shutdown_rx,
@@ -934,6 +814,61 @@ default_connect = "{default_connect}"
     server.await.unwrap().unwrap();
   }
 
+  #[test]
+  fn reload_reapplies_legacy_overrides_and_keeps_source_files_unchanged() {
+    let directory = tempfile::tempdir().unwrap();
+    let config_path = directory.path().join("config.toml");
+    let auth_path = directory.path().join("auth.yaml");
+    let mut auth = tokn_auth::AuthStore::load(Some(&auth_path), None).unwrap();
+    let mut credential = account("primary", "openai");
+    credential.base_url = Some("https://backend.invalid/v1".into());
+    auth.upsert(credential);
+    auth.save().unwrap();
+    let original_auth = std::fs::read(&auth_path).unwrap();
+    let source = RuntimeSource {
+      schema: ConfigSchema::Legacy,
+      config_path: config_path.clone(),
+      auth_path: auth_path.clone(),
+      args: ServeArgs {
+        host: Some("127.0.0.1".into()),
+        port: Some(4747),
+        with_proxy: true,
+        proxy_route_mode: Some(RouteModeArg::Passthrough),
+        ..v2_serve_args()
+      },
+    };
+    for port in [4646, 4848] {
+      let config = format!("[server]\nport = {port}\n");
+      std::fs::write(&config_path, &config).unwrap();
+      let loaded = source.load().unwrap();
+      let effective = &loaded.effective;
+      assert_eq!(effective.compiled.gateway().listeners()["api"].bind().port(), 4747);
+      assert!(effective.compiled.gateway().listeners().contains_key("proxy"));
+      assert!(loaded.args.port.is_none());
+      assert!(!loaded.args.with_proxy);
+      assert!(loaded.args.proxy_route_mode.is_none());
+      assert!(effective.accounts[0].base_url.is_none());
+      assert_eq!(
+        effective.compiled.gateway().providers()["openai"].base_url(),
+        Some("https://backend.invalid/v1/")
+      );
+      assert!(effective
+        .warnings
+        .iter()
+        .any(|warning| matches!(warning, V2ProjectionWarning::AccountBaseUrlPromoted { .. })));
+      let reloaded = source.reload_candidate(ReloadRequest::InProcess).unwrap();
+      assert_eq!(effective.compiled, reloaded.config.compiled);
+      #[cfg(unix)]
+      {
+        let split = source.reload_candidate(ReloadRequest::Coordinated).unwrap();
+        assert_eq!(effective.compiled, split.config.compiled);
+        assert!(split.revision.is_some());
+      }
+      assert_eq!(std::fs::read_to_string(&config_path).unwrap(), config);
+      assert_eq!(std::fs::read(&auth_path).unwrap(), original_auth);
+    }
+  }
+
   #[cfg(unix)]
   #[test]
   fn split_revision_matches_only_the_same_config_and_credentials() {
@@ -945,7 +880,8 @@ default_connect = "{default_connect}"
     legacy.save(&config_path).unwrap();
     legacy.save(&alternate).unwrap();
     let revision = |path: &std::path::Path| {
-      RuntimeSource::ProjectedLegacy {
+      RuntimeSource {
+        schema: ConfigSchema::Legacy,
         config_path: path.to_owned(),
         auth_path: auth_path.clone(),
         args: v2_serve_args(),
@@ -994,7 +930,8 @@ default_connect = "{default_connect}"
     auth.save().unwrap();
     let mut args = v2_serve_args();
     args.with_proxy = true;
-    let source = RuntimeSource::ProjectedLegacy {
+    let source = RuntimeSource {
+      schema: ConfigSchema::Legacy,
       config_path: config_path.clone(),
       auth_path: auth_path.clone(),
       args,
@@ -1002,8 +939,8 @@ default_connect = "{default_connect}"
     let loaded = source.load().unwrap();
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let server = tokio::spawn(serve_fixture(
-      loaded.compiled,
-      loaded.accounts,
+      loaded.effective.compiled,
+      loaded.effective.accounts,
       loaded.args,
       Some(source),
       shutdown_rx,
@@ -1044,9 +981,9 @@ default_connect = "{default_connect}"
     server.await.unwrap().unwrap();
   }
 
-  #[tokio::test]
-  async fn v2_rejects_legacy_proxy_flags_before_loading_config() {
-    let args = ServeArgs {
+  #[test]
+  fn v2_rejects_legacy_proxy_flags_before_loading_credentials() {
+    let mut args = ServeArgs {
       worker_socket: None,
       host: None,
       port: None,
@@ -1069,11 +1006,11 @@ client_auth = "none"
       &path,
     )
     .unwrap();
-    let config = tokn_config::SchemaConfig::V2 {
+    let mut config = SchemaConfig::V2 {
       config: Box::new(compiled),
       path: path.clone(),
     };
-    let error = run_v2(path, config, args).await.unwrap_err();
+    let error = apply_serve_overrides(&mut config, &mut args).unwrap_err();
     assert!(error.to_string().contains("v2 listeners are declared in config"));
   }
 
