@@ -21,7 +21,7 @@ use tokn_accounts::{
 };
 use tokn_core::content::{MediaKind, ProviderAssetReference};
 use tokn_core::generation::{GenerationOptions, ReasoningEffort};
-use tokn_core::request_event::RecordEvent;
+use tokn_core::request_event::{CooldownCause, CooldownSource, RecordEvent};
 use tokn_core::{
   account::AccountConfig,
   headers::{HeaderMap, HeaderName, HeaderValue},
@@ -76,6 +76,7 @@ pub enum ErrorKind {
   /// Earliest remaining cooldown at resolution time, independent of replay policy.
   AccountsUnavailable {
     retry_after: Option<Duration>,
+    cause: Option<CooldownCause>,
   },
   ProviderAccessDenied,
   UpstreamStatus {
@@ -112,7 +113,7 @@ impl Error {
   /// Time remaining on the earliest eligible account cooldown at resolution.
   pub fn account_retry_after(&self) -> Option<Duration> {
     match self.kind {
-      ErrorKind::AccountsUnavailable { retry_after } => retry_after,
+      ErrorKind::AccountsUnavailable { retry_after, .. } => retry_after,
       _ => None,
     }
   }
@@ -355,26 +356,29 @@ impl ExecutionState {
     index: usize,
     session: Option<&str>,
     now: Duration,
-    feedback: AccountFeedback,
+    failure: Option<(CooldownSource, u16)>,
   ) -> Result<(), Error> {
     let pool = &self.pools[pool];
+    let cause = failure.map(|(source, status)| CooldownCause {
+      provider_id: SmolStr::new(self.bindings[index].provider.as_str()),
+      source,
+      status,
+    });
     #[cfg(feature = "std")]
     if let Some(standard) = pool.standard.with(|state| state.clone()) {
       let binding = &self.bindings[index];
       let key = tokn_accounts::link::ProviderBindingKey::new(binding.provider.clone(), binding.account.id.as_str());
-      return match feedback {
-        AccountFeedback::Success => standard.record_success(session, &key),
-        AccountFeedback::Failure => standard.record_failure(&key).map(|_| ()),
-        AccountFeedback::None => Ok(()),
+      return match cause {
+        None => standard.record_success(session, &key),
+        Some(cause) => standard.record_failure_with_cause(&key, cause).map(|_| ()),
       }
       .map_err(|error| Error::new("send", error));
     }
     pool
       .state
-      .with(|state| match feedback {
-        AccountFeedback::Success => state.record_success(now, session, &index),
-        AccountFeedback::Failure => state.record_failure(now, &index).map(|_| ()),
-        AccountFeedback::None => Ok(()),
+      .with(|state| match cause {
+        None => state.record_success(now, session, &index),
+        Some(cause) => state.record_failure_with_cause(now, &index, Some(cause)).map(|_| ()),
       })
       .map_err(|error| Error::new("send", error))
   }
@@ -526,16 +530,17 @@ impl<T: Transport, C: Clock, E: Events> Session<T, C, E> {
   }
 }
 impl<T: Transport, C: Clock, E: Events> Session<T, C, E> {
-  fn record_send_outcome(&self, target: &Target, session_id: Option<&str>, outcome: SendOutcome) -> Result<(), Error> {
+  fn record_response(&self, target: &Target, session_id: Option<&str>, status: u16) -> Result<(), Error> {
     let Target::Account { binding, pool } = target else {
       return Ok(());
     };
-    let feedback = AccountFeedbackPolicy::Api.feedback(outcome);
-    if feedback == AccountFeedback::None {
-      return Ok(());
-    }
+    let failure = match AccountFeedbackPolicy::Api.feedback(SendOutcome::Response { status }) {
+      AccountFeedback::None => return Ok(()),
+      AccountFeedback::Success => None,
+      AccountFeedback::Failure => Some((CooldownSource::Upstream, status)),
+    };
     let now = self.observer().clock.now();
-    self.state.record_feedback(pool, *binding, session_id, now, feedback)
+    self.state.record_feedback(pool, *binding, session_id, now, failure)
   }
 
   fn template_vars(&self) -> tokn_core::headers::TemplateVars {
@@ -697,9 +702,13 @@ impl<T: Transport, C: Clock, E: Events> Session<T, C, E> {
       error.recoverable =
         crate::driver::classify_status(head.status) == crate::driver::StatusDisposition::RecoverableFailure;
       if error.recoverable {
-        self
-          .state
-          .record_feedback(pool, index, None, self.observer().clock.now(), AccountFeedback::Failure)?;
+        self.state.record_feedback(
+          pool,
+          index,
+          None,
+          self.observer().clock.now(),
+          Some((CooldownSource::CredentialRefresh, head.status)),
+        )?;
       }
       return Err(error);
     }
@@ -765,181 +774,31 @@ impl<T: Transport, C: Clock, E: Events> crate::driver::Session for Session<T, C,
   }
   async fn resolve(&mut self, extracted: &RequestInterpretation) -> Result<Resolved, Error> {
     self.stage = Stage::Resolve;
-    let profile = match self.input.profile.as_deref() {
-      Some(id) => self.state.plan.profiles().get(id),
-      None => self.state.plan.profiles().get("default"),
-    }
-    .ok_or_else(|| {
-      Error::new(
-        "resolve",
-        format!(
-          "unknown profile '{}'",
-          self.input.profile.as_deref().unwrap_or("default")
-        ),
-      )
-      .with_kind(ErrorKind::InvalidRoute)
-    })?;
-    let route = self
-      .state
+    let state = self.state.clone();
+    let profile = state
+      .plan
+      .profiles()
+      .get(self.input.profile.as_deref().unwrap_or("default"))
+      .ok_or_else(|| {
+        Error::new(
+          "resolve",
+          format!(
+            "unknown profile '{}'",
+            self.input.profile.as_deref().unwrap_or("default")
+          ),
+        )
+        .with_kind(ErrorKind::InvalidRoute)
+      })?;
+    let route = state
       .plan
       .route(profile.route())
       .ok_or_else(|| Error::new("resolve", "unknown route"))?;
-    let scoped;
-    let route = if let Some(provider) = &self.input.requested_provider {
-      if !route.allows_provider(provider) {
-        return Err(Error::new("resolve", "provider is excluded by the route").with_kind(ErrorKind::InvalidRoute));
-      }
-      scoped = route.clone().with_providers(Some(BTreeSet::from([provider.clone()])));
-      &scoped
-    } else {
-      route
-    };
-    media::validate_assets(&self.input.media_assets, self.observer().clock.unix_seconds())?;
-    if !self.input.media_assets.is_empty() && matches!(route, RoutePlan::Relay(_)) {
-      return Err(Error::new(
-        "resolve",
-        "provider-scoped media requires a managed account route",
-      ));
+    let result = self.resolve_route(extracted, profile, route);
+    self.emit_routing(profile, route, &result);
+    if let Ok(resolved) = &result {
+      self.emit_resolved(extracted, resolved);
     }
-    if let Some(continuation) = &self.input.continuation {
-      if matches!(route, RoutePlan::Relay(_)) {
-        return Err(Self::continuation_error(
-          "resolve",
-          ContinuationError::Unsupported("native continuation requires a managed route"),
-        ));
-      }
-      if continuation.state.is_some() && continuation.suffix.is_none() {
-        return Err(Self::continuation_error(
-          "resolve",
-          ContinuationError::InvalidState("resuming native history requires an explicit fresh input suffix"),
-        ));
-      }
-    }
-    if profile.api_binding().is_some_and(|binding| {
-      !binding
-        .endpoints()
-        .iter()
-        .any(|operation| operation.as_str() == self.input.endpoint.as_str())
-    }) {
-      return Err(Error::new(
-        "resolve",
-        format!("profile does not expose operation '{}'", self.input.endpoint.as_str()),
-      ));
-    }
-    self.retry = RetryPolicy::from_route(&self.state.plan, route).map_err(|error| Error::new("resolve", error))?;
-    if let RoutePlan::Relay(relay) = route {
-      let RelayDestination::FixedProvider(provider) = relay.destination() else {
-        return Err(Error::new("resolve", "original destination requires proxy context"));
-      };
-      if matches!(relay.credentials(), RelayCredentials::Client) {
-        if !tokn_accounts::selection::provider_allowed(provider.as_str(), self.input.allowed_providers.as_ref()) {
-          return Err(Error::new("resolve", "provider access denied").with_kind(ErrorKind::ProviderAccessDenied));
-        }
-        if !route.allows_provider(provider) {
-          return Err(Error::new("resolve", "relay provider is excluded by its policy"));
-        }
-        let resolved = Resolved {
-          target: Target::Client,
-          provider: provider.clone(),
-          endpoint: self.input.endpoint,
-          model: SmolStr::new(&extracted.model),
-          wire_identity: WireIdentity::None,
-          opaque: true,
-          continuation_compatible: false,
-        };
-        self.emit_resolved(extracted, &resolved);
-        return Ok(resolved);
-      }
-    }
-    let pool_id = profile
-      .account_pool()
-      .ok_or_else(|| Error::new("resolve", "profile has no account pool"))?;
-    let pool = self
-      .state
-      .pools
-      .get(pool_id)
-      .ok_or_else(|| Error::new("resolve", "missing account pool"))?;
-    let required = self
-      .input
-      .continuation
-      .as_ref()
-      .and_then(|request| request.state.as_ref());
-    let mut decision = self.select_continuation_route(route, pool, extracted, required.map(ProviderState::origin))?;
-    let continuation_compatible = required.is_some() && matches!(decision.selection, RouteSelection::Selected { .. });
-    if let Some(state) = required.filter(|_| !continuation_compatible) {
-      if self
-        .input
-        .continuation
-        .as_ref()
-        .is_some_and(|request| request.policy == ContinuationPolicy::AllowRestart)
-      {
-        if self
-          .input
-          .continuation
-          .as_ref()
-          .is_some_and(|request| request.restart_unavailable)
-        {
-          return Err(Self::continuation_error(
-            "resolve",
-            ContinuationError::Unsupported("portable media history cannot be encoded for restart"),
-          ));
-        }
-        state
-          .validate_restart()
-          .map_err(|error| Self::continuation_error("resolve", error))?;
-        decision = self.select_continuation_route(route, pool, extracted, None)?;
-      } else {
-        return Err(Self::continuation_error(
-          "resolve",
-          ContinuationError::Incompatible("no compatible provider binding is available"),
-        ));
-      }
-    }
-    match decision.selection {
-      RouteSelection::Selected {
-        binding,
-        model,
-        endpoint,
-      } => {
-        let resolved = Resolved {
-          target: Target::Account {
-            binding,
-            pool: pool_id.clone(),
-          },
-          provider: self.state.bindings[binding].provider.clone(),
-          endpoint,
-          model,
-          wire_identity: profile.wire_identity().clone(),
-          opaque: matches!(route, RoutePlan::Relay(_)),
-          continuation_compatible,
-        };
-        self.emit_resolved(extracted, &resolved);
-        Ok(resolved)
-      }
-      RouteSelection::NoAccount => {
-        let media = media::Requirements::from_request(self.input.endpoint, &self.input.body);
-        let reason = if !media.is_text_only() || !self.input.media_assets.is_empty() {
-          "no eligible account satisfies this request's media capabilities, endpoint, and resource scope"
-        } else {
-          "no eligible account for this request"
-        };
-        Err(Error::new("resolve", reason).with_kind(ErrorKind::NoAccount {
-          model: extracted.model.clone(),
-        }))
-      }
-      RouteSelection::Unavailable => {
-        let mut error = Error::new("resolve", "all eligible accounts are temporarily unavailable").with_kind(
-          ErrorKind::AccountsUnavailable {
-            retry_after: decision.retry_after,
-          },
-        );
-        error.recoverable = true;
-        Err(error)
-      }
-      RouteSelection::ProviderAccessDenied => {
-        Err(Error::new("resolve", "provider access denied").with_kind(ErrorKind::ProviderAccessDenied))
-      }
-    }
+    result
   }
   async fn build_headers(&mut self, _: &RequestInterpretation, resolved: &Resolved) -> Result<HeaderMap, Error> {
     self.stage = Stage::BuildHeaders;
@@ -1219,11 +1078,10 @@ impl<T: Transport, C: Clock, E: Events> crate::driver::Session for Session<T, C,
       Target::Account { .. } => ResponsePolicy::Api,
       Target::Client => ResponsePolicy::ForwardAll,
     };
-    let outcome = SendOutcome::Response { status: head.status };
     let disposition = policy.classify_status(head.status);
     if disposition != crate::driver::StatusDisposition::Success {
       let detail = read_error_body(&mut **transport, self.limits.max_error_body_bytes).await;
-      self.record_send_outcome(&resolved.target, extracted.session_id.as_deref(), outcome)?;
+      self.record_response(&resolved.target, extracted.session_id.as_deref(), head.status)?;
       self
         .observer()
         .emit_event(&self.input.request_id, self.attempt, None, || {
@@ -1240,7 +1098,7 @@ impl<T: Transport, C: Clock, E: Events> crate::driver::Session for Session<T, C,
       error.recoverable = disposition == crate::driver::StatusDisposition::RecoverableFailure;
       return Err(error);
     }
-    self.record_send_outcome(&resolved.target, extracted.session_id.as_deref(), outcome)?;
+    self.record_response(&resolved.target, extracted.session_id.as_deref(), head.status)?;
     self.emit_stage(Stage::Send, || {
       StageEvent::Send(SentSummary {
         status: head.status,

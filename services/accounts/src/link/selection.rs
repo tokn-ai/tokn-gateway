@@ -13,13 +13,17 @@ use snafu::Snafu;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
+use tokn_core::request_event::CooldownCause;
 use tokn_policy::{AccountPoolId, ProviderId};
 
 /// Selection result for one request.
 #[derive(Clone, Debug)]
 pub enum PoolAcquire {
   Selected(Arc<ProviderBinding>),
-  CoolingDown { retry_at: Instant },
+  CoolingDown {
+    retry_at: Instant,
+    cause: Option<CooldownCause>,
+  },
   NoEligible,
 }
 
@@ -27,7 +31,7 @@ impl From<PoolAcquire> for Selection<Arc<ProviderBinding>, Instant> {
   fn from(result: PoolAcquire) -> Self {
     match result {
       PoolAcquire::Selected(binding) => Self::Selected(binding),
-      PoolAcquire::CoolingDown { retry_at } => Self::CoolingDown { retry_at },
+      PoolAcquire::CoolingDown { retry_at, cause } => Self::CoolingDown { retry_at, cause },
       PoolAcquire::NoEligible => Self::NoEligible,
     }
   }
@@ -210,7 +214,7 @@ impl AccountPoolRuntime {
           .expect("shared selection returns a linked binding")
           .clone(),
       ),
-      Selection::CoolingDown { retry_at } => PoolAcquire::CoolingDown { retry_at },
+      Selection::CoolingDown { retry_at, cause } => PoolAcquire::CoolingDown { retry_at, cause },
       Selection::NoEligible => PoolAcquire::NoEligible,
     }
   }
@@ -241,6 +245,19 @@ impl AccountPoolRuntime {
   /// tuple. Overlapping failures return the same retry deadline.
   pub fn record_failure(&self, key: &ProviderBindingKey) -> PoolRuntimeResult<Instant> {
     self.record_failure_with_clock(key, Instant::now)
+  }
+
+  /// Record the response responsible for this cooldown for request history.
+  pub fn record_failure_with_cause(
+    &self,
+    key: &ProviderBindingKey,
+    cause: CooldownCause,
+  ) -> PoolRuntimeResult<Instant> {
+    self
+      .state
+      .lock()
+      .record_failure_with_cause(Instant::now(), key, Some(cause))
+      .map_err(|_| self.unknown_binding(key))
   }
 
   fn record_failure_with_clock(
@@ -601,7 +618,7 @@ mod tests {
     assert!(earliest_retry < later_retry);
     assert!(matches!(
       runtime.acquire_ranked_with_clock(None, |_| true, |_| 0, || now + Duration::from_secs(2)),
-      PoolAcquire::CoolingDown { retry_at } if retry_at == earliest_retry
+      PoolAcquire::CoolingDown { retry_at, .. } if retry_at == earliest_retry
     ));
   }
 
@@ -629,7 +646,7 @@ mod tests {
     );
     assert!(matches!(
       runtime.acquire(None, |binding| binding.key() == &second_key),
-      PoolAcquire::CoolingDown { retry_at } if retry_at == second_retry
+      PoolAcquire::CoolingDown { retry_at, .. } if retry_at == second_retry
     ));
   }
 
@@ -667,7 +684,7 @@ mod tests {
     ));
     assert!(matches!(
       runtime.acquire(None, |_| true),
-      PoolAcquire::CoolingDown { retry_at } if retry_at == known_retry
+      PoolAcquire::CoolingDown { retry_at, .. } if retry_at == known_retry
     ));
     assert_eq!(runtime.state.lock().binding_count(), 1);
   }

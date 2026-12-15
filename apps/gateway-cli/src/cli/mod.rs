@@ -29,6 +29,12 @@ mod update;
 mod usage;
 mod v2_projection;
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum OutputFormat {
+  Text,
+  Json,
+}
+
 pub use error::{Error, Result};
 
 #[derive(Parser, Debug)]
@@ -75,7 +81,7 @@ pub enum Cmd {
   Proxy(proxy::ProxyArgs),
   /// Query usage statistics from the local SQLite log
   Usage(usage::UsageArgs),
-  /// Manage archived per-day request databases using the effective configuration.
+  /// Inspect routing history and manage archived request databases.
   #[command(subcommand)]
   Requests(requests::RequestsCmd),
   /// Import captured request, usage, and session history from private storage
@@ -205,7 +211,9 @@ fn run_mode_for(cmd: &Cmd) -> RunMode {
     Cmd::Serve(_) | Cmd::Proxy(_) => RunMode::Server,
     #[cfg(unix)]
     Cmd::Frontend(_) | Cmd::Worker(_) => RunMode::Server,
-    Cmd::Requests(requests::RequestsCmd::Prune(requests::PruneArgs { commit: false })) => RunMode::ReadOnlyCli,
+    Cmd::Requests(
+      requests::RequestsCmd::Routing(_) | requests::RequestsCmd::Prune(requests::PruneArgs { commit: false }),
+    ) => RunMode::ReadOnlyCli,
     Cmd::Requests(requests::RequestsCmd::Prune(requests::PruneArgs { commit: true })) => RunMode::MutatingCli,
     Cmd::Update(_) | Cmd::Migration(_) => RunMode::MutatingCli,
     Cmd::Sessions(_) => RunMode::MutatingCli,

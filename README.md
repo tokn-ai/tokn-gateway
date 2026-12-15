@@ -336,6 +336,23 @@ Requests rejected before the pipeline starts are also saved as failed records,
 including their request ID, status, error, timing, URL, and redacted headers.
 Rejected request bodies are omitted.
 
+Inspect the routing decision for each recorded attempt in Desktop under
+Inspect or in the CLI. The command defaults to the 20 newest attempts for
+the current UTC day. Use `--day YYYY-MM-DD` for an older live or archived day.
+
+```sh
+tokn-gateway requests routing --query gpt-6.2-sol --errors-only
+tokn-gateway requests routing --day 2026-07-14 --limit 50 --format json
+```
+
+The recorded mode, profile and route come from the policy used at the time.
+A selection identifies the configured provider even when it uses a shared
+driver. A blocked attempt records the earliest eligible cooldown remaining
+at resolution and, when known, the provider and HTTP response that started
+it. Overlapping failures share the original cause. A transport failure can
+change the next attempt without putting the account on cooldown. Older
+records may have only a mode or no routing information.
+
 With persistence enabled, the gateway starts a maintenance task that scans request
 databases at startup and every six hours. On Unix the frontend keeps that task
 running across worker replacements. A worker configured with a separate request

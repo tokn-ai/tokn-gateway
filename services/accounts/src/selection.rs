@@ -11,7 +11,7 @@ use alloc::{
   vec::Vec,
 };
 use core::{fmt, time::Duration};
-use tokn_core::{provider::Endpoint, time::Moment, types::SmolStr};
+use tokn_core::{provider::Endpoint, request_event::CooldownCause, time::Moment, types::SmolStr};
 use tokn_policy::{
   DriverId, ManagedRoute, ModelSelector, OperationPolicy, ProviderId, ProviderSelector, QualificationNamespace,
   RelayDestination, RoutePlan,
@@ -66,6 +66,8 @@ pub struct RouteDecision<T> {
   /// Time until the earliest permitted alternative can be retried.
   /// This is a snapshot at resolution time, absent on success.
   pub retry_after: Option<Duration>,
+  /// The response responsible for that exact deadline, when known.
+  pub cooldown_cause: Option<CooldownCause>,
 }
 
 /// Use the same eligibility and ranking as [`select_route`] and retain
@@ -90,19 +92,26 @@ where
   let mut retry_at = None;
   let selection = select_ranked(route, request, bindings, |ranks| match acquire(ranks) {
     Selection::Selected(binding) => Some(binding),
-    Selection::CoolingDown { retry_at: deadline } => {
-      if retry_at.as_ref().is_none_or(|earliest| deadline < *earliest) {
-        retry_at = Some(deadline);
+    Selection::CoolingDown {
+      retry_at: deadline,
+      cause,
+    } => {
+      if retry_at.as_ref().is_none_or(|(earliest, _)| deadline < *earliest) {
+        retry_at = Some((deadline, cause));
       }
       None
     }
     Selection::NoEligible => None,
   })?;
-  let retry_after = match selection {
-    RouteSelection::Unavailable => retry_at.map(|deadline| deadline.elapsed_since(now())),
-    _ => None,
+  let (retry_after, cooldown_cause) = match (&selection, retry_at) {
+    (RouteSelection::Unavailable, Some((deadline, cause))) => (Some(deadline.elapsed_since(now())), cause),
+    _ => (None, None),
   };
-  Ok(RouteDecision { selection, retry_after })
+  Ok(RouteDecision {
+    selection,
+    retry_after,
+    cooldown_cause,
+  })
 }
 
 /// Select an account for a managed route or a fixed-provider relay.
@@ -655,10 +664,21 @@ mod tests {
     ));
     let allowed = BTreeSet::from(["first".into(), "second".into(), "third".into(), "unrelated".into()]);
     let mut state = pool(vec![0, 1, 3, 4], vec![2]);
-    // Deadlines for the denied and unrelated providers must stay invisible.
+    // Deadlines and causes for denied and unrelated providers must stay invisible.
+    let cause = |key: usize, status| CooldownCause {
+      provider_id: SmolStr::new(bindings[key].provider_id().as_str()),
+      status,
+      source: tokn_core::request_event::CooldownSource::Upstream,
+    };
     for (second, key) in [(0, 3), (1, 4), (2, 1), (3, 2), (4, 0)] {
-      state.record_failure(Duration::from_secs(second), &key).unwrap();
+      state
+        .record_failure_with_cause(Duration::from_secs(second), &key, Some(cause(key, 502)))
+        .unwrap();
     }
+    // A concurrent failure must not overwrite the first response.
+    state
+      .record_failure_with_cause(Duration::from_secs(5), &1, Some(cause(1, 503)))
+      .unwrap();
     let now = Duration::from_millis(10_250);
     let mut decide = |now, allowed: &BTreeSet<String>| {
       decide_route(
@@ -678,16 +698,19 @@ mod tests {
       RouteDecision {
         selection: RouteSelection::Unavailable,
         retry_after: Some(Duration::from_millis(51_750)),
+        cooldown_cause: Some(cause(1, 502)),
       }
     );
     // With the second provider excluded, member "b" can recover first.
     let limited = BTreeSet::from(["first".into(), "third".into()]);
+    assert_eq!(decide(now, &limited).cooldown_cause, Some(cause(2, 502)));
     assert_eq!(decide(now, &limited).retry_after, Some(Duration::from_millis(52_750)));
     assert_eq!(
       decide(now, &BTreeSet::new()),
       RouteDecision {
         selection: RouteSelection::ProviderAccessDenied,
         retry_after: None,
+        cooldown_cause: None,
       }
     );
     // The preferred operation is still cooling. Its deadline must not
@@ -701,6 +724,7 @@ mod tests {
           endpoint: Endpoint::Messages,
         },
         retry_after: None,
+        cooldown_cause: None,
       }
     );
   }

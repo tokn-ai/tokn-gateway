@@ -349,6 +349,21 @@ pub enum RoutePlan {
 }
 
 impl RoutePlan {
+  /// Stable mode labels shared by ingress, discovery and per-attempt history.
+  pub fn record_mode(&self) -> &'static str {
+    match self {
+      Self::Managed(route) => match route.target().model() {
+        ModelSelector::Capability => "route",
+        ModelSelector::Qualified { .. } => "exact",
+        ModelSelector::Family(_) => "fuzzy",
+      },
+      Self::Relay(route) => match route.credentials() {
+        RelayCredentials::Client => "passthrough",
+        RelayCredentials::AccountPool => "switch",
+      },
+    }
+  }
+
   pub fn with_providers(mut self, providers: Option<BTreeSet<ProviderId>>) -> Self {
     match &mut self {
       Self::Managed(route) => route.providers = providers,

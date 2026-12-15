@@ -1165,6 +1165,20 @@ session-detail-view {
     monospace;
 }
 
+.request-routing {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-top: 12px;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.request-routing span:first-of-type {
+  color: var(--muted);
+}
+
 .request-summary {
   display: flex;
   gap: 10px;

@@ -51,7 +51,10 @@ pub fn pool_selection_transcript() {
   pool.record_failure(at(1), &fallback).unwrap();
   assert_eq!(
     pool.select(at(1), Some(session), &ranks),
-    Selection::CoolingDown { retry_at: at(3) }
+    Selection::CoolingDown {
+      retry_at: at(3),
+      cause: None
+    }
   );
 
   pool.record_success(at(1), Some(session), &a).unwrap();
@@ -97,7 +100,10 @@ pub fn pool_selection_transcript() {
   independent.record_failure(at(0), &fallback).unwrap();
   assert_eq!(
     independent.select(at(1), None, &ranks),
-    Selection::CoolingDown { retry_at: at(2) }
+    Selection::CoolingDown {
+      retry_at: at(2),
+      cause: None
+    }
   );
   assert_eq!(selected(pool.select(at(9), None, &ranks)), b);
 
@@ -291,7 +297,8 @@ pub fn configured_routing_transcript() {
     decide(main_pool, &mut state, at(1), "primary/unlisted"),
     RouteDecision {
       selection: RouteSelection::Unavailable,
-      retry_after: Some(at(1))
+      retry_after: Some(at(1)),
+      cooldown_cause: None,
     }
   );
   transcript.push(record(decide(
@@ -304,7 +311,8 @@ pub fn configured_routing_transcript() {
     decide(main_pool, &mut state, at(1), "outside/unlisted"),
     RouteDecision {
       selection: RouteSelection::NoAccount,
-      retry_after: None
+      retry_after: None,
+      cooldown_cause: None,
     }
   );
   transcript.push(record(decide(outside_pool, &mut outside, at(0), "outside/unlisted")));

@@ -47,8 +47,8 @@ use tokn_core::upstream_url::{CanonicalHttpOrigin, CanonicalUpstreamUrl, Clearte
 use tokn_core::AgentId;
 use tokn_policy::{
   ClientAuthPlan, ConnectAction, CredentialPolicy, DriverId, ForwardProxyListenerPlan, GatewayPlan, HttpAction,
-  HttpMatch, IngressAuthority, ListenerId, ListenerPlan, LlmApiListenerPlan, ModelSelector, ProfileId, ProviderId,
-  RelayCredentials, RelayDestination, RouteKind, RoutePlan,
+  HttpMatch, IngressAuthority, ListenerId, ListenerPlan, LlmApiListenerPlan, ProfileId, ProviderId, RelayCredentials,
+  RelayDestination, RouteKind, RoutePlan,
 };
 use tokn_requests::stages::{
   PassthroughBuildHeaders, PassthroughConvertRequest, PassthroughConvertResponse, PassthroughExtract, ProxySend,
@@ -1143,7 +1143,7 @@ fn build_profile_runtimes(
       api,
       proxy_service,
       route_kind: route.kind(),
-      record_mode: request_record_mode(route),
+      record_mode: route.record_mode(),
       credential_policy: route.credential_policy(),
       agent_id,
       proxy_destination,
@@ -1178,6 +1178,11 @@ fn build_proxy_relay_service(
   let policy = plan.route(profile_plan.route()).expect("validated profile route");
   let retry = RetryPolicy::from_route(plan.execution(), policy)?;
   let name = format!("v2-{profile_id}-proxy");
+  let history = selector::ProxyRouting {
+    profile_id: SmolStr::new(profile_id.as_str()),
+    route_id: SmolStr::new(profile_plan.route().as_str()),
+    mode: policy.record_mode(),
+  };
   let profile = match route.credentials() {
     RelayCredentials::AccountPool => {
       let account_pool = profile_plan
@@ -1187,7 +1192,7 @@ fn build_proxy_relay_service(
         RelayDestination::FixedProvider(_) => BTreeMap::new(),
         RelayDestination::Original => provider_origins(plan, providers, pools, account_pool, policy)?,
       };
-      let (resolve, selection_state) = V2ProxyResolve::new(route, account_pool, pools, origins)?;
+      let (resolve, selection_state) = V2ProxyResolve::new(history, route, account_pool, pools, origins)?;
       let build_headers = match route.destination() {
         RelayDestination::FixedProvider(_) => PassthroughBuildHeaders::router_auth(),
         RelayDestination::Original => PassthroughBuildHeaders::preserve_host_with_router_auth(),
@@ -1222,7 +1227,7 @@ fn build_proxy_relay_service(
       Profile::full(
         name,
         Arc::new(PassthroughExtract),
-        Arc::new(V2ClientResolve::new(fixed_provider).with_allowed_origins(allowed_origins)),
+        Arc::new(V2ClientResolve::new(history, fixed_provider).with_allowed_origins(allowed_origins)),
         Arc::new(build_headers),
         Arc::new(PassthroughConvertRequest),
         Arc::new(ProxySend::forward_all_statuses(http)),
@@ -1680,20 +1685,6 @@ fn emit_inbound_connection(
   }));
 }
 
-fn request_record_mode(route: &RoutePlan) -> &'static str {
-  match route {
-    RoutePlan::Managed(route) => match route.target().model() {
-      ModelSelector::Capability => "route",
-      ModelSelector::Qualified { .. } => "exact",
-      ModelSelector::Family(_) => "fuzzy",
-    },
-    RoutePlan::Relay(route) => match route.credentials() {
-      RelayCredentials::Client => "passthrough",
-      RelayCredentials::AccountPool => "switch",
-    },
-  }
-}
-
 fn http_matches(
   matcher: &HttpMatch,
   host: Option<&tokn_policy::CanonicalHost>,
@@ -2048,6 +2039,7 @@ allow_insecure_public = true
 
   #[test]
   fn request_record_modes_preserve_legacy_route_labels() {
+    use tokn_policy::ModelSelector;
     let managed = |model| {
       RoutePlan::Managed(tokn_policy::ManagedRoute::new(
         tokn_policy::ManagedTarget::new(tokn_policy::ProviderSelector::Any, model),
@@ -2065,19 +2057,17 @@ allow_insecure_public = true
       ))
     };
 
-    assert_eq!(request_record_mode(&managed(ModelSelector::Capability)), "route");
+    assert_eq!(managed(ModelSelector::Capability).record_mode(), "route");
     assert_eq!(
-      request_record_mode(&managed(ModelSelector::Qualified {
+      managed(ModelSelector::Qualified {
         namespace: tokn_policy::QualificationNamespace::Provider,
-      })),
+      })
+      .record_mode(),
       "exact"
     );
-    assert_eq!(
-      request_record_mode(&managed(ModelSelector::Family(Box::new([])))),
-      "fuzzy"
-    );
-    assert_eq!(request_record_mode(&relay(RelayCredentials::Client)), "passthrough");
-    assert_eq!(request_record_mode(&relay(RelayCredentials::AccountPool)), "switch");
+    assert_eq!(managed(ModelSelector::Family(Box::new([]))).record_mode(), "fuzzy");
+    assert_eq!(relay(RelayCredentials::Client).record_mode(), "passthrough");
+    assert_eq!(relay(RelayCredentials::AccountPool).record_mode(), "switch");
   }
 
   #[test]

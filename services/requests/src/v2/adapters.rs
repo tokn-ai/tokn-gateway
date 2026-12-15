@@ -489,7 +489,7 @@ pub fn pipeline_error(error: crate::session::Error, endpoint: tokn_core::Endpoin
     },
     ErrorKind::ProviderAccessDenied => RequestsError::ProviderAccessDenied,
     ErrorKind::NoAccount { model } => RequestsError::NoAccount { endpoint, model },
-    ErrorKind::AccountsUnavailable { retry_after } => RequestsError::AccountsUnavailable { retry_after },
+    ErrorKind::AccountsUnavailable { retry_after, .. } => RequestsError::AccountsUnavailable { retry_after },
     ErrorKind::InvalidRoute | ErrorKind::Continuation(_) => {
       RequestsError::InvalidRouteRequest { message: error.message }
     }

@@ -124,7 +124,7 @@ impl DiscoveryRuntime {
         )
       })?;
       let mut discovery = ProfileDiscovery {
-        mode: super::request_record_mode(route),
+        mode: route.record_mode(),
         providers: BTreeMap::new(),
       };
       match route {

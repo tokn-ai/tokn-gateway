@@ -20,6 +20,7 @@ use tokn_accounts::selection::{
 };
 use tokn_accounts::AccountHandle;
 use tokn_core::provider::Endpoint;
+use tokn_core::request_event::{CooldownCause, CooldownSource};
 use tokn_policy::{ExecutionRules, ProfileId, ProviderId, RelayDestination, RoutePlan};
 #[cfg(test)]
 use tokn_policy::{GatewayPlan, ManagedRoute, OperationPolicy, QualificationNamespace, RouteId};
@@ -84,7 +85,15 @@ impl SelectionState {
         }
       }
       AccountFeedback::Failure => {
-        if let Err(error) = self.pool.record_failure(binding.key()) {
+        let SendOutcome::Response { status } = outcome else {
+          unreachable!("transport errors never cause an account cooldown")
+        };
+        let cause = CooldownCause {
+          provider_id: SmolStr::new(binding.provider_id().as_str()),
+          source: CooldownSource::Upstream,
+          status,
+        };
+        if let Err(error) = self.pool.record_failure_with_cause(binding.key(), cause) {
           tracing::warn!(%error, account = %binding.account_id(), "could not record v2 account-pool failure");
         }
       }

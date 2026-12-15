@@ -342,6 +342,27 @@ access_token = "codex-client-token"
     Some(format!("http://{upstream_addr}/opaque?x=1").as_str())
   );
 
+  let decisions = events
+    .iter()
+    .filter_map(|event| {
+      let Event::Requests(request) = &**event else {
+        return None;
+      };
+      let RequestEventPayload::Record(RecordEvent::Routing(record)) = &request.payload else {
+        return None;
+      };
+      Some(record)
+    })
+    .collect::<Vec<_>>();
+  assert_eq!(decisions.len(), 1);
+  assert_eq!(decisions[0].mode, "passthrough");
+  assert_eq!(decisions[0].profile_id, "transparent");
+  assert_eq!(decisions[0].route_id, "transparent");
+  assert_eq!(
+    decisions[0].routing,
+    tokn_core::request_event::RoutingOutcome::Selected { provider_id: None }
+  );
+
   let resolved = events.iter().find_map(|event| {
     let Event::Requests(request) = &**event else {
       return None;

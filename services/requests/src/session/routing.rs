@@ -84,7 +84,170 @@ impl RequestBinding<'_> {
 }
 
 impl<T: Transport, C: Clock, E: Events> Session<T, C, E> {
-  pub(super) fn select_continuation_route(
+  pub(super) fn resolve_route(
+    &mut self,
+    extracted: &RequestInterpretation,
+    profile: &tokn_policy::ProfilePlan,
+    route: &RoutePlan,
+  ) -> Result<Resolved, Error> {
+    let scoped;
+    let route = if let Some(provider) = &self.input.requested_provider {
+      if !route.allows_provider(provider) {
+        return Err(Error::new("resolve", "provider is excluded by the route").with_kind(ErrorKind::InvalidRoute));
+      }
+      scoped = route.clone().with_providers(Some(BTreeSet::from([provider.clone()])));
+      &scoped
+    } else {
+      route
+    };
+    media::validate_assets(&self.input.media_assets, self.observer().clock.unix_seconds())?;
+    if !self.input.media_assets.is_empty() && matches!(route, RoutePlan::Relay(_)) {
+      return Err(Error::new(
+        "resolve",
+        "provider-scoped media requires a managed account route",
+      ));
+    }
+    if let Some(continuation) = &self.input.continuation {
+      if matches!(route, RoutePlan::Relay(_)) {
+        return Err(Self::continuation_error(
+          "resolve",
+          ContinuationError::Unsupported("native continuation requires a managed route"),
+        ));
+      }
+      if continuation.state.is_some() && continuation.suffix.is_none() {
+        return Err(Self::continuation_error(
+          "resolve",
+          ContinuationError::InvalidState("resuming native history requires an explicit fresh input suffix"),
+        ));
+      }
+    }
+    if profile.api_binding().is_some_and(|binding| {
+      !binding
+        .endpoints()
+        .iter()
+        .any(|operation| operation.as_str() == self.input.endpoint.as_str())
+    }) {
+      return Err(Error::new(
+        "resolve",
+        format!("profile does not expose operation '{}'", self.input.endpoint.as_str()),
+      ));
+    }
+    self.retry = RetryPolicy::from_route(&self.state.plan, route).map_err(|error| Error::new("resolve", error))?;
+    if let RoutePlan::Relay(relay) = route {
+      let RelayDestination::FixedProvider(provider) = relay.destination() else {
+        return Err(Error::new("resolve", "original destination requires proxy context"));
+      };
+      if matches!(relay.credentials(), RelayCredentials::Client) {
+        if !tokn_accounts::selection::provider_allowed(provider.as_str(), self.input.allowed_providers.as_ref()) {
+          return Err(Error::new("resolve", "provider access denied").with_kind(ErrorKind::ProviderAccessDenied));
+        }
+        if !route.allows_provider(provider) {
+          return Err(Error::new("resolve", "relay provider is excluded by its policy"));
+        }
+        let resolved = Resolved {
+          target: Target::Client,
+          provider: provider.clone(),
+          endpoint: self.input.endpoint,
+          model: SmolStr::new(&extracted.model),
+          wire_identity: WireIdentity::None,
+          opaque: true,
+          continuation_compatible: false,
+        };
+        return Ok(resolved);
+      }
+    }
+    let pool_id = profile
+      .account_pool()
+      .ok_or_else(|| Error::new("resolve", "profile has no account pool"))?;
+    let pool = self
+      .state
+      .pools
+      .get(pool_id)
+      .ok_or_else(|| Error::new("resolve", "missing account pool"))?;
+    let required = self
+      .input
+      .continuation
+      .as_ref()
+      .and_then(|request| request.state.as_ref());
+    let mut decision = self.select_continuation_route(route, pool, extracted, required.map(ProviderState::origin))?;
+    let continuation_compatible = required.is_some() && matches!(decision.selection, RouteSelection::Selected { .. });
+    if let Some(state) = required.filter(|_| !continuation_compatible) {
+      if self
+        .input
+        .continuation
+        .as_ref()
+        .is_some_and(|request| request.policy == ContinuationPolicy::AllowRestart)
+      {
+        if self
+          .input
+          .continuation
+          .as_ref()
+          .is_some_and(|request| request.restart_unavailable)
+        {
+          return Err(Self::continuation_error(
+            "resolve",
+            ContinuationError::Unsupported("portable media history cannot be encoded for restart"),
+          ));
+        }
+        state
+          .validate_restart()
+          .map_err(|error| Self::continuation_error("resolve", error))?;
+        decision = self.select_continuation_route(route, pool, extracted, None)?;
+      } else {
+        return Err(Self::continuation_error(
+          "resolve",
+          ContinuationError::Incompatible("no compatible provider binding is available"),
+        ));
+      }
+    }
+    match decision.selection {
+      RouteSelection::Selected {
+        binding,
+        model,
+        endpoint,
+      } => {
+        let resolved = Resolved {
+          target: Target::Account {
+            binding,
+            pool: pool_id.clone(),
+          },
+          provider: self.state.bindings[binding].provider.clone(),
+          endpoint,
+          model,
+          wire_identity: profile.wire_identity().clone(),
+          opaque: matches!(route, RoutePlan::Relay(_)),
+          continuation_compatible,
+        };
+        Ok(resolved)
+      }
+      RouteSelection::NoAccount => {
+        let media = media::Requirements::from_request(self.input.endpoint, &self.input.body);
+        let reason = if !media.is_text_only() || !self.input.media_assets.is_empty() {
+          "no eligible account satisfies this request's media capabilities, endpoint, and resource scope"
+        } else {
+          "no eligible account for this request"
+        };
+        Err(Error::new("resolve", reason).with_kind(ErrorKind::NoAccount {
+          model: extracted.model.clone(),
+        }))
+      }
+      RouteSelection::Unavailable => {
+        let mut error = Error::new("resolve", "all eligible accounts are temporarily unavailable").with_kind(
+          ErrorKind::AccountsUnavailable {
+            retry_after: decision.retry_after,
+            cause: decision.cooldown_cause,
+          },
+        );
+        error.recoverable = true;
+        Err(error)
+      }
+      RouteSelection::ProviderAccessDenied => {
+        Err(Error::new("resolve", "provider access denied").with_kind(ErrorKind::ProviderAccessDenied))
+      }
+    }
+  }
+
+  fn select_continuation_route(
     &self,
     route: &RoutePlan,
     pool: &Pool,

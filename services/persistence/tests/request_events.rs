@@ -1124,6 +1124,75 @@ fn stage_event_without_started_is_dropped_with_warning() {
 }
 
 #[test]
+fn routing_is_stored_per_attempt_even_without_body_capture() {
+  use tokn_core::request_event::{CooldownCause, CooldownSource, RoutingOutcome, RoutingRecord};
+  let dir = tempfile::tempdir().unwrap();
+  let mut handler = RequestEventHandler::with_options(
+    dir.path().to_owned(),
+    RequestPersistenceOptions {
+      record_request_bodies: false,
+      body_max_bytes: 0,
+    },
+  )
+  .unwrap();
+  let id = "routing";
+  for (attempt, routing) in [
+    RoutingOutcome::Selected {
+      provider_id: Some("private-openai".into()),
+    },
+    RoutingOutcome::CoolingDown {
+      retry_after_ms: 1198,
+      cause: Some(CooldownCause {
+        provider_id: "private-openai".into(),
+        status: 502,
+        source: CooldownSource::Upstream,
+      }),
+    },
+  ]
+  .into_iter()
+  .enumerate()
+  {
+    let attempt = attempt as u32;
+    handler.handle(&r2(
+      id,
+      attempt,
+      StageEvent::Started {
+        request_endpoint: RequestEndpoint::Known(Endpoint::Responses),
+      },
+    ));
+    handler.handle(&r2(id, attempt, extracted("gpt-4o", false, None, b"{}")));
+    handler.handle(&rr(
+      id,
+      attempt,
+      RecordEvent::Routing(RoutingRecord {
+        mode: "route".into(),
+        profile_id: "code".into(),
+        route_id: "managed".into(),
+        routing,
+      }),
+    ));
+    handler.handle(&r2(id, attempt, completed(false, attempt + 1)));
+  }
+  let first = ctx(&fetch_row(dir.path(), id));
+  assert_eq!(first["routing"]["outcome"], "selected");
+  assert_eq!(first["routing"]["provider_id"], "private-openai");
+  assert_eq!(first["attempt"], 0);
+  let retry = ctx(&fetch_row(dir.path(), "routing:1"));
+  assert_eq!(retry["attempt"], 1);
+  assert_eq!(retry["mode"], "route");
+  assert_eq!(retry["profile_id"], "code");
+  assert_eq!(retry["route_id"], "managed");
+  assert!(retry["latency_ms"].is_number());
+  assert_eq!(
+    retry["routing"],
+    serde_json::json!({
+      "outcome": "cooling_down", "retry_after_ms": 1198,
+      "cause": {"provider_id":"private-openai", "source": "upstream", "status":502}
+    })
+  );
+}
+
+#[test]
 fn inbound_connection_record_updates_connection_fields() {
   let dir = tempdir();
   let mut h = RequestEventHandler::new(dir.clone()).unwrap();

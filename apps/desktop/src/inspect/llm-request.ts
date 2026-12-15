@@ -1,4 +1,4 @@
-import { numberField, stringField } from "./format.js";
+import { jsonRecord, numberField, stringField } from "./format.js";
 import { readRequestClassification } from "./request-classification.js";
 import type { RequestClassification } from "./types.js";
 
@@ -44,25 +44,6 @@ export interface LlmRequestOverviewModel {
   first_response_ms: number | undefined;
   streamed_ms: number | undefined;
   usage: LlmUsage;
-}
-
-function jsonRecord(value: unknown): Record<string, unknown> | undefined {
-  if (value !== null && typeof value === "object" && !Array.isArray(value)) {
-    return value as Record<string, unknown>;
-  }
-  if (typeof value !== "string") {
-    return undefined;
-  }
-  try {
-    const parsed = JSON.parse(value) as unknown;
-    return parsed !== null &&
-      typeof parsed === "object" &&
-      !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 function nonNegativeNumber(

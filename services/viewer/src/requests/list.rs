@@ -144,15 +144,15 @@ fn list_split_day_requests(
   limit: Option<usize>,
   schema: RequestSchema,
 ) -> Result<Vec<RequestSummary>> {
-  let params_json = if schema.has_params_json() {
-    "m.params_json"
+  let json_columns = if schema.has_params_json() {
+    "m.params_json, c.ctx_json"
   } else {
-    "NULL"
+    "NULL, NULL"
   };
   let mut sql = format!(
     "SELECT c.request_id, c.ts, c.endpoint, c.status, c.request_error, m.session_id, m.account_id,
             m.provider_id, m.model, d.inbound_req_method, d.inbound_req_url, u.outbound_resp_status,
-            d.inbound_resp_status, c.rowid, {params_json}
+            d.inbound_resp_status, c.rowid, {json_columns}
      FROM request_connection c
      LEFT JOIN request_metadata m ON m.request_id = c.request_id
      LEFT JOIN request_downstream d ON d.request_id = c.request_id
@@ -228,7 +228,7 @@ fn list_legacy_day_requests(
   };
   let mut sql = format!(
     "SELECT {request_id}, ts, endpoint, status, {request_error}, session_id, account_id, provider_id,
-            model, inbound_req_method, inbound_req_url, outbound_resp_status, inbound_resp_status, id, NULL
+            model, inbound_req_method, inbound_req_url, outbound_resp_status, inbound_resp_status, id, NULL, NULL
      FROM requests
      WHERE 1 = 1"
   );
@@ -361,7 +361,9 @@ fn request_summary_from_row(
     .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
     .and_then(|params| params.get("request_classification").cloned())
     .and_then(|classification| serde_json::from_value(classification).ok());
+  let ctx_json: Option<String> = row.get(15)?;
   Ok(RequestSummary {
+    routing: super::RoutingSummary::from_context(ctx_json.as_deref()),
     row_id: row.get(13)?,
     day: day.to_string(),
     request_id: row.get(0)?,

@@ -23,7 +23,13 @@ use std::{
 };
 use tokn_access::AccessStore;
 use tokn_config::v2::{compile, compile_execution, RawConfig};
-use tokn_core::{account::AccountConfig, event::EventBus, types::SmolStr, Endpoint};
+use tokn_core::request_event::{CooldownSource, RecordEvent, RequestEventPayload, RequestEventSink, RoutingOutcome};
+use tokn_core::{
+  account::AccountConfig,
+  event::{Event, EventBus},
+  types::SmolStr,
+  Endpoint,
+};
 use tokn_policy::ProviderId;
 use tokn_requests::configured::{RequestOptions, Runtime};
 use tokn_service::transport::{Request, ResponseHead, Transport};
@@ -142,13 +148,16 @@ impl Transport for CaptureTransport {
   }
 }
 
-#[derive(Default)]
 struct TestRuntime {
+  events: Arc<EventBus>,
   elapsed: Duration,
   sleeps: Rc<RefCell<Vec<Duration>>>,
 }
 
 impl Runtime for TestRuntime {
+  fn event_sink(&mut self) -> Option<&mut dyn RequestEventSink> {
+    Some(&mut self.events)
+  }
   fn now(&self) -> Duration {
     self.elapsed
   }
@@ -206,6 +215,7 @@ impl<'a> Expected<'a> {
 }
 
 struct Fixture {
+  events: Arc<EventBus>,
   app: Router,
   injected: BorrowedSession<CaptureTransport, TestRuntime>,
   standard_capture: Arc<Mutex<Capture>>,
@@ -248,15 +258,11 @@ impl Fixture {
     let gateway = compile(&raw, Path::new("routing-parity.toml")).unwrap();
     let execution = compile_execution(&raw).unwrap();
     assert_eq!(gateway.execution(), &execution);
-    let state = tokn_router::v2::build_states(
-      gateway,
-      &accounts,
-      Arc::new(AccessStore::disabled()),
-      Arc::new(EventBus::noop()),
-    )
-    .unwrap()
-    .pop()
-    .unwrap();
+    let events = Arc::new(EventBus::new(128));
+    let state = tokn_router::v2::build_states(gateway, &accounts, Arc::new(AccessStore::disabled()), events.clone())
+      .unwrap()
+      .pop()
+      .unwrap();
     let injected_capture = Rc::new(RefCell::new(Capture::new(statuses)));
     let sleeps = Rc::default();
     let injected = BorrowedSession::with_models(
@@ -270,11 +276,13 @@ impl Fixture {
       },
       TestRuntime {
         sleeps: Rc::clone(&sleeps),
-        ..Default::default()
+        elapsed: Duration::ZERO,
+        events: events.clone(),
       },
     )
     .unwrap();
     Self {
+      events,
       app: tokn_router::v2::router(state),
       injected,
       standard_capture,
@@ -626,6 +634,7 @@ async fn cooldown_blocks_retries_and_fresh_requests_from_reaching_an_unrelated_p
     &[502],
   )
   .await;
+  let mut rx = fixture.events.subscribe();
   let initial = [chat_observation("primary")];
   let backoff = [Duration::from_millis(1)];
   for (session, sends, sleeps) in [("retry", initial.as_slice(), backoff.as_slice()), ("fresh", &[], &[])] {
@@ -640,6 +649,48 @@ async fn cooldown_blocks_retries_and_fresh_requests_from_reaching_an_unrelated_p
           .with_cooldown(Duration::from_secs(3600) - backoff[0]),
       )
       .await;
+    // The gateway runs first, followed by the injected session on its
+    // deterministic clock. Both must record even a locally blocked retry.
+    let history: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+      .filter_map(|event| {
+        let Event::Requests(request) = &*event else { return None };
+        let RequestEventPayload::Record(RecordEvent::Routing(record)) = &request.payload else {
+          return None;
+        };
+        assert_eq!(record.mode, "route");
+        assert_eq!(record.profile_id, "managed");
+        assert_eq!(record.route_id, "managed");
+        Some((request.attempt, record.routing.clone()))
+      })
+      .collect();
+    let count = sends.len() + 1;
+    assert_eq!(history.len(), 2 * count, "{history:?}");
+    for path in history.chunks_exact(count) {
+      if !sends.is_empty() {
+        assert_eq!(
+          path[0],
+          (
+            0,
+            RoutingOutcome::Selected {
+              provider_id: Some("alpha".into())
+            }
+          )
+        );
+      }
+      let (attempt, outcome) = path.last().unwrap();
+      assert_eq!(*attempt, sends.len() as u32);
+      let RoutingOutcome::CoolingDown {
+        retry_after_ms,
+        cause: Some(cause),
+      } = outcome
+      else {
+        panic!("missing cooldown evidence: {outcome:?}");
+      };
+      assert!((1..=3_600_000).contains(retry_after_ms));
+      assert_eq!(cause.provider_id, "alpha");
+      assert_eq!(cause.source, CooldownSource::Upstream);
+      assert_eq!(cause.status, 502);
+    }
   }
 }
 

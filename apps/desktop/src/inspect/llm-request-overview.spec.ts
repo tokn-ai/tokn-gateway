@@ -8,6 +8,69 @@ import {
   readRequestClassification,
 } from "./request-classification.js";
 
+import { routingSummary } from "./routing-summary.js";
+
+assertEqual(
+  routingSummary(
+    JSON.stringify({
+      mode: "route",
+      profile_id: "default",
+      route_id: "managed",
+      attempt: 1,
+      routing: {
+        outcome: "cooling_down",
+        retry_after_ms: 59880,
+        cause: { provider_id: "primary", source: "upstream", status: 502 },
+      },
+    }),
+  ),
+  {
+    policy: "Mode route · Profile default · Route managed · Attempt 2",
+    decision:
+      "Cooldown · primary upstream HTTP 502 · 59.9 s remaining at resolution",
+  },
+  "cooldown is a snapshot for the specific attempt",
+);
+assertEqual(
+  routingSummary({
+    mode: "exact",
+    routing: { outcome: "selected", provider_id: "mine" },
+  })?.decision,
+  "Selected mine",
+  "configured identity",
+);
+assertEqual(
+  routingSummary({
+    mode: "switch",
+    routing: { outcome: "no_eligible_account" },
+  })?.decision,
+  "No eligible account",
+  "eligibility is distinct from health",
+);
+assertEqual(
+  routingSummary({
+    routing: { outcome: "access_denied", provider_id: "private" },
+  })?.decision,
+  "Provider access denied",
+  "redacted access failures",
+);
+assertEqual(
+  routingSummary({ mode: "fuzzy", routing: { outcome: "unknown" } }),
+  { policy: "Mode fuzzy", decision: undefined },
+  "unknown future decision",
+);
+assertEqual(
+  routingSummary({ mode: "route" }),
+  { policy: "Mode route", decision: undefined },
+  "historical mode",
+);
+assertEqual(
+  routingSummary({ route_mode_hint: "exact" }),
+  undefined,
+  "ignore client hints",
+);
+assertEqual(routingSummary("bogus"), undefined, "unreadable context");
+
 function assertEqual(actual: unknown, expected: unknown, message: string) {
   if (JSON.stringify(actual) !== JSON.stringify(expected)) {
     throw new Error(

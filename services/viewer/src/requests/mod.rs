@@ -16,7 +16,7 @@ pub use llm_summary::{
 pub use recent::{recent_requests, RecentRequest};
 pub use types::{
   InvalidRequestPayloadField, LatestRequests, RequestDetail, RequestListOptions, RequestPage, RequestPayload,
-  RequestPayloadField, RequestSummary, RequestUrlPath,
+  RequestPayloadField, RequestSummary, RequestUrlPath, RoutingSummary,
 };
 pub use url_paths::list_request_url_paths;
 

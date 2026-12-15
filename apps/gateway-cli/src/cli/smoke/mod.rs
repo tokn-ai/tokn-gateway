@@ -1,6 +1,7 @@
+use super::OutputFormat;
 use crate::cli::config_context::{compile_effective_v2_config, EffectiveV2Config};
 use anyhow::Result;
-use clap::{Subcommand, ValueEnum};
+use clap::Subcommand;
 use std::path::{Path, PathBuf};
 use tokn_router_legacy_config::v2::{V2ProjectionOptions, V2ProjectionWarning};
 
@@ -11,12 +12,6 @@ mod send;
 pub use model::ModelArgs;
 pub use provider::ProviderArgs;
 pub use send::SendArgs;
-
-#[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
-pub enum OutputFormat {
-  Text,
-  Json,
-}
 
 #[derive(Subcommand, Debug)]
 pub enum SmokeCmd {
