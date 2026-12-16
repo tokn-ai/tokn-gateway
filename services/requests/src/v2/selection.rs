@@ -13,11 +13,11 @@ use smol_str::SmolStr;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use tokn_accounts::link::{AccountPoolRuntime, AccountPoolRuntimes, ProviderBinding};
-use tokn_accounts::selection::{decide_route, provider_allowed, RouteSelection, SelectionRequest};
 #[cfg(test)]
 use tokn_accounts::selection::{
   model_candidates, operation_candidates, qualification_name, DiscoveryEvidence, ProviderConstraint,
 };
+use tokn_accounts::selection::{provider_allowed, select_route, RouteSelection, SelectionRequest};
 use tokn_accounts::AccountHandle;
 use tokn_core::provider::Endpoint;
 use tokn_core::request_event::{CooldownCause, CooldownSource};
@@ -155,7 +155,7 @@ impl V2AccountSelector {
       endpoint,
       allowed_providers: allowed.as_ref(),
     };
-    let decision = decide_route(
+    let decision = select_route(
       self.route(),
       request,
       self

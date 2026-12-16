@@ -70,12 +70,20 @@ pub struct RouteDecision<T> {
   pub cooldown_cause: Option<CooldownCause>,
 }
 
-/// Use the same eligibility and ranking as [`select_route`] and retain
-/// cooldown information from each pool transaction. The callback owns its
-/// ranks so request-local exclusions never affect model discovery.
-/// All deadlines and `now` must use the same monotonic clock. A later success
-/// supersedes earlier cooldowns, including those on other model family members.
-pub fn decide_route<'a, K, B, I, T, M, F>(
+/// Select an account for a managed route or a fixed-provider relay.
+///
+/// Supply only the selected pool's bindings so other pools cannot affect
+/// discovery or access checks. The caller handles client credentials and
+/// resolves any origin-based relay destination before account selection.
+///
+/// `acquire` receives nonempty ranks after eligibility checks. It owns the
+/// ranks so request-local exclusions leave model discovery intact. Borrow
+/// or lock the pool only for the acquisition itself.
+///
+/// Use the same monotonic clock for `now` and pool deadlines. If all eligible
+/// alternatives are unavailable, the decision retains the earliest cooldown
+/// and its cause. A successful selection always omits both fields.
+pub fn select_route<'a, K, B, I, T, M, F>(
   route: &RoutePlan,
   request: SelectionRequest<'_>,
   bindings: I,
@@ -112,32 +120,6 @@ where
     retry_after,
     cooldown_cause,
   })
-}
-
-/// Select an account for a managed route or a fixed-provider relay.
-///
-/// `bindings` must contain only members of the selected pool. In particular,
-/// bindings in other pools must not contribute to access-denial diagnostics.
-/// Eligibility and ranking finish before each call to `acquire`, allowing the
-/// platform to lock or borrow pool state only for the selection transaction.
-/// The callback receives nonempty ranks and returns `None` when all those
-/// accounts are temporarily unavailable. Use [`decide_route`] to retain deadlines.
-///
-/// Relay destination admission and client-owned credentials are handled by the
-/// caller. An origin-based relay must be resolved before using account routing.
-pub fn select_route<'a, K, B, I, T, F>(
-  route: &RoutePlan,
-  request: SelectionRequest<'_>,
-  bindings: I,
-  mut acquire: F,
-) -> Result<RouteSelection<T>, SelectionError>
-where
-  K: Ord,
-  B: CandidateBinding + ?Sized + 'a,
-  I: Iterator<Item = (K, &'a B)> + Clone,
-  F: FnMut(&BTreeMap<K, i32>) -> Option<T>,
-{
-  select_ranked(route, request, bindings, |ranks| acquire(&ranks))
 }
 
 fn select_ranked<'a, K, B, I, T, F>(
@@ -501,13 +483,15 @@ mod tests {
     state: &mut PoolState<usize>,
     session: Option<&str>,
   ) -> RouteSelection<usize> {
-    select_route(route, request, bindings.iter().enumerate(), |ranks| {
-      match state.select(Duration::ZERO, session, ranks) {
-        Selection::Selected(key) => Some(key),
-        Selection::CoolingDown { .. } | Selection::NoEligible => None,
-      }
-    })
+    select_route(
+      route,
+      request,
+      bindings.iter().enumerate(),
+      || Duration::ZERO,
+      |ranks| state.select(Duration::ZERO, session, &ranks),
+    )
     .unwrap()
+    .selection
   }
 
   fn pool(active: Vec<usize>, fallback: Vec<usize>) -> PoolState<usize> {
@@ -681,7 +665,7 @@ mod tests {
       .unwrap();
     let now = Duration::from_millis(10_250);
     let mut decide = |now, allowed: &BTreeSet<String>| {
-      decide_route(
+      select_route(
         &route,
         SelectionRequest {
           allowed_providers: Some(allowed),
@@ -733,7 +717,7 @@ mod tests {
   fn request_local_exclusions_do_not_invent_a_cooldown() {
     let bindings = [binding("local", &["model"], &[Endpoint::Responses])];
     let route = managed(ModelSelector::Capability);
-    let decision = decide_route(
+    let decision = select_route(
       &route,
       request("model"),
       bindings.iter().enumerate(),
@@ -759,7 +743,7 @@ mod tests {
     ));
     let mut state = pool(vec![0], vec![]);
     state.record_failure(Duration::ZERO, &0).unwrap();
-    let decision = decide_route(
+    let decision = select_route(
       &route,
       request("opaque"),
       bindings.iter().enumerate(),
@@ -789,10 +773,13 @@ mod tests {
         endpoint: Endpoint::Responses,
       }
     );
-    let error: Result<RouteSelection<usize>, _> =
-      select_route(&route, request("unqualified"), bindings.iter().enumerate(), |_| {
-        panic!("invalid request must not acquire a binding")
-      });
+    let error: Result<RouteDecision<usize>, _> = select_route(
+      &route,
+      request("unqualified"),
+      bindings.iter().enumerate(),
+      || Duration::ZERO,
+      |_| panic!("invalid request must not acquire a binding"),
+    );
     assert!(error.is_err());
   }
 
@@ -884,16 +871,24 @@ mod tests {
       }
     );
     let denied = BTreeSet::new();
-    let result: RouteSelection<usize> = select_route(
+    let result: RouteDecision<usize> = select_route(
       &route,
       SelectionRequest {
         allowed_providers: Some(&denied),
         ..request("opaque-model")
       },
       bindings.iter().enumerate(),
+      || Duration::ZERO,
       |_| panic!("denied relay must not acquire a binding"),
     )
     .unwrap();
-    assert_eq!(result, RouteSelection::ProviderAccessDenied);
+    assert_eq!(
+      result,
+      RouteDecision {
+        selection: RouteSelection::ProviderAccessDenied,
+        retry_after: None,
+        cooldown_cause: None,
+      }
+    );
   }
 }

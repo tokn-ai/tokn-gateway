@@ -521,16 +521,26 @@ provider/account linking and route selection in `tokn-accounts`:
 - `link::portable` validates provider destinations, account identities, and pool
   membership from the same `ExecutionRules`. Disabled accounts remain valid pool
   references but cannot be selected; provider URLs are owned by v2 configuration.
-- `selection::decide_route` handles provider/driver qualification, model families,
+- `selection::select_route` handles provider/driver qualification, model families,
   capability evidence, operation fallback, provider scores, and access filtering.
   Both adapters pass only the selected pool's bindings to this algorithm. If a
   provider in the pool and route advertises a concrete model, automatic routing
   requires model support even when that provider is unavailable. Endpoint-only
-  matching remains available for unknown IDs. The simpler `selection::select_route`
-  entry point remains available for callers that only need the selection.
+  matching remains available for unknown IDs.
 - `PoolState` owns round-robin, cooldown, fallback tiers, and session affinity.
   The shared state locks each transaction under std and borrows it locally under
   `no_std`, using the selected adapter's monotonic clock.
+
+If you used the four-argument `select_route`, pass the pool's monotonic clock
+before the acquisition callback. The callback now takes the rank map by value
+and returns `pool_state::Selection`. Read `decision.selection` for the outcome
+and `decision.retry_after` and `decision.cooldown_cause` for cooldown details.
+
+```rust
+let decision = select_route(route, request, bindings, || clock.now(), |ranks| {
+  pool.select(clock.now(), session, &ranks)
+})?;
+```
 
 When all eligible accounts are cooling down, `error.account_retry_after()`
 returns the time remaining until the earliest permitted account can be tried

@@ -2,7 +2,7 @@
 //! shared route selector. Account eligibility always sees the entire pool.
 
 use super::*;
-use tokn_accounts::selection::{decide_route, CandidateBinding, RouteDecision, SelectionRequest};
+use tokn_accounts::selection::{select_route, CandidateBinding, RouteDecision, SelectionRequest};
 
 struct RequestBinding<'a> {
   binding: &'a Binding,
@@ -343,7 +343,7 @@ impl PoolLookup<'_> {
       };
       match &self.pool.backend {
         #[cfg(feature = "std")]
-        PoolBackend::Standard(runtime) => decide_route(
+        PoolBackend::Standard(runtime) => select_route(
           self.route,
           self.request,
           bindings.clone(),
@@ -352,7 +352,7 @@ impl PoolLookup<'_> {
         ),
         PoolBackend::Portable(state) => {
           let now = clock.now();
-          decide_route(
+          select_route(
             self.route,
             self.request,
             bindings.clone(),

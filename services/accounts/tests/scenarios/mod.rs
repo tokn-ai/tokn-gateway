@@ -145,7 +145,7 @@ pub fn configured_routing_transcript() {
   use tokn_accounts::link::portable::{
     link_pool_metadata, link_provider_metadata, BindingMetadata, DestinationMetadata,
   };
-  use tokn_accounts::selection::{decide_route, CandidateBinding, RouteDecision, RouteSelection, SelectionRequest};
+  use tokn_accounts::selection::{select_route, CandidateBinding, RouteDecision, RouteSelection, SelectionRequest};
   use tokn_core::{account::AccountConfig, Endpoint};
   use tokn_policy::{DriverId, ProfileId, ProviderId};
 
@@ -256,7 +256,7 @@ pub fn configured_routing_transcript() {
 
   let decide =
     |metadata: &tokn_accounts::link::portable::PoolMetadata, state: &mut PoolState<usize>, now, model: &str| {
-      decide_route(
+      select_route(
         route,
         SelectionRequest {
           model,
