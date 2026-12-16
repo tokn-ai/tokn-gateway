@@ -905,6 +905,19 @@ validated routing configuration. Run `pnpm desktop` from that directory.
 The Python and TypeScript SDK bindings live in `bindings/`. The desktop app
 has its own Cargo workspace under `apps/desktop/src-tauri`.
 
+The root Bun workspace covers `apps/tokn-agent` and `scripts`. Desktop
+and the TypeScript SDK keep their own pnpm installs. Run these commands
+from the repository root to check both Bun packages and build the launcher.
+
+```sh
+bun install --frozen-lockfile
+bun run check
+bun run test
+bun run build:agent
+```
+
+To check the Rust workspace, run the following commands.
+
 ```sh
 cargo fmt --all
 cargo clippy --locked --workspace --all-targets --all-features -- -D warnings

@@ -11,13 +11,13 @@ to its own config.
 
 ## Build and run
 
-From this directory with Bun installed, build the standalone executable and
+From the repository root with Bun installed, build the standalone executable and
 add it to this shell's PATH.
 
 ```sh
 bun install --frozen-lockfile
-bun run build
-export PATH="$PWD/dist:$PATH"
+bun run build:agent
+export PATH="$PWD/apps/tokn-agent/dist:$PATH"
 tokn-agent --help
 ```
 
@@ -161,6 +161,7 @@ environment using `codex app-server daemon restart` before removing the listener
 
 ## Verification
 
-Run `bun run check` and `bun test` in this directory. The CLI tests use
+Run `bun --cwd apps/tokn-agent check` and `bun --cwd apps/tokn-agent test`
+from the repository root to check just the launcher. The CLI tests use
 temporary agent stubs and loopback HTTP servers. Real-agent smoke checks on
 Linux covered Codex 0.177.3 and OpenCode 1.18.10 and 1.19.6.

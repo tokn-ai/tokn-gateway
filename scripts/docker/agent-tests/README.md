@@ -181,7 +181,7 @@ agent does not require duplicating orchestration. Add models and probes to the
 suite JSON. Unsupported agents/modes fail before creating resources.
 
 ```sh
-bun install --cwd scripts --frozen-lockfile
+bun install --frozen-lockfile
 bun --cwd scripts test
 bun --cwd scripts check
 cargo test --locked -p tokn-persistence --all-features --test history_import
