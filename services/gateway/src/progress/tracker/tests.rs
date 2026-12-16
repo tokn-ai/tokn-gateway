@@ -3,7 +3,7 @@ use tokn_core::request_event::{
   RequestEventPayload::{Record, Stage},
   ResolvedSummary,
 };
-use tokn_core::usage::UsageDetails;
+use tokn_core::usage::{UsageDetails, UsageType};
 use tokn_core::Endpoint;
 
 fn event(id: &str, attempt: u32, ts: i64, payload: RequestEventPayload) -> Event {
@@ -23,6 +23,82 @@ fn started() -> RequestEventPayload {
 
 fn completed(success: bool) -> RequestEventPayload {
   Stage(StageEvent::Completed { success, attempts: 1 })
+}
+
+fn passthrough(path: &str) -> RequestEventPayload {
+  Stage(StageEvent::Started {
+    request_endpoint: RequestEndpoint::custom(path),
+  })
+}
+
+fn resolve(model: &str, provider: &str) -> RequestEventPayload {
+  Stage(StageEvent::Resolve(ResolvedSummary {
+    agent_id: None,
+    model: model.into(),
+    resolved_endpoint: None,
+    upstream_model: model.into(),
+    upstream_endpoint: None,
+    account_id: "account".into(),
+    provider_id: provider.into(),
+  }))
+}
+
+#[test]
+fn path_labels_require_route_identity_and_never_expose_urls_or_bodies() {
+  let mut tracker = ProgressTracker::default();
+  tracker.handle(&event(
+    "raw",
+    0,
+    1,
+    passthrough("/private/responses/compact/?key=private"),
+  ));
+  assert_eq!(tracker.snapshot_at(1)[0].endpoint, None);
+  tracker.handle(&event("raw", 0, 2, resolve("", "provider")));
+  assert_eq!(tracker.snapshot_at(2)[0].endpoint.as_deref(), Some("responses_compact"));
+  tracker.handle(&event("raw", 0, 3, completed(false)));
+  tracker.handle(&event("upstream", 0, 4, passthrough("/private")));
+  tracker.handle(&event("upstream", 0, 5, resolve("model", "")));
+  assert_eq!(tracker.snapshot_at(5)[0].endpoint, None);
+  tracker.handle(&event(
+    "upstream",
+    0,
+    6,
+    Record(RecordEvent::UpstreamReq {
+      method: "POST".into(),
+      url: "/private/chat/COMPLETIONS/#private".into(),
+      headers: Default::default(),
+      body: "private".into(),
+    }),
+  ));
+  let rows = tracker.snapshot_at(6);
+  assert_eq!(rows[0].endpoint.as_deref(), Some("chat_completions"));
+  assert_eq!(rows[1].endpoint.as_deref(), Some("responses_compact"));
+  assert!(rows[1].failed);
+  assert!(!serde_json::to_string(&rows).unwrap().contains("private"));
+}
+
+#[test]
+fn typed_operations_survive_failures_and_usage_can_identify_an_opaque_request() {
+  let mut tracker = ProgressTracker::default();
+  tracker.handle(&event("typed", 0, 1, started()));
+  tracker.handle(&event("typed", 0, 2, completed(false)));
+  tracker.handle(&event("opaque", 0, 3, passthrough("/private")));
+  tracker.handle(&event("opaque", 0, 4, completed(true)));
+  for id in ["typed", "opaque"] {
+    tracker.handle(&event(
+      id,
+      0,
+      5,
+      Record(RecordEvent::Usage(Usage {
+        usage_type: Some(UsageType::Chat),
+        ..Default::default()
+      })),
+    ));
+  }
+  let rows = tracker.snapshot_at(5);
+  assert_eq!(rows[0].endpoint.as_deref(), Some("chat_completions"));
+  assert_eq!(rows[1].endpoint.as_deref(), Some("responses"));
+  assert!(rows[1].failed);
 }
 
 #[test]
@@ -258,6 +334,6 @@ fn busy_snapshot_keeps_all_tracked_active_rows_and_the_newest_completions_that_f
   assert_eq!(requests.by_start.len(), requests.completed.len());
   assert!(requests.completed.len() < now as usize);
   let next = rows.last().unwrap().started_at_ms - 1;
-  rows.push(requests.completed[&format!("request-{next}")].clone());
+  rows.push(requests.completed[&format!("request-{next}")].snapshot());
   assert!(serde_json::to_vec(&rows).unwrap().len() > MAX_RESPONSE_BYTES);
 }

@@ -28,10 +28,17 @@ builds do not require WebKit/GTK or other desktop libraries.
 
 **Live** opens by default. It shows requests started in the last five minutes
 and pins ongoing requests at the top, even when they started earlier.
-The summary shows the gateway's in-flight count, combined receive rate,
+The summary shows the in-flight count, combined receive rate,
 median recorded time, reported tokens and errors. Search by model, provider,
 account, endpoint, request ID or status. **Pause** freezes the window until
 you resume. Select a saved row to open that exact attempt in **Investigate**.
+
+**LLM only** starts on and applies to the list, filter counts and summary.
+Turn it off to include other HTTP traffic. Live remembers the choice on this
+device. Chat completions, messages, responses and routed compaction calls
+qualify even when they fail. A model name alone does not qualify a request.
+When workers report only an aggregate count, Live shows a dash for the
+unknown LLM count. Turn off **LLM only** to see the gateway total.
 
 Live reads the private worker sockets once a second while visible. Each
 worker reports up to 128 ongoing requests, then the newest completions

@@ -154,6 +154,21 @@ assertEqual(
   false,
   "a compaction path alone does not classify arbitrary HTTP traffic",
 );
+assertEqual(
+  isLlmRequest({ endpoint: "/v1/responses/compact/", provider_id: "provider" }),
+  true,
+  "a saved routed operation is enough when URLs were omitted",
+);
+assertEqual(
+  isLlmRequest({ endpoint: "/v1/messages", model: " " }),
+  false,
+  "blank model labels do not identify an LLM route",
+);
+assertEqual(
+  isLlmRequest({ endpoint: "/v1/messages/count_tokens", model: "test" }),
+  false,
+  "token counting stays outside the model request view",
+);
 
 for (const source of [
   "endpoint",

@@ -129,6 +129,30 @@
   color: var(--ui-accent-strong);
   background: var(--ui-accent-surface);
 }
+.live-controls .live-llm-toggle {
+  margin-left: auto;
+  color: var(--ui-text);
+}
+.live-llm-toggle > span {
+  display: flex;
+  align-items: center;
+  width: 28px;
+  height: 16px;
+  padding: 2px;
+  border-radius: 9px;
+  background: var(--ui-muted);
+}
+.live-llm-toggle > span::after {
+  content: "";
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--ui-surface);
+}
+.live-llm-toggle[aria-checked="true"] > span {
+  background: var(--ui-accent);
+  justify-content: flex-end;
+}
 .live-controls label {
   position: relative;
   color: var(--ui-muted);

@@ -58,7 +58,7 @@ const older = {
   total_tokens: 125,
 };
 const now = 10_000;
-const feed = requestFeed(snapshot, [error, stored, older], now);
+const feed = requestFeed(snapshot, [error, stored, older], now, false);
 assert.equal(feed.rows.length, 3);
 assert.equal(feed.rows[0].recorded?.row_id, stored.row_id);
 assert.equal(feed.rows[0].speed, 1536);
@@ -99,7 +99,7 @@ for (const live of [
   { ...snapshot, requests: [] },
   { ...snapshot, reporting: 2, requests: [] },
 ]) {
-  const partial = requestFeed(live, [error, recording], now);
+  const partial = requestFeed(live, [error, recording], now, false);
   assert.equal(partial.in_flight, live?.in_flight ?? null);
   assert.equal(partial.active, 0);
   const view = requestView(partial, "active", "");
@@ -124,7 +124,12 @@ assert.equal(
   requestView(requestFeed(idle, [], now), "active", "").selected,
   "active",
 );
-const starting = requestFeed({ ...idle, requests: [base] }, [stored], now);
+const starting = requestFeed(
+  { ...idle, requests: [base] },
+  [stored],
+  now,
+  false,
+);
 assert.equal(starting.in_flight, 0);
 assert.equal(requestView(starting, "active", "").rows.length, 1);
 
@@ -215,3 +220,76 @@ assert.equal(long.rows.length, 1);
 assert.equal(long.rows[0].recorded, stored);
 assert.equal(long.median, null);
 assert.equal(requestFeed(idle, [stored], end).rows.length, 0);
+
+// Scope the statistics as well as the list. A provider, model, HTTP failure
+// or token count alone is insufficient to identify an LLM operation.
+const other = {
+  ...base,
+  endpoint: null,
+  request_id: "http",
+  received_bytes: 5_000_000,
+  total_tokens: 50_000,
+};
+const other_error = {
+  ...error,
+  request_id: "http-error",
+  endpoint: "models",
+  elapsed_ms: 30_000,
+};
+const traffic = { ...idle, requests: [base, other], in_flight: 2 };
+const saved = [stored, error, other_error];
+const models = requestFeed(traffic, saved, now);
+assert.equal(models.tracked, 2);
+assert.equal(models.in_flight, 1);
+assert.equal(models.active, 1);
+assert.equal(models.speed, 1536);
+assert.equal(models.max_speed, 1536);
+assert.equal(models.tokens, 224);
+assert.equal(models.token_reports, 2);
+assert.equal(models.errors, 1);
+assert.equal(models.median, 900);
+assert.deepEqual(
+  requestView(models, "all", "").filters.map((f) => f.count),
+  [2, 1, 1],
+);
+assert.equal(requestView(models, "errors", "http").rows.length, 0);
+const everything = requestFeed(traffic, saved, now, false);
+assert.equal(everything.in_flight, 2);
+assert.equal(everything.rows.length, 4);
+assert.equal(everything.errors, 2);
+assert.equal(everything.tokens, 50336);
+
+// Old workers can return an unknown operation until the saved attempt
+// identifies it. A different attempt with that ID must not change its type.
+const unidentified = { ...base, endpoint: null };
+const unknown = { ...idle, in_flight: 1, requests: [unidentified] };
+const no_llm = requestFeed(unknown, [other_error], now, true);
+assert.equal(no_llm.active, 0);
+assert.equal(no_llm.in_flight, 0);
+assert.equal(no_llm.rows.length, 0);
+assert.equal(no_llm.can_filter_active, true);
+assert.equal(requestFeed(unknown, [older], now, true).active, 0);
+for (const endpoint of [
+  "responses",
+  "messages",
+  "chat_completions",
+  "chat",
+  "responses_compact",
+]) {
+  const matched = { ...stored, endpoint };
+  const scoped = requestFeed(unknown, [matched], now, true);
+  assert.equal(scoped.rows.length, 1);
+  assert.equal(scoped.rows[0].recorded, matched);
+  assert.equal(scoped.rows[0].endpoint, endpoint);
+  assert.equal(scoped.in_flight, 1);
+}
+const counts_only = requestFeed(
+  { ...idle, reporting: 0, in_flight: 2 },
+  [error, other_error],
+  now,
+  true,
+);
+assert.equal(counts_only.in_flight, null);
+assert.equal(counts_only.rows.length, 1);
+assert.equal(counts_only.can_filter_active, false);
+assert.equal(requestFeed(null, [other_error], now, true).rows.length, 0);

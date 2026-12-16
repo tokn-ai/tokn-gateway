@@ -1,13 +1,8 @@
+import { isLlmEndpoint } from "../lib/llm-endpoint.js";
 import { jsonRecord, numberField, stringField } from "./format.js";
 import { readRequestClassification } from "./request-classification.js";
 import type { RequestClassification } from "./types.js";
 
-const LLM_ENDPOINTS = new Set([
-  "chat",
-  "chat_completions",
-  "messages",
-  "responses",
-]);
 const LLM_PATH_SUFFIXES = [
   "/chat/completions",
   "/messages",
@@ -63,32 +58,29 @@ function endpointPath(value: unknown): string | undefined {
   try {
     return new URL(value, "http://localhost").pathname
       .toLowerCase()
-      .replace(/\/$/, "");
+      .replace(/\/+$/, "");
   } catch {
-    return value.split(/[?#]/, 1)[0]?.toLowerCase().replace(/\/$/, "");
+    return value.split(/[?#]/, 1)[0]?.toLowerCase().replace(/\/+$/, "");
   }
 }
 
 export function isLlmRequest(request: Record<string, unknown>): boolean {
   const usage = jsonRecord(request.usage_json);
-  const kind = stringField(usage ?? {}, "kind")?.toLowerCase();
-  if (kind && LLM_ENDPOINTS.has(kind)) {
-    return true;
-  }
-
-  const endpoint = stringField(request, "endpoint")?.toLowerCase();
-  if (endpoint && LLM_ENDPOINTS.has(endpoint)) {
+  if (
+    isLlmEndpoint(stringField(usage ?? {}, "kind")) ||
+    isLlmEndpoint(stringField(request, "endpoint"))
+  ) {
     return true;
   }
 
   const has_route_identity =
-    stringField(request, "model") !== undefined ||
-    stringField(request, "provider_id") !== undefined;
+    stringField(request, "model")?.trim() ||
+    stringField(request, "provider_id")?.trim();
   if (!has_route_identity) {
     return false;
   }
 
-  return [request.inbound_req_url, request.outbound_req_url]
+  return [request.endpoint, request.inbound_req_url, request.outbound_req_url]
     .map(endpointPath)
     .some(
       (path) =>

@@ -7,6 +7,7 @@ use crate::{
 use rusqlite::{params_from_iter, types::Value, Connection};
 use serde::Serialize;
 use std::{collections::BTreeMap, path::Path, time::Duration};
+use tokn_core::endpoint::llm_operation;
 use tokn_persistence::request_archive::{INBOUND_RESPONSE_SLOT, OUTBOUND_REQUEST_SLOT};
 use tokn_persistence::requests::day_key;
 
@@ -142,14 +143,11 @@ fn read_recent(conn: &Connection, day: &str, selection: Selection) -> Result<Vec
   };
   let sent = size(OUTBOUND_REQUEST_SLOT, "outbound_req_body");
   let received = size(INBOUND_RESPONSE_SLOT, "inbound_resp_body");
-  // Opaque passthrough paths may contain user data. Only show known operation labels.
   let mut sql = format!(
-    "SELECT {row_id}, {request_id}, ts,
-            CASE WHEN endpoint IN ('responses', 'chat_completions', 'messages') THEN endpoint END,
-            account_id, provider_id, model,
+    "SELECT {row_id}, {request_id}, ts, endpoint, account_id, provider_id, model,
             COALESCE(inbound_resp_status, outbound_resp_status, status),
             {error} IS NOT NULL OR status >= 400 OR inbound_resp_status >= 400 OR outbound_resp_status >= 400,
-            {metrics}, {sent}, {received}
+            {metrics}, {sent}, {received}, inbound_req_url, outbound_req_url
      FROM requests r"
   );
   let order = format!(" ORDER BY ts DESC, {row_id} DESC");
@@ -185,21 +183,28 @@ fn read_recent(conn: &Connection, day: &str, selection: Selection) -> Result<Vec
   let mut stmt = conn.prepare(&sql)?;
   let rows = stmt.query_map(params_from_iter(values), |row| {
     let unsigned = |index: usize| row.get_ref(index).ok()?.as_i64().ok()?.try_into().ok();
-    let usage: serde_json::Value = row
-      .get_ref(10)?
-      .as_str()
-      .ok()
+    let text = |index: usize| row.get_ref(index).ok()?.as_str().ok();
+    let usage: serde_json::Value = text(10)
       .and_then(|text| serde_json::from_str(text).ok())
       .unwrap_or_default();
+    let provider_id: Option<String> = row.get(5)?;
+    let model: Option<String> = row.get(6)?;
+    let has_route_identity = [provider_id.as_deref(), model.as_deref()]
+      .into_iter()
+      .flatten()
+      .any(|value| !value.trim().is_empty());
+    // Opaque endpoints and URLs may contain user data. Only a recognized
+    // operation label can leave the viewer in a Live summary.
+    let endpoint = llm_operation(text(3), usage["kind"].as_str(), has_route_identity, text(13), text(14));
     Ok(RecentRequest {
       day: day.to_owned(),
       row_id: row.get(0)?,
       request_id: row.get(1)?,
       started_at_ms: schema.normalized_timestamp(row.get(2)?),
-      endpoint: row.get(3)?,
+      endpoint: endpoint.map(str::to_owned),
       account_id: row.get(4)?,
-      provider_id: row.get(5)?,
-      model: row.get(6)?,
+      provider_id,
+      model,
       status: sqlite_status(row.get(7)?),
       failed: row.get::<_, Option<bool>>(8)?.unwrap_or_default(),
       elapsed_ms: unsigned(9),

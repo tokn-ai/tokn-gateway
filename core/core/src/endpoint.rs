@@ -41,6 +41,57 @@ impl core::fmt::Display for Endpoint {
   }
 }
 
+/// Safe label for request monitors. Typed operations and usage identify an
+/// LLM request even if it failed before a model or provider was selected.
+pub fn llm_operation(
+  endpoint: Option<&str>,
+  usage_kind: Option<&str>,
+  has_route_identity: bool,
+  inbound_url: Option<&str>,
+  outbound_url: Option<&str>,
+) -> Option<&'static str> {
+  for label in [endpoint, usage_kind].into_iter().flatten() {
+    if label.eq_ignore_ascii_case("chat") {
+      return Some("chat_completions");
+    }
+    for known in ["chat_completions", "messages", "responses", "responses_compact"] {
+      if label.eq_ignore_ascii_case(known) {
+        return Some(known);
+      }
+    }
+  }
+  if !has_route_identity {
+    return None;
+  }
+  [endpoint, inbound_url, outbound_url]
+    .into_iter()
+    .flatten()
+    .find_map(llm_path_hint)
+}
+
+/// Retain only a potential operation label when a URL arrives before route
+/// metadata. A raw path requires a model or provider to count as LLM traffic.
+pub fn llm_path_hint(url: &str) -> Option<&'static str> {
+  let target = url.split(['?', '#']).next()?;
+  let path = match target.split_once("://") {
+    Some((_, authority)) => authority.split_once('/')?.1,
+    None => target,
+  };
+  let mut parts = path.trim_end_matches('/').rsplit('/');
+  let last = parts.next()?;
+  if last.eq_ignore_ascii_case("messages") {
+    Some("messages")
+  } else if last.eq_ignore_ascii_case("responses") {
+    Some("responses")
+  } else if last.eq_ignore_ascii_case("compact") && parts.next()?.eq_ignore_ascii_case("responses") {
+    Some("responses_compact")
+  } else if last.eq_ignore_ascii_case("completions") && parts.next()?.eq_ignore_ascii_case("chat") {
+    Some("chat_completions")
+  } else {
+    None
+  }
+}
+
 /// The requested operation or an opaque path retained by a passthrough request.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
 #[serde(untagged)]
@@ -161,4 +212,42 @@ pub fn glob_match(pattern: &str, input: &str) -> bool {
     si == s.len()
   }
   rec(p, s)
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn llm_labels_use_safe_operation_names_and_require_identity_for_paths() {
+    assert_eq!(
+      llm_operation(Some("messages"), None, false, None, None),
+      Some("messages")
+    );
+    assert_eq!(
+      llm_operation(None, Some("CHAT"), false, None, None),
+      Some("chat_completions")
+    );
+    for (path, operation) in [
+      ("/private/CHAT/completions/", "chat_completions"),
+      ("/private/messages?key=private", "messages"),
+      ("/private/responses#private", "responses"),
+      ("/private/responses/compact/?key=private", "responses_compact"),
+    ] {
+      assert_eq!(llm_operation(Some(path), None, false, Some(path), Some(path)), None);
+      assert_eq!(llm_operation(Some(path), None, true, None, None), Some(operation));
+      assert_eq!(llm_operation(None, None, true, Some(path), None), Some(operation));
+      assert_eq!(llm_operation(None, None, true, None, Some(path)), Some(operation));
+    }
+    for path in [
+      "/models?next=/responses",
+      "/events#/messages",
+      "/v1/completions",
+      "/other-messages",
+      "/responses/item",
+    ] {
+      assert_eq!(llm_operation(None, None, true, Some(path), None), None);
+    }
+    assert_eq!(Endpoint::infer_from("/private/responses/compact"), None);
+  }
 }

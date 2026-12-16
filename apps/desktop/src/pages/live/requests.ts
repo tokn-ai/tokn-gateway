@@ -1,3 +1,4 @@
+import { isLlmEndpoint } from "../../lib/llm-endpoint";
 import type {
   LiveSnapshot,
   RecordedRequest,
@@ -81,13 +82,15 @@ export function requestFeed(
   live: LiveSnapshot | null | undefined,
   recorded: RecordedRequest[],
   now_ms: number,
+  llm_only = true,
 ) {
   const since_ms = now_ms - RECENT_WINDOW_MS;
   const recentStart = (ts: number) => ts >= since_ms && ts <= now_ms;
   // Index the live rows once. Large bursts can produce thousands of saved
   // attempts in five minutes, and a long stream can predate the window.
   const unmatched = new Map<string, FeedRow[]>();
-  const rows: FeedRow[] = [];
+  const attempts: FeedRow[] = [];
+  let tracked = 0;
   for (const request of live?.requests ?? []) {
     if (!request.active && !recentStart(request.started_at_ms)) continue;
     const row = feedRow(request);
@@ -95,13 +98,22 @@ export function requestFeed(
     const matches = unmatched.get(key);
     if (matches) matches.push(row);
     else unmatched.set(key, [row]);
-    rows.push(row);
+    attempts.push(row);
+    if (row.active) tracked++;
   }
   for (const r of recorded) {
     const match = unmatched.get(attemptKey(r))?.pop();
-    if (match) match.recorded = r;
-    else if (recentStart(r.started_at_ms)) rows.push(feedRow(r, r));
+    if (match) {
+      match.recorded = r;
+      // An older worker can omit the operation for a passthrough request.
+      // Join before filtering so the saved label can identify that attempt.
+      if (!isLlmEndpoint(match.endpoint) && isLlmEndpoint(r.endpoint))
+        match.endpoint = r.endpoint;
+    } else if (recentStart(r.started_at_ms)) attempts.push(feedRow(r, r));
   }
+  const rows = llm_only
+    ? attempts.filter((row) => isLlmEndpoint(row.endpoint))
+    : attempts;
   rows.sort(
     (a, b) =>
       Number(b.active) - Number(a.active) || b.started_at_ms - a.started_at_ms,
@@ -110,16 +122,21 @@ export function requestFeed(
   const recent = rows.slice(active.length);
   const rates = active.flatMap((r) => r.speed ?? []);
   const tokens = rows.flatMap((r) => r.tokens ?? []);
-  // The frontend counts request leases, while workers track attempts.
-  // The two reads can straddle a completion, even with every worker reporting.
+  // Gateway totals include every kind of traffic. Never infer a model call
+  // from a count-only worker, or treat a filtered-out row as a missing worker.
+  const fully_reporting =
+    live != null && live.workers > 0 && live.reporting === live.workers;
+  const can_filter_active =
+    tracked > 0 || (live?.in_flight === 0 && fully_reporting);
+  const all_accounted_for =
+    live?.in_flight === 0 || (fully_reporting && tracked >= live.in_flight);
+  const llm_in_flight =
+    active.length > 0 || all_accounted_for ? active.length : null;
   return {
     rows,
-    in_flight: live?.in_flight ?? null,
-    can_filter_active:
-      active.length > 0 ||
-      (live?.in_flight === 0 &&
-        live.workers > 0 &&
-        live.reporting === live.workers),
+    tracked,
+    in_flight: llm_only ? llm_in_flight : (live?.in_flight ?? null),
+    can_filter_active,
     speed: rates.length ? rates.reduce((sum, rate) => sum + rate, 0) : null,
     recent_speed: median(recent.flatMap((r) => r.speed ?? [])),
     median: median(recent.flatMap((r) => r.elapsed_ms ?? [])),

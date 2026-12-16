@@ -49,8 +49,19 @@ const speedLabel = (speed: number | null) =>
 const countLabel = (count: number | null) =>
   count === null ? "—" : count.toLocaleString();
 
+const traffic_preference = "tokn.live.llm_only";
+
+function readLlmOnly() {
+  try {
+    return localStorage.getItem(traffic_preference) !== "false";
+  } catch {
+    return true;
+  }
+}
+
 export function Live({ active, onOpen, onGateway }: LiveProps) {
   const { data: gateway, error: gateway_error } = useGateway();
+  const [llm_only, setLlmOnly] = useState(readLlmOnly);
   const [filter, setFilter] = useState<FeedFilter>("all");
   const [query, setQuery] = useState("");
   const { live, history, state, now_ms, paused, togglePause } = useFeed(
@@ -60,12 +71,21 @@ export function Live({ active, onOpen, onGateway }: LiveProps) {
   const running = state === "running";
   const stopped = state === "stopped";
   const snapshot = running ? live.data : undefined;
-  const feed = requestFeed(snapshot, history.data ?? [], now_ms);
+  const feed = requestFeed(snapshot, history.data ?? [], now_ms, llm_only);
   const { rows, filters, selected } = requestView(feed, filter, query);
   const loading = !history.updated && !history.error && !feed.rows.length;
   const updated = snapshot ? live.updated : history.updated;
   const show_recent_speed = !feed.active && feed.recent_speed !== null;
   const searching = Boolean(query.trim());
+
+  function selectLlmOnly(value: boolean) {
+    setLlmOnly(value);
+    try {
+      localStorage.setItem(traffic_preference, String(value));
+    } catch {
+      // The filter still works for this session without local storage.
+    }
+  }
 
   function updateLabel() {
     if (paused) return "Paused";
@@ -84,20 +104,25 @@ export function Live({ active, onOpen, onGateway }: LiveProps) {
     if (!snapshot) return;
     if (!snapshot.workers) return "Waiting for a gateway worker.";
     if (!snapshot.reporting)
-      return "The gateway reports counts only. Showing saved requests.";
+      return llm_only
+        ? "The gateway reports counts for all traffic. Showing saved LLM requests."
+        : "The gateway reports counts only. Showing saved requests.";
     if (snapshot.reporting < snapshot.workers)
-      return `${snapshot.reporting} of ${snapshot.workers} workers reporting progress. The gateway total includes all workers.`;
-    if (feed.in_flight !== feed.active)
+      return `${snapshot.reporting} of ${snapshot.workers} workers reporting progress. ${llm_only ? "Live LLM counts may be incomplete." : "The gateway total includes all workers."}`;
+    if (snapshot.in_flight !== feed.tracked)
       return "Gateway traffic and individual requests are sampled separately.";
   }
 
   function emptyMessage() {
     if (loading) return "Reading recent requests…";
     if (searching) return "No matching requests";
-    if (selected === "active") return "No requests in flight";
+    if (selected === "active")
+      return llm_only ? "No LLM requests in flight" : "No requests in flight";
     if (selected === "errors")
       return `No errors in the last ${RECENT_WINDOW_MINUTES} minutes`;
     if (history.error) return "Request history unavailable";
+    if (llm_only)
+      return `No LLM requests in the last ${RECENT_WINDOW_MINUTES} minutes`;
     if (feed.in_flight)
       return `No saved requests in the last ${RECENT_WINDOW_MINUTES} minutes`;
     return `No requests in the last ${RECENT_WINDOW_MINUTES} minutes`;
@@ -129,9 +154,15 @@ export function Live({ active, onOpen, onGateway }: LiveProps) {
 
       <div className="live-summary">
         <dl className="live-totals">
-          <div title="Total in flight across all gateway workers">
+          <div
+            title={
+              llm_only
+                ? "In-flight LLM requests confirmed by worker progress"
+                : "Total in flight across all gateway workers"
+            }
+          >
             <dt>
-              <Activity /> In flight (total)
+              <Activity /> {llm_only ? "LLM in flight" : "In flight (total)"}
             </dt>
             <dd>{countLabel(stopped ? 0 : feed.in_flight)}</dd>
           </div>
@@ -218,6 +249,16 @@ export function Live({ active, onOpen, onGateway }: LiveProps) {
             </button>
           ))}
         </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={llm_only}
+          className="live-llm-toggle"
+          onClick={() => selectLlmOnly(!llm_only)}
+        >
+          <span aria-hidden="true" />
+          LLM only
+        </button>
         <label>
           <Search size={14} />
           <input
@@ -243,7 +284,7 @@ export function Live({ active, onOpen, onGateway }: LiveProps) {
         </div>
         {rows.length ? (
           <TrafficList
-            key={selected + ":" + query}
+            key={llm_only + ":" + selected + ":" + query}
             rows={rows}
             max_speed={feed.max_speed}
             onOpen={onOpen}
@@ -252,15 +293,16 @@ export function Live({ active, onOpen, onGateway }: LiveProps) {
           <div className="live-empty" role="status">
             <Clock3 size={22} />
             {emptyMessage()}
-            {(searching || selected !== "all") && (
+            {!loading && (llm_only || searching || selected !== "all") && (
               <button
                 type="button"
                 onClick={() => {
                   setQuery("");
                   setFilter("all");
+                  if (llm_only) selectLlmOnly(false);
                 }}
               >
-                Show all requests
+                {llm_only ? "Show all traffic" : "Show all requests"}
               </button>
             )}
           </div>
