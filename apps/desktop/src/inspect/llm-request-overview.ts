@@ -2,26 +2,18 @@ import { LitElement, html, nothing } from "lit";
 import type { PropertyValues } from "lit";
 import { readInspector, isAbortError } from "./api";
 import { displayPath, formatTimestamp, numberField } from "./format";
-import { buildLlmRequestOverview, cacheReadPercent } from "./llm-request";
+import {
+  buildLlmRequestOverview,
+  cacheReadPercent,
+  messageHeading,
+} from "./llm-request";
 import { classificationSourceLabel } from "./request-classification";
 import "./llm-expandable-item";
 import type {
-  LlmMessageSummary,
   LlmRequestContentSummary,
   LoadState,
   TimezoneMode,
 } from "./types";
-
-const TOOL_CALL_KINDS = new Set([
-  "custom_tool_call",
-  "function_call",
-  "tool_call",
-]);
-const TOOL_OUTPUT_KINDS = new Set([
-  "custom_tool_call_output",
-  "function_call_output",
-  "tool_result",
-]);
 
 function displayValue(value: string | undefined): string {
   return value && value.length > 0 ? value : "—";
@@ -52,26 +44,6 @@ function statusTone(status: number | undefined): string {
     return "warning";
   }
   return "success";
-}
-
-function messageTitle(message: LlmMessageSummary): string {
-  if (!message.name) {
-    return message.role;
-  }
-  if (TOOL_OUTPUT_KINDS.has(message.kind)) {
-    return `tool ← ${message.name}`;
-  }
-  if (TOOL_CALL_KINDS.has(message.kind)) {
-    return `assistant → ${message.name}`;
-  }
-  return message.role;
-}
-
-function messageMeta(message: LlmMessageSummary): string {
-  const call_id = message.call_id
-    ? ` · call …${message.call_id.slice(-8)}`
-    : "";
-  return `${message.phase} · ${message.kind}${call_id}`;
 }
 
 function statusLabel(status: number | undefined): string {
@@ -224,8 +196,7 @@ export class LlmRequestOverview extends LitElement {
             <h3 id="llm-messages-heading">Messages</h3>
             <span
               >${summary.messages.length.toLocaleString()}
-              ${summary.messages.length === 1 ? "item" : "items"} · newest
-              below</span
+              ${summary.messages.length === 1 ? "item" : "items"}${summary.messages.length > 1 ? " · oldest first" : ""}</span
             >
           </header>
           <div
@@ -238,18 +209,19 @@ export class LlmRequestOverview extends LitElement {
                 ? html`<p class="llm-content-empty">
                     No conversational messages recorded.
                   </p>`
-                : summary.messages.map(
-                    (message) => html`
+                : summary.messages.map((message) => {
+                    const { title, meta } = messageHeading(message);
+                    return html`
                       <llm-expandable-item
                         data-role=${message.role}
-                        .title=${messageTitle(message)}
-                        .meta=${messageMeta(message)}
+                        .title=${title}
+                        .meta=${meta}
                         .preview=${message.preview ? message.preview + (message.truncated ? "…" : "") : undefined}
                         .size_label=${formatBytes(message.content_bytes)}
                         .load_url=${this.itemUrl("/api/request-llm-message", message.index)}
                       ></llm-expandable-item>
-                    `,
-                  )
+                    `;
+                  })
             }
           </div>
         </section>

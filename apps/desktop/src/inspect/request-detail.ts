@@ -20,7 +20,7 @@ import type {
 } from "./types";
 import { isCodexWebSearchEndpoint } from "./web-search";
 import { routingSummary } from "./routing-summary";
-import { isLlmRequest } from "./llm-request";
+import { isLlmRequest, tokenSummary } from "./llm-request";
 import {
   classificationSourceLabel,
   readRequestClassification,
@@ -263,8 +263,7 @@ export class RequestDetailView extends LitElement {
   private renderRaw(request: Record<string, unknown>) {
     return html`
       <p class="raw-note">
-        Network headers and bodies remain lazy and are not included in this
-        overview record.
+        Open Client or Provider to load request and response headers and bodies.
       </p>
       <div class="payload-stack">
         <payload-panel
@@ -414,41 +413,30 @@ export class RequestDetailView extends LitElement {
   private renderSummary(request: Record<string, unknown>) {
     const elapsed = nestedValue(request, "ctx_json", "latency_ms");
     const first = nestedValue(request, "ctx_json", "latency_header_ms");
-    const percent =
-      typeof elapsed === "number" &&
-      elapsed > 0 &&
-      typeof first === "number" &&
-      first >= 0 &&
-      first <= elapsed
-        ? (first / elapsed) * 100
-        : undefined;
+    const metrics = [
+      [
+        "Duration",
+        formatMilliseconds(typeof elapsed === "number" ? elapsed : undefined),
+      ],
+      [
+        "First response",
+        formatMilliseconds(typeof first === "number" ? first : undefined),
+      ],
+    ];
+    for (const [label, count] of tokenSummary(request)) {
+      metrics.push([label, count?.toLocaleString() ?? "—"]);
+    }
     return html`
-      <section class="request-summary" aria-label="Response timing">
-        <span
-          >First response
-          <strong
-            >${formatMilliseconds(typeof first === "number" ? first : undefined)}</strong
-          ></span
-        >
-        ${
-          percent === undefined
-            ? nothing
-            : html`
-                <div
-                  class="timing-track"
-                  title="First response as a share of total time"
-                >
-                  <span style=${`width:${percent}%`}></span>
-                </div>
-              `
-        }
-        <span
-          >Total
-          <strong
-            >${formatMilliseconds(typeof elapsed === "number" ? elapsed : undefined)}</strong
-          ></span
-        >
-      </section>
+      <dl class="request-summary" aria-label="Request metrics">
+        ${metrics.map(
+          ([label, value]) => html`
+            <div>
+              <dt>${label}</dt>
+              <dd>${value}</dd>
+            </div>
+          `,
+        )}
+      </dl>
     `;
   }
 
@@ -540,7 +528,7 @@ export class RequestDetailView extends LitElement {
     const provider_failed = provider_status != null && provider_status >= 400;
     const title = failed
       ? (reason[outcome.label] ?? "Request failed")
-      : model || endpoint;
+      : model || `${method} ${endpoint}`;
     const failure_message =
       error ||
       (provider_failed
@@ -550,7 +538,7 @@ export class RequestDetailView extends LitElement {
           : `The gateway recorded HTTP ${outcome.label}.`);
     return html`
       <section class="detail-content">
-        <header class="detail-header">
+        <header class="exchange-header">
           <button
             type="button"
             class="mobile-back-button request-back"
@@ -558,11 +546,11 @@ export class RequestDetailView extends LitElement {
           >
             ← Requests
           </button>
-          <div class="detail-title">
-            <div class="exchange-meta">
-              ${timestamp !== undefined ? html`<time>${formatTimestamp(timestamp, this.timezone)}${this.timezone === "utc" ? " UTC" : ""}</time>` : nothing}
-              <span title=${request_id}>${request_id}</span>
-            </div>
+          <div class="detail-outcome">
+            <span class="status ${outcome.tone}" title=${outcome.title}
+              >${outcome.label}</span
+            >
+            <h2>${title}</h2>
           </div>
           <div class="detail-actions">
             ${
@@ -595,6 +583,20 @@ export class RequestDetailView extends LitElement {
               ×
             </button>
           </div>
+          ${
+            model || failed
+              ? html`
+                  <div class="exchange-path">
+                    ${model && failed ? html`<strong>${model}</strong>` : nothing}
+                    <code>${method} ${endpoint}</code>
+                  </div>
+                `
+              : nothing
+          }
+          <div class="exchange-meta">
+            ${timestamp !== undefined ? html`<time>${formatTimestamp(timestamp, this.timezone)}${this.timezone === "utc" ? " UTC" : ""}</time>` : nothing}
+            <span title=${request_id}>${request_id}</span>
+          </div>
         </header>
         ${
           this.state === "loading"
@@ -614,18 +616,6 @@ export class RequestDetailView extends LitElement {
               `
             : nothing
         }
-        <div class="exchange-heading">
-          <div class="detail-outcome">
-            <span class="status ${outcome.tone}" title=${outcome.title}
-              >${outcome.label}</span
-            >
-            <h2>${title}</h2>
-          </div>
-          <div class="exchange-path">
-            ${model && failed ? html`<strong>${model}</strong>` : nothing}
-            <code>${method} ${endpoint}</code>
-          </div>
-        </div>
         ${
           failed
             ? html` <div class="request-error">

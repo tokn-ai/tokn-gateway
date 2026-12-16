@@ -45,9 +45,9 @@ export class RequestList extends LitElement {
             .join(" ");
           const title = request.model || route;
           const context =
-            [request.account_id, request.provider_id]
+            [request.provider_id, request.account_id]
               .filter(Boolean)
-              .join(" · ") || route;
+              .join(" · ") || (request.model ? route : request.request_id);
           return html`
             <li>
               <button
@@ -58,7 +58,11 @@ export class RequestList extends LitElement {
                 aria-current=${selected ? "true" : "false"}
                 @click=${() => this.selectRequest(request)}
               >
-                <span class="request-title" title=${route}>${title}</span>
+                <span
+                  class="request-title"
+                  title=${request.model ? `${title} · ${route}` : route}
+                  >${title}</span
+                >
                 <time
                   class="row-time"
                   datetime=${new Date(request.ts).toISOString()}

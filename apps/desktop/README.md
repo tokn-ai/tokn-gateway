@@ -73,7 +73,10 @@ newest request if none failed. An explicit request or session link takes
 precedence. Pick a UTC day, search, or jump to a time on the request timeline.
 The timeline and summary cover the entries loaded so far.
 
-1. Read the conversation, response timing and any error in the center.
+1. Read the status, duration and first response time above the conversation.
+   For model calls, the summary shows recorded input and output token counts
+   or the total when only that is available. Expand **Request details** for
+   the full token breakdown. A dash indicates a missing measurement.
    Open the client or provider tab for headers and bodies. **Open session**
    takes you to the corresponding conversation node when available.
 2. **Request path** shows the recorded provider, model and account.

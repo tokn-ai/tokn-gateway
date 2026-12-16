@@ -74,7 +74,7 @@ type HistoryMode = "push" | "replace" | null;
 
 class InspectApp extends LitElement {
   static properties = {
-    active_view: { type: String },
+    active_view: { type: String, attribute: "view", reflect: true },
     filters_open: { state: true },
     requests: { attribute: false },
     request_days: { attribute: false },
@@ -1440,13 +1440,15 @@ class InspectApp extends LitElement {
       "session-detail-view",
     );
     await session_view?.updateComplete;
-    if (workflow_id === this.navigation_workflow_id) {
-      session_view
-        ?.querySelector<HTMLElement>(
-          ".session-node-trigger[aria-expanded=true]",
-        )
-        ?.scrollIntoView({ block: "start" });
-    }
+    if (workflow_id !== this.navigation_workflow_id) return;
+    const node = session_view?.querySelector<HTMLElement>(
+      ".session-node-trigger[aria-expanded=true]",
+    );
+    // scrollIntoView also moves the outer application toolbar in WebKit.
+    const pane = node?.closest(".detail-pane");
+    if (!node || !pane) return;
+    pane.scrollTop +=
+      node.getBoundingClientRect().top - pane.getBoundingClientRect().top - 12;
   }
 
   private async openRequestFromSession(node: SessionNodeSummary) {

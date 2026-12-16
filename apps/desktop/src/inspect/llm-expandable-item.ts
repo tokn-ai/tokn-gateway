@@ -66,6 +66,16 @@ export class LlmExpandableItem extends LitElement {
     }
   }
 
+  protected updated(changed: PropertyValues<this>) {
+    if (
+      this.open &&
+      (changed.has("open") || changed.has("load_state")) &&
+      (this.load_state === "ready" || this.load_state === "error")
+    ) {
+      this.scrollIntoView({ block: "nearest" });
+    }
+  }
+
   private async load() {
     if (!this.load_url) {
       return;
@@ -119,7 +129,8 @@ export class LlmExpandableItem extends LitElement {
         <summary>
           <span class="llm-expandable-chevron" aria-hidden="true">›</span>
           <span class="llm-expandable-heading"
-            ><strong>${this.title}</strong><small>${this.meta}</small></span
+            ><strong title=${this.title}>${this.title}</strong
+            ><small title=${this.meta}>${this.meta}</small></span
           >
           <span class="llm-expandable-preview"
             >${this.preview ?? "Non-text content"}</span

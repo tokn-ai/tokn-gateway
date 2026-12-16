@@ -1,7 +1,35 @@
 import { isLlmEndpoint } from "../lib/llm-endpoint.js";
 import { jsonRecord, numberField, stringField } from "./format.js";
 import { readRequestClassification } from "./request-classification.js";
-import type { RequestClassification } from "./types.js";
+import type { LlmMessageSummary, RequestClassification } from "./types.js";
+
+const toolActions = new Map([
+  ["custom_tool_call", "Tool call"],
+  ["function_call", "Tool call"],
+  ["tool_call", "Tool call"],
+  ["custom_tool_call_output", "Tool result"],
+  ["function_call_output", "Tool result"],
+  ["tool_result", "Tool result"],
+]);
+
+export function messageHeading({
+  role,
+  phase,
+  kind,
+  name,
+  call_id,
+}: Pick<LlmMessageSummary, "role" | "phase" | "kind" | "name" | "call_id">) {
+  const action = toolActions.get(kind);
+  const title = action && name ? `${action} · ${name}` : (action ?? role);
+  const meta = [
+    phase === "input" ? "Input" : phase === "output" ? "Output" : phase,
+    !action && kind !== "message" && kind !== role && kind.replaceAll("_", " "),
+    call_id && (call_id.length > 8 ? `…${call_id.slice(-8)}` : call_id),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  return { title, meta };
+}
 
 const LLM_PATH_SUFFIXES = [
   "/chat/completions",
@@ -89,6 +117,33 @@ export function isLlmRequest(request: Record<string, unknown>): boolean {
     );
 }
 
+function readUsage(request: Record<string, unknown>): LlmUsage {
+  const usage = jsonRecord(request.usage_json);
+  return {
+    kind: stringField(usage ?? {}, "kind"),
+    input_tokens: nonNegativeNumber(usage, "input"),
+    output_tokens: nonNegativeNumber(usage, "output"),
+    total_tokens: nonNegativeNumber(usage, "total"),
+    cache_read_tokens: nonNegativeNumber(usage, "cache_read"),
+    cache_write_tokens: nonNegativeNumber(usage, "cache_write"),
+    reasoning_tokens: nonNegativeNumber(usage, "reasoning"),
+  };
+}
+
+export function tokenSummary(
+  request: Record<string, unknown>,
+): [string, number | undefined][] {
+  if (!isLlmRequest(request)) return [];
+  const { input_tokens, output_tokens, total_tokens } = readUsage(request);
+  if (input_tokens !== undefined || output_tokens !== undefined) {
+    return [
+      ["Input tokens", input_tokens],
+      ["Output tokens", output_tokens],
+    ];
+  }
+  return total_tokens === undefined ? [] : [["Total tokens", total_tokens]];
+}
+
 export function buildLlmRequestOverview(
   request: Record<string, unknown>,
 ): LlmRequestOverviewModel | undefined {
@@ -96,7 +151,6 @@ export function buildLlmRequestOverview(
     return undefined;
   }
 
-  const usage = jsonRecord(request.usage_json);
   const context = jsonRecord(request.ctx_json);
   const parameters = jsonRecord(request.params_json);
   const latency_ms = nonNegativeNumber(context, "latency_ms");
@@ -128,15 +182,7 @@ export function buildLlmRequestOverview(
       latency_ms !== undefined && first_response_ms !== undefined
         ? Math.max(0, latency_ms - first_response_ms)
         : undefined,
-    usage: {
-      kind: stringField(usage ?? {}, "kind"),
-      input_tokens: nonNegativeNumber(usage, "input"),
-      output_tokens: nonNegativeNumber(usage, "output"),
-      total_tokens: nonNegativeNumber(usage, "total"),
-      cache_read_tokens: nonNegativeNumber(usage, "cache_read"),
-      cache_write_tokens: nonNegativeNumber(usage, "cache_write"),
-      reasoning_tokens: nonNegativeNumber(usage, "reasoning"),
-    },
+    usage: readUsage(request),
   };
 }
 

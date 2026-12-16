@@ -2,6 +2,8 @@ import {
   buildLlmRequestOverview,
   cacheReadPercent,
   isLlmRequest,
+  messageHeading,
+  tokenSummary,
 } from "./llm-request.js";
 import {
   classificationSourceLabel,
@@ -218,6 +220,67 @@ assertEqual(
   classificationSourceLabel("claude_code_prompt"),
   "Claude Code prompt",
   "the detection source label identifies the client",
+);
+
+assertEqual(
+  tokenSummary(request),
+  [
+    ["Input tokens", 97678],
+    ["Output tokens", 166],
+  ],
+  "show the recorded input and output separately",
+);
+assertEqual(
+  tokenSummary({ ...request, usage_json: '{"total":18}' }),
+  [["Total tokens", 18]],
+  "an older recording can supply only a total",
+);
+assertEqual(
+  tokenSummary({ ...request, usage_json: { input: -1, output: 0 } }),
+  [
+    ["Input tokens", undefined],
+    ["Output tokens", 0],
+  ],
+  "missing input is distinct from zero output",
+);
+assertEqual(
+  tokenSummary({ endpoint: "responses", usage_json: null }),
+  [],
+  "no token row for missing usage",
+);
+assertEqual(
+  tokenSummary({ endpoint: "health", usage_json: { total: 10 } }),
+  [],
+  "generic HTTP counts are not token counts",
+);
+
+const call = {
+  role: "assistant",
+  kind: "function_call",
+  phase: "input",
+  name: "read_file",
+  call_id: "call_0123456789",
+};
+assertEqual(
+  messageHeading(call),
+  { title: "Tool call · read_file", meta: "Input · …23456789" },
+  "a prior tool call can appear in input",
+);
+assertEqual(
+  messageHeading({ ...call, role: "tool", kind: "function_call_output" }),
+  { title: "Tool result · read_file", meta: "Input · …23456789" },
+  "the result shares the call identifier",
+);
+assertEqual(
+  messageHeading({
+    role: "assistant",
+    kind: "message",
+    phase: "output",
+    name: null,
+    call_id: null,
+  }),
+  { title: "assistant", meta: "Output" },
+  "a message needs only its role and phase",
 );
 
 const overview = buildLlmRequestOverview(request);
