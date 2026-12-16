@@ -6,6 +6,13 @@ workspace root a JavaScript package.
 For repeatable agent/model tests with read-only host config, private databases,
 and a native history import, use the [container agent-test harness](docker/agent-tests/README.md).
 
+## Codex proxy tools
+
+Run `bun scripts/codex-proxy/cli.ts session` from the repo root to launch
+one interactive client with Tokn's proxy settings. See the [Codex proxy
+guide](codex-proxy/README.md) for the daemon commands and a listener that
+keeps Remote Control traffic separate from model routing.
+
 ## Docker PR harness
 
 The Bun helper starts `serve` with the listeners in your v2 file.

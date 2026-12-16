@@ -2,8 +2,9 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "codex-proxy": "bun codex-proxy/cli.ts",
     "docker": "bun docker/cli.ts",
-    "test": "bun test docker/agent-tests",
+    "test": "bun test docker/agent-tests codex-proxy",
     "check": "tsc --noEmit"
   },
   "devDependencies": {

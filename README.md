@@ -834,6 +834,11 @@ tokn-gateway proxy codex --help
 tokn-gateway proxy exec curl https://api.openai.com/v1/models
 ```
 
+Codex clients can reuse a daemon that already has its own proxy settings.
+Use the [Codex proxy tools](scripts/codex-proxy/README.md) to run an isolated
+session, manage the shared daemon, or route model requests through Tokn while
+keeping Remote Control on an encrypted tunnel.
+
 ## Version switching and A/B tests
 
 Version switching uses separate frontend and worker processes on Unix.
