@@ -20,7 +20,7 @@ use time::{macros::format_description, OffsetDateTime};
 use tokn_core::db::Usage;
 use tokn_core::event::{Event, EventHandler};
 use tokn_core::request_classification::RequestClassification;
-use tokn_core::request_event::{ConvertedRequestSummary, RecordEvent, RequestEvent, RequestEventPayload, StageEvent};
+use tokn_core::request_event::{RecordEvent, RequestEvent, RequestEventPayload, StageEvent};
 use tokn_maintenance::{ArchiveEvent, ArchiveEventHandler};
 use tokn_router::routing::AbTestStatus;
 
@@ -81,25 +81,6 @@ impl RequestState {
       .map(|classification| format!(" {}", style(format!("[{}]", classification.purpose.as_str())).yellow()))
       .unwrap_or_default();
     format!("{}{}", style(&self.endpoint).dim(), classification)
-  }
-
-  fn update_priority(&mut self, request: &ConvertedRequestSummary) {
-    if request.upstream_body.is_object() {
-      self.priority = request
-        .upstream_body
-        .get("service_tier")
-        .and_then(serde_json::Value::as_str)
-        == Some("priority");
-    } else {
-      // Relay summaries keep a null body sentinel; the debug bytes are
-      // decoded JSON even when the wire request uses gzip or zstd.
-      #[derive(serde::Deserialize)]
-      struct ServiceTierPeek {
-        service_tier: Option<String>,
-      }
-      self.priority = serde_json::from_slice::<ServiceTierPeek>(&request.debug_outbound_body)
-        .is_ok_and(|body| body.service_tier.as_deref() == Some("priority"));
-    }
   }
 
   fn render_model(&self) -> String {
@@ -571,7 +552,7 @@ impl ProgressEventHandler {
       }
       RequestEventPayload::Stage(StageEvent::ConvertRequest(s)) => {
         if let Some(state) = self.bars.get_mut(&composite_id) {
-          state.request.update_priority(s);
+          state.request.priority = s.is_priority();
         }
         self.refresh(&composite_id);
       }
@@ -950,7 +931,7 @@ impl ProgressLogEventHandler {
       }
       RequestEventPayload::Stage(StageEvent::ConvertRequest(s)) => {
         if let Some(state) = self.requests.get_mut(&composite_id) {
-          state.update_priority(s);
+          state.priority = s.is_priority();
         }
       }
       RequestEventPayload::Record(RecordEvent::UpstreamReq { body, .. }) => {
@@ -1040,7 +1021,9 @@ mod tests {
   use bytes::Bytes;
   use tokn_core::db::UsageDetails;
   use tokn_core::request_classification::{RequestClassificationSource, RequestPurpose};
-  use tokn_core::request_event::{ExtractedSummary, RequestEndpoint, RequestEventPayload, StageEvent};
+  use tokn_core::request_event::{
+    ConvertedRequestSummary, ExtractedSummary, RequestEndpoint, RequestEventPayload, StageEvent,
+  };
   use tokn_requests::pipeline::stages::ExtractStage;
   use tokn_requests::stages::PassthroughExtract;
   use tokn_requests::{EventBus, PipelineCtx, RawInbound, RunConfig};
@@ -1140,9 +1123,11 @@ mod tests {
     let mut log = ProgressLogEventHandler::new(&dir).unwrap();
     let cases: &[(&[u8], bool)] = &[
       (br#"{"service_tier":"priority","input":"hello"}"#, true),
+      (br#"  {"service_tier":"priority"}"#, true),
       (br#"{"service_tier":"flex"}"#, false),
       (br#"{"service_tier":"default"}"#, false),
       (br#"{"input":[{"service_tier":"priority"}]}"#, false),
+      (br#"["priority"]"#, false),
       (br#"{"service_tier":true}"#, false),
       (br#"{"service_tier":"priority""#, false),
       (br#"{}"#, false),

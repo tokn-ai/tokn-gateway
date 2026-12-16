@@ -272,7 +272,7 @@ fn happy_path_persists_all_stages() {
   assert_eq!(as_text(&row["model"]).as_deref(), Some("client-model"));
   assert_eq!(
     as_json(&row["params_json"]),
-    Some(serde_json::json!({"initiator": "user", "stream": true}))
+    Some(serde_json::json!({"initiator": "user", "stream": true, "priority": false}))
   );
   assert_eq!(as_text(&row["session_id"]).as_deref(), Some("sess-1"));
   assert_eq!(as_text(&row["account_id"]).as_deref(), Some("acct-1"));
@@ -489,7 +489,7 @@ fn body_recording_can_be_disabled() {
       RequestClassificationSource::Endpoint,
     ),
   ));
-  h.handle(&r2(req, 0, converted_request(b"outbound")));
+  h.handle(&r2(req, 0, converted_request(br#"{"service_tier":"priority"}"#)));
   h.handle(&r2(
     req,
     0,
@@ -532,6 +532,7 @@ fn body_recording_can_be_disabled() {
     Some(serde_json::json!({
       "initiator": "user",
       "stream": false,
+      "priority": true,
       "request_classification": {"purpose": "compaction", "source": "endpoint"}
     }))
   );

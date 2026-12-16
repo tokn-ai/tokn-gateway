@@ -67,7 +67,8 @@ export const api = {
   usage: () => invoke<UsageSummary[]>("read_usage"),
   dailyActivity: () => invoke<DailyActivity[]>("read_daily_activity"),
   storageSummary: () => invoke<StorageSummary>("read_storage_summary"),
-  recentRequests: () => invoke<RecordedRequest[]>("read_recent_requests"),
+  recentRequests: (active_starts_ms: number[]) =>
+    invoke<RecordedRequest[]>("read_recent_requests", { active_starts_ms }),
   liveRequests: () => invoke<LiveSnapshot | null>("read_live_requests"),
   inspect: <T>(query: InspectQuery) => invoke<T>("inspect_query", { query }),
 };

@@ -4,10 +4,14 @@ use crate::{
   value::{serialize_i64_as_string, sqlite_status},
   Result,
 };
-use rusqlite::Connection;
+use rusqlite::{params_from_iter, types::Value, Connection};
 use serde::Serialize;
-use std::{path::Path, time::Duration};
+use std::{collections::BTreeMap, path::Path, time::Duration};
+use tokn_core::endpoint::llm_operation;
 use tokn_persistence::request_archive::{INBOUND_RESPONSE_SLOT, OUTBOUND_REQUEST_SLOT};
+use tokn_persistence::requests::day_key;
+
+const READ_TIMEOUT: Duration = Duration::from_millis(100);
 
 /// A history row for the live monitor. Missing completion data does not imply
 /// that the worker is still handling this request.
@@ -23,6 +27,8 @@ pub struct RecentRequest {
   pub account_id: Option<String>,
   pub provider_id: Option<String>,
   pub model: Option<String>,
+  pub compaction: Option<bool>,
+  pub priority: Option<bool>,
   pub status: Option<u16>,
   pub failed: bool,
   pub input_tokens: Option<u64>,
@@ -43,16 +49,69 @@ pub fn recent_requests(requests_dir: &Path, limit: usize) -> Result<Vec<RecentRe
     if requests.len() >= limit || opened == 2 {
       break;
     }
-    let Some(conn) = file.open_raw(Duration::from_millis(100))? else {
+    let Some(conn) = file.open_raw(READ_TIMEOUT)? else {
       continue;
     };
     opened += 1;
-    requests.extend(read_recent(&conn, &file.day, limit - requests.len())?);
+    requests.extend(read_recent(
+      &conn,
+      &file.day,
+      Selection::Latest(limit - requests.len()),
+    )?);
   }
   Ok(requests)
 }
 
-fn read_recent(conn: &Connection, day: &str, limit: usize) -> Result<Vec<RecentRequest>> {
+/// Read every saved attempt started in the inclusive time window, newest
+/// first, without restoring archives. Older active start times let the caller
+/// link long streams to saved rows. Several attempts can share a timestamp,
+/// so the caller must also match the request ID before using those rows.
+pub fn requests_in_window(
+  requests_dir: &Path,
+  since_ms: i64,
+  now_ms: i64,
+  active_starts_ms: &[i64],
+) -> Result<Vec<RecentRequest>> {
+  if since_ms > now_ms {
+    return Ok(Vec::new());
+  }
+  let day = |ms: i64| day_key(ms.div_euclid(1_000));
+  let first = day(since_ms);
+  let last = day(now_ms);
+  let mut older = BTreeMap::<String, Vec<i64>>::new();
+  for &start in active_starts_ms {
+    if start < since_ms {
+      older.entry(day(start)).or_default().push(start);
+    }
+  }
+  let mut requests = Vec::new();
+  for file in request_day_files(requests_dir)? {
+    let starts = older.remove(&file.day).unwrap_or_default();
+    if starts.is_empty() && (file.day < first || file.day > last) {
+      continue;
+    }
+    if let Some(conn) = file.open_raw(READ_TIMEOUT)? {
+      let selection = Selection::Window {
+        since_ms,
+        now_ms,
+        starts,
+      };
+      requests.extend(read_recent(&conn, &file.day, selection)?);
+    }
+  }
+  Ok(requests)
+}
+
+enum Selection {
+  Latest(usize),
+  Window {
+    since_ms: i64,
+    now_ms: i64,
+    starts: Vec<i64>,
+  },
+}
+
+fn read_recent(conn: &Connection, day: &str, selection: Selection) -> Result<Vec<RecentRequest>> {
   let schema = RequestSchema::read(conn)?;
   let row_id = schema.row_id_column();
   let request_id = if schema.is_split() {
@@ -62,6 +121,11 @@ fn read_recent(conn: &Connection, day: &str, limit: usize) -> Result<Vec<RecentR
   };
   let error = if schema.has_request_id() {
     "request_error"
+  } else {
+    "NULL"
+  };
+  let params = if schema.has_params_json() {
+    "params_json"
   } else {
     "NULL"
   };
@@ -86,33 +150,74 @@ fn read_recent(conn: &Connection, day: &str, limit: usize) -> Result<Vec<RecentR
   };
   let sent = size(OUTBOUND_REQUEST_SLOT, "outbound_req_body");
   let received = size(INBOUND_RESPONSE_SLOT, "inbound_resp_body");
-  // Opaque passthrough paths may contain user data. Only show known operation labels.
-  let mut stmt = conn.prepare(&format!(
-    "SELECT {row_id}, {request_id}, ts,
-            CASE WHEN endpoint IN ('responses', 'chat_completions', 'messages') THEN endpoint END,
-            account_id, provider_id, model,
+  let mut sql = format!(
+    "SELECT {row_id}, {request_id}, ts, endpoint, account_id, provider_id, model,
             COALESCE(inbound_resp_status, outbound_resp_status, status),
             {error} IS NOT NULL OR status >= 400 OR inbound_resp_status >= 400 OR outbound_resp_status >= 400,
-            {metrics}, {sent}, {received}
-     FROM requests r ORDER BY ts DESC, {row_id} DESC LIMIT ?1"
-  ))?;
-  let rows = stmt.query_map([limit as i64], |row| {
+            {metrics}, {sent}, {received}, inbound_req_url, outbound_req_url, {params}
+     FROM requests r"
+  );
+  let order = format!(" ORDER BY ts DESC, {row_id} DESC");
+  let mut values = Vec::new();
+  match selection {
+    Selection::Latest(limit) => {
+      sql.push_str(&order);
+      sql.push_str(" LIMIT ?");
+      values.push(Value::Integer(limit as i64));
+    }
+    Selection::Window {
+      since_ms,
+      now_ms,
+      mut starts,
+    } => {
+      // Convert the bounds rather than scaling ts in SQL so the timestamp
+      // index also works on databases that store whole seconds.
+      let unit = schema.timestamp_unit_ms();
+      let lower = since_ms.div_euclid(unit) + i64::from(since_ms.rem_euclid(unit) != 0);
+      sql.push_str(" WHERE ts BETWEEN ? AND ?");
+      values.extend([Value::Integer(lower), Value::Integer(now_ms.div_euclid(unit))]);
+      starts.retain(|ts| ts % unit == 0);
+      if !starts.is_empty() {
+        for ts in &mut starts {
+          *ts /= unit;
+        }
+        sql.push_str(" OR ts IN (SELECT value FROM json_each(?))");
+        values.push(Value::Text(serde_json::json!(starts).to_string()));
+      }
+      sql.push_str(&order);
+    }
+  }
+  let mut stmt = conn.prepare(&sql)?;
+  let rows = stmt.query_map(params_from_iter(values), |row| {
     let unsigned = |index: usize| row.get_ref(index).ok()?.as_i64().ok()?.try_into().ok();
-    let usage: serde_json::Value = row
-      .get_ref(10)?
-      .as_str()
-      .ok()
-      .and_then(|text| serde_json::from_str(text).ok())
-      .unwrap_or_default();
+    let text = |index: usize| row.get_ref(index).ok()?.as_str().ok();
+    let json = |index| {
+      text(index)
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+        .unwrap_or_default()
+    };
+    let usage = json(10);
+    let params = json(15);
+    let provider_id: Option<String> = row.get(5)?;
+    let model: Option<String> = row.get(6)?;
+    let has_route_identity = [provider_id.as_deref(), model.as_deref()]
+      .into_iter()
+      .flatten()
+      .any(|value| !value.trim().is_empty());
+    // Opaque endpoints and URLs may contain user data. Only a recognized
+    // operation label can leave the viewer in a Live summary.
+    let endpoint = llm_operation(text(3), usage["kind"].as_str(), has_route_identity, text(13), text(14));
     Ok(RecentRequest {
       day: day.to_owned(),
       row_id: row.get(0)?,
       request_id: row.get(1)?,
       started_at_ms: schema.normalized_timestamp(row.get(2)?),
-      endpoint: row.get(3)?,
+      endpoint: endpoint.map(str::to_owned),
       account_id: row.get(4)?,
-      provider_id: row.get(5)?,
-      model: row.get(6)?,
+      provider_id,
+      model,
+      compaction: (params["request_classification"]["purpose"] == "compaction").then_some(true),
+      priority: params["priority"].as_bool(),
       status: sqlite_status(row.get(7)?),
       failed: row.get::<_, Option<bool>>(8)?.unwrap_or_default(),
       elapsed_ms: unsigned(9),

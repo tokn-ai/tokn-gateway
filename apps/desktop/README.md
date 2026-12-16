@@ -26,22 +26,45 @@ builds do not require WebKit/GTK or other desktop libraries.
 
 ## Monitor requests
 
-**Live** opens by default. It pins ongoing requests above the 50 most recent
-attempts. The summary shows the gateway's in-flight count, combined receive
-rate, median recorded time, reported tokens and errors. Search by model,
-provider, account, endpoint, request ID or status. **Pause** freezes updates
-while you read. Select a saved row to open that exact attempt in **Investigate**.
+**Live** opens by default. It shows requests started in the last five minutes
+and pins ongoing requests at the top, even when they started earlier.
+The summary shows the in-flight count, combined receive rate,
+median recorded time, reported tokens and errors. Search by model, provider,
+account, endpoint, request ID or status. **Pause** freezes the window until
+you resume. Select a saved row to open that exact attempt in **Investigate**.
+
+The bracketed text icon beside a model marks context compaction. The
+lightning bolt marks **Fast** when the prepared outbound request uses the priority
+service tier. Each indicator can appear on its own or alongside the other.
+Older workers and recordings may lack priority metadata.
+
+**LLM only** starts on and applies to the list, filter counts and summary.
+Turn it off to include other HTTP traffic. Live remembers the choice on this
+device. Chat completions, messages, responses and routed compaction calls
+qualify even when they fail. A model name alone does not qualify a request.
+When workers report only an aggregate count, Live shows a dash for the
+unknown LLM count. Turn off **LLM only** to see the gateway total.
 
 Live reads the private worker sockets once a second while visible. Each
-worker keeps up to 128 ongoing requests and 50 completions in memory,
-including when recording is disabled. The snapshot contains labels,
-identifiers and counters. The receive rate uses bytes divided by elapsed
-time after the first 50 ms, as in the terminal.
+worker reports up to 128 ongoing requests, then the newest completions
+that fit in its 512 KiB snapshot of labels, identifiers and counters.
+If recording is disabled, very busy workers can omit older completions.
+The receive rate uses bytes divided by elapsed time after the first 50 ms,
+as in the terminal.
 
-Older workers can still report in-flight counts. Upgrade the running worker
-to see per-request progress. The app also reads the two newest unarchived
-request databases. Speeds from saved response sizes are estimates. Missing
-timings or sizes display as a dash. No archives are unpacked for Live.
+The gateway total covers all workers. Filter counts reflect the rows that
+match your search. **In flight** includes only attempts confirmed by worker
+progress. When only counts are available, Live keeps **Recent** visible and
+refreshes saved requests every second during traffic. A **Recorded** row
+has no completion time, even if it already has an HTTP status. Live resumes
+the selected filter when progress returns.
+
+Older workers need an upgrade to report individual requests. Live reads
+all saved requests in the window across UTC midnight and looks up older
+ongoing attempts by start time and ID. When no live rows are available,
+**Median speed** uses recent requests with timing and size data.
+Speeds from saved response sizes are estimates. Missing timings or sizes
+display as a dash. No archives are unpacked for Live.
 
 ## Investigate an exchange
 

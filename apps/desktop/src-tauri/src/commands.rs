@@ -91,11 +91,20 @@ pub async fn read_storage_summary() -> Result<tokn_viewer::StorageSummary, Strin
   blocking(data::storage_summary).await
 }
 
-#[tauri::command]
-pub async fn read_recent_requests() -> Result<Vec<tokn_viewer::RecentRequest>, String> {
-  blocking(|| {
+#[tauri::command(rename_all = "snake_case")]
+pub async fn read_recent_requests(active_starts_ms: Vec<i64>) -> Result<Vec<tokn_viewer::RecentRequest>, String> {
+  blocking(move || {
     let dir = config::load()?.service().persistence().resolve_paths()?.requests_dir;
-    Ok(tokn_viewer::recent_requests(&dir, 50)?)
+    let now_ms: i64 = std::time::SystemTime::now()
+      .duration_since(std::time::UNIX_EPOCH)?
+      .as_millis()
+      .try_into()?;
+    Ok(tokn_viewer::requests_in_window(
+      &dir,
+      now_ms - tokn_gateway::progress::RECENT_WINDOW_MS,
+      now_ms,
+      &active_starts_ms,
+    )?)
   })
   .await
 }

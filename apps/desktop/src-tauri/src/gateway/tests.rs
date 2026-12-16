@@ -512,9 +512,14 @@ base_url = "http://{base}/v1"
   response.bytes().await?;
   sender.await??;
   gateway.stop().await?;
-  let saved = tokn_viewer::recent_requests(&dir.path().join("requests"), 1)?
-    .pop()
-    .unwrap();
+  let saved = tokn_viewer::requests_in_window(
+    &dir.path().join("requests"),
+    progress.started_at_ms,
+    progress.started_at_ms + i64::try_from(progress.elapsed_ms)?,
+    &[],
+  )?
+  .pop()
+  .unwrap();
   assert_eq!(saved.request_id, progress.request_id);
   assert_eq!(saved.started_at_ms, progress.started_at_ms);
   assert_eq!(saved.status, Some(200));

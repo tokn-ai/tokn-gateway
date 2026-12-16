@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import {
   Activity,
   ArrowDown,
@@ -12,6 +12,7 @@ import {
   Play,
   Search,
   Timer,
+  Zap,
 } from "lucide-react";
 import { ErrorMessage, number } from "../components/Feedback";
 import { formatMilliseconds, shortId } from "../inspect/format";
@@ -19,8 +20,10 @@ import { formatBytes } from "../lib/format";
 import { useGateway } from "../lib/gateway";
 import type { RecordedRequest } from "../lib/types";
 import {
-  filterRequests,
+  RECENT_WINDOW_MINUTES,
+  modelIndicators,
   requestFeed,
+  requestView,
   type FeedRow,
   type FeedFilter,
 } from "./live/requests";
@@ -48,54 +51,83 @@ const speedLabel = (speed: number | null) =>
 const countLabel = (count: number | null) =>
   count === null ? "—" : count.toLocaleString();
 
+const traffic_preference = "tokn.live.llm_only";
+
+function readLlmOnly() {
+  try {
+    return localStorage.getItem(traffic_preference) !== "false";
+  } catch {
+    return true;
+  }
+}
+
 export function Live({ active, onOpen, onGateway }: LiveProps) {
   const { data: gateway, error: gateway_error } = useGateway();
-  const [paused, setPaused] = useState(false);
+  const [llm_only, setLlmOnly] = useState(readLlmOnly);
   const [filter, setFilter] = useState<FeedFilter>("all");
   const [query, setQuery] = useState("");
-  const running = gateway?.state === "running";
-  const { live, history } = useFeed(active && !paused, running);
-  const snapshot = running && !live.error ? live.data : null;
-  const feed = requestFeed(snapshot, history.data ?? []);
-  const rows = filterRequests(feed.rows, filter, query);
-  const loading = !history.updated && !history.error && !feed.rows.length;
-  const updated = Math.max(
-    (running && live.updated) || 0,
-    history.updated ?? 0,
+  const { live, history, state, now_ms, paused, togglePause } = useFeed(
+    active,
+    gateway?.state,
   );
-  const incomplete =
-    running &&
-    (snapshot === null ||
-      (snapshot &&
-        (!snapshot.workers || snapshot.reporting < snapshot.workers)));
-  const filters = [
-    ["all", "All", feed.rows.length],
-    ["active", "In flight", feed.in_flight ?? "—"],
-    ["errors", "Errors", feed.errors],
-  ] as const;
+  const running = state === "running";
+  const stopped = state === "stopped";
+  const snapshot = running ? live.data : undefined;
+  const feed = requestFeed(snapshot, history.data ?? [], now_ms, llm_only);
+  const { rows, filters, selected } = requestView(feed, filter, query);
+  const loading = !history.updated && !history.error && !feed.rows.length;
+  const updated = snapshot ? live.updated : history.updated;
+  const show_recent_speed = !feed.active && feed.recent_speed !== null;
+  const searching = Boolean(query.trim());
+
+  function selectLlmOnly(value: boolean) {
+    setLlmOnly(value);
+    try {
+      localStorage.setItem(traffic_preference, String(value));
+    } catch {
+      // The filter still works for this session without local storage.
+    }
+  }
+
+  function updateLabel() {
+    if (paused) return "Paused";
+    if (updated) return snapshot ? "Updated" : "History";
+    return history.error ? "Unavailable" : "Connecting…";
+  }
 
   function sourceNotice() {
-    if (gateway?.state === "stopped")
-      return "Gateway stopped. Showing recorded requests.";
-    if (!incomplete) return;
+    if (stopped) return "Gateway stopped. Showing recorded requests.";
     if (live.error)
       return paused
         ? "Live connection unavailable."
-        : "Live connection unavailable. Retrying…";
-    if (snapshot?.reporting)
-      return "Some workers only report counts. Recorded speeds are estimates.";
-    if (snapshot?.workers)
-      return "This gateway only reports in-flight counts. Recorded speeds use saved response sizes.";
-    return "Live details unavailable. Showing recorded requests.";
+        : "Reconnecting to the gateway. Showing recorded requests.";
+    if (snapshot === null)
+      return "Worker progress unavailable. Showing recorded requests.";
+    if (!snapshot) return;
+    if (!snapshot.workers) return "Waiting for a gateway worker.";
+    if (!snapshot.reporting)
+      return llm_only
+        ? "The gateway reports counts for all traffic. Showing saved LLM requests."
+        : "The gateway reports counts only. Showing saved requests.";
+    if (snapshot.reporting < snapshot.workers)
+      return `${snapshot.reporting} of ${snapshot.workers} workers reporting progress. ${llm_only ? "Live LLM counts may be incomplete." : "The gateway total includes all workers."}`;
+    if (snapshot.in_flight !== feed.tracked)
+      return "Gateway traffic and individual requests are sampled separately.";
   }
 
   function emptyMessage() {
     if (loading) return "Reading recent requests…";
-    if (!query && filter === "active" && !feed.active && feed.in_flight)
-      return "The gateway reports activity without request details.";
-    if (query || filter !== "all") return "No matching requests";
-    if (history.error) return "Waiting for request data…";
-    return running ? "Waiting for the next request" : "No recent requests";
+    if (searching) return "No matching requests";
+    if (selected === "active")
+      return llm_only ? "No LLM requests in flight" : "No requests in flight";
+    if (selected === "errors")
+      return `No errors in the last ${RECENT_WINDOW_MINUTES} minutes`;
+    if (history.error) return "Request history unavailable";
+    if (llm_only)
+      return `No LLM requests in the last ${RECENT_WINDOW_MINUTES} minutes`;
+    if (feed.in_flight)
+      return `No saved requests in the last ${RECENT_WINDOW_MINUTES} minutes`;
+    return `No requests in the last ${RECENT_WINDOW_MINUTES} minutes`;
   }
 
   const notice = sourceNotice();
@@ -103,69 +135,98 @@ export function Live({ active, onOpen, onGateway }: LiveProps) {
     <section className="live-page">
       <header className="live-heading">
         <h1>Live requests</h1>
+        <span
+          className="live-window"
+          title="Recent requests by start time, plus all ongoing requests"
+        >
+          <Clock3 size={14} /> Last {RECENT_WINDOW_MINUTES} min
+        </span>
         <span className="live-last-update">
-          {paused ? "Paused" : updated ? "Updated" : "Connecting…"}{" "}
-          {updated ? clock.format(updated) : ""}
+          {updateLabel()} {updated ? clock.format(updated) : ""}
         </span>
         <button
           type="button"
           disabled={!paused && !updated && !history.error}
-          onClick={() => setPaused((value) => !value)}
+          onClick={togglePause}
         >
           {paused ? <Play size={14} /> : <Pause size={14} />}
           {paused ? "Resume" : "Pause"}
         </button>
       </header>
 
-      <dl className="live-totals">
-        <div>
-          <dt>
-            <Activity /> In flight
-          </dt>
-          <dd>
-            {countLabel(gateway?.state === "stopped" ? 0 : feed.in_flight)}
-          </dd>
-        </div>
-        <div title="Combined average receive speed of visible in-flight requests">
-          <dt>
-            <ArrowDownToLine /> Receiving
-          </dt>
-          <dd>{speedLabel(feed.speed)}</dd>
-        </div>
-        <div title="Median duration of recent requests with recorded timings">
-          <dt>
-            <Timer /> Median time
-          </dt>
-          <dd>{formatMilliseconds(feed.median ?? undefined)}</dd>
-        </div>
-        <div
-          title={
-            countLabel(feed.tokens) +
-            " tokens reported across " +
-            feed.token_reports +
-            " requests"
-          }
-        >
-          <dt>
-            <Layers3 /> Reported tokens
-          </dt>
-          <dd>{feed.tokens === null ? "—" : number(feed.tokens)}</dd>
-        </div>
-        <div>
-          <dt>
-            <CircleAlert /> Errors
-          </dt>
-          <dd className={feed.errors ? "has-errors" : undefined}>
-            {loading || (!feed.rows.length && history.error) ? (
-              "—"
-            ) : (
-              <>
-                {feed.errors} <small>of {feed.rows.length}</small>
-              </>
-            )}
-          </dd>
-        </div>
-      </dl>
+      <div className="live-summary">
+        <dl className="live-totals">
+          <div
+            title={
+              llm_only
+                ? "In-flight LLM requests confirmed by worker progress"
+                : "Total in flight across all gateway workers"
+            }
+          >
+            <dt>
+              <Activity /> {llm_only ? "LLM in flight" : "In flight (total)"}
+            </dt>
+            <dd>{countLabel(stopped ? 0 : feed.in_flight)}</dd>
+          </div>
+          <div
+            title={
+              show_recent_speed
+                ? "Median receive speed of recent requests. Speeds from saved sizes are estimates."
+                : "Combined receive speed of in-flight requests reporting progress"
+            }
+          >
+            <dt>
+              <ArrowDownToLine />{" "}
+              {show_recent_speed ? "Median speed" : "Receiving"}
+            </dt>
+            <dd>
+              {speedLabel(show_recent_speed ? feed.recent_speed : feed.speed)}
+            </dd>
+          </div>
+          <div title="Median duration of recent requests with recorded timings">
+            <dt>
+              <Timer /> Median time
+            </dt>
+            <dd>{formatMilliseconds(feed.median ?? undefined)}</dd>
+          </div>
+          <div
+            title={
+              countLabel(feed.tokens) +
+              " tokens reported across " +
+              feed.token_reports +
+              " requests"
+            }
+          >
+            <dt>
+              <Layers3 /> Reported tokens
+            </dt>
+            <dd>{feed.tokens === null ? "—" : number(feed.tokens)}</dd>
+          </div>
+          <div>
+            <dt>
+              <CircleAlert /> Errors
+            </dt>
+            <dd className={feed.errors ? "has-errors" : undefined}>
+              {loading || (!feed.rows.length && history.error) ? (
+                "—"
+              ) : (
+                <>
+                  {feed.errors} <small>of {feed.rows.length}</small>
+                </>
+              )}
+            </dd>
+          </div>
+        </dl>
+
+        {notice && (
+          <div className="live-source">
+            <span>{notice}</span>
+            <button type="button" onClick={onGateway}>
+              View gateway <ChevronRight size={13} />
+            </button>
+          </div>
+        )}
+      </div>
 
       {gateway_error && <ErrorMessage error={gateway_error} />}
       {history.error && (
@@ -177,28 +238,29 @@ export function Live({ active, onOpen, onGateway }: LiveProps) {
           }
         />
       )}
-      {notice && (
-        <div className="live-source">
-          <span>{notice}</span>
-          <button type="button" onClick={onGateway}>
-            Gateway <ChevronRight size={13} />
-          </button>
-        </div>
-      )}
-
       <div className="live-controls">
         <div role="group" aria-label="Filter requests">
-          {filters.map(([id, label, count]) => (
+          {filters.map(({ id, label, count }) => (
             <button
               type="button"
               key={id}
-              aria-pressed={filter === id}
+              aria-pressed={selected === id}
               onClick={() => setFilter(id)}
             >
               {label} <span>{count}</span>
             </button>
           ))}
         </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={llm_only}
+          className="live-llm-toggle"
+          onClick={() => selectLlmOnly(!llm_only)}
+        >
+          <span aria-hidden="true" />
+          LLM only
+        </button>
         <label>
           <Search size={14} />
           <input
@@ -222,29 +284,119 @@ export function Live({ active, onOpen, onGateway }: LiveProps) {
           <span title="Received bytes divided by elapsed time">Avg. speed</span>
           <span>Tokens</span>
         </div>
-        <div className="live-list">
-          {rows.map((row) => (
-            <TrafficRow
-              key={
-                row.request_id +
-                ":" +
-                row.started_at_ms +
-                ("row_id" in row ? ":" + row.row_id : "")
-              }
-              row={row}
-              max_speed={feed.max_speed}
-              onOpen={onOpen}
-            />
-          ))}
-          {!rows.length && (
-            <div className="live-empty" role="status">
-              <Clock3 size={22} />
-              {emptyMessage()}
-            </div>
-          )}
-        </div>
+        {rows.length ? (
+          <TrafficList
+            key={llm_only + ":" + selected + ":" + query}
+            rows={rows}
+            max_speed={feed.max_speed}
+            onOpen={onOpen}
+          />
+        ) : (
+          <div className="live-empty" role="status">
+            <Clock3 size={22} />
+            {emptyMessage()}
+            {!loading && (llm_only || searching || selected !== "all") && (
+              <button
+                type="button"
+                onClick={() => {
+                  setQuery("");
+                  setFilter("all");
+                  if (llm_only) selectLlmOnly(false);
+                }}
+              >
+                {llm_only ? "Show all traffic" : "Show all requests"}
+              </button>
+            )}
+          </div>
+        )}
       </div>
     </section>
+  );
+}
+
+// Five minutes can span thousands of requests. Keep the entire filtered
+// list scrollable, but only mount the viewport and a few rows on either side.
+const ROW_HEIGHT = 58;
+const OVERSCAN = 8;
+
+function TrafficList({
+  rows,
+  max_speed,
+  onOpen,
+}: {
+  rows: FeedRow[];
+  max_speed: number;
+  onOpen: LiveProps["onOpen"];
+}) {
+  const list = useRef<HTMLDivElement>(null);
+  const [viewport, setViewport] = useState({ top: 0, height: 0 });
+  useLayoutEffect(() => {
+    const element = list.current!;
+    function measure() {
+      setViewport({ top: element.scrollTop, height: element.clientHeight });
+    }
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    element.addEventListener("scroll", measure);
+    return () => {
+      observer.disconnect();
+      element.removeEventListener("scroll", measure);
+    };
+  }, []);
+  const height = rows.length * ROW_HEIGHT;
+  const top = Math.max(0, Math.min(viewport.top, height - viewport.height));
+  const first = Math.max(0, Math.floor(top / ROW_HEIGHT) - OVERSCAN);
+  const end = Math.min(
+    rows.length,
+    Math.ceil((top + viewport.height) / ROW_HEIGHT) + OVERSCAN,
+  );
+  return (
+    <div className="live-list" ref={list}>
+      <div
+        style={{
+          paddingTop: first * ROW_HEIGHT,
+          paddingBottom: height - end * ROW_HEIGHT,
+        }}
+      >
+        {rows.slice(first, end).map((row) => (
+          <TrafficRow
+            key={
+              row.started_at_ms +
+              ":" +
+              row.request_id +
+              ":" +
+              (row.recorded?.row_id ?? "")
+            }
+            row={row}
+            max_speed={max_speed}
+            onOpen={onOpen}
+          />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function CompactionIcon() {
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.1"
+      strokeLinecap="round"
+      aria-hidden="true"
+    >
+      <path d="M2.4 3v8.5a2.1 2.1 0 0 0 2.1 2.1H7M9 2.4h2.5a2.1 2.1 0 0 1 2.1 2.1V13" />
+      <path d="M5.75 6.5h4.5M5.75 9.5H8.5" />
+      <g fill="currentColor" stroke="none">
+        <circle cx="2.4" cy="3" r="1.3" />
+        <circle cx="13.6" cy="13" r="1.3" />
+      </g>
+    </svg>
   );
 }
 
@@ -257,25 +409,11 @@ function TrafficRow({
   max_speed: number;
   onOpen: LiveProps["onOpen"];
 }) {
-  const { recorded, active, failed, speed } = row;
-  const pending = !active && row.elapsed_ms === null && !failed;
-  const tone = active
-    ? "active"
-    : failed
-      ? "error"
-      : pending
-        ? "pending"
-        : "complete";
+  const { recorded, tone, speed } = row;
+  const { compaction, fast } = modelIndicators(row);
   const date = new Date(row.started_at_ms);
   const valid_date = Number.isFinite(date.getTime());
   const today = new Date().toDateString() === date.toDateString();
-  const status = active
-    ? row.received_bytes
-      ? "Streaming"
-      : "In flight"
-    : failed && (row.status ?? 0) < 400
-      ? "Failed"
-      : (row.status ?? (pending ? "Recorded" : "Done"));
   const label = recorded ? "Open in Investigate" : "No saved request details";
   const content = (
     <>
@@ -291,7 +429,24 @@ function TrafficRow({
         </small>
       </span>
       <span title={row.model ?? undefined}>
-        <strong>{row.model || "—"}</strong>
+        <span className="live-model">
+          <strong>{row.model || "—"}</strong>
+          {compaction && (
+            <span role="img" aria-label="Compaction" title="Context compaction">
+              <CompactionIcon />
+            </span>
+          )}
+          {fast && (
+            <span
+              className="live-fast"
+              role="img"
+              aria-label="Fast"
+              title="Fast · Priority service tier"
+            >
+              <Zap size={14} fill="currentColor" aria-hidden="true" />
+            </span>
+          )}
+        </span>
         <small>{row.endpoint || "—"}</small>
       </span>
       <span
@@ -300,9 +455,21 @@ function TrafficRow({
         <strong>{row.provider_id || "—"}</strong>
         <small>{row.account_id || "—"}</small>
       </span>
-      <span className="live-status">
+      <span
+        className="live-status"
+        title={
+          tone === "pending"
+            ? [
+                row.status && `HTTP ${row.status}`,
+                "No completion time recorded",
+              ]
+                .filter(Boolean)
+                .join(" · ")
+            : undefined
+        }
+      >
         <i />
-        {status}
+        {row.status_label}
       </span>
       <span>{formatMilliseconds(row.elapsed_ms ?? undefined)}</span>
       <span className="live-transfer">
@@ -350,6 +517,7 @@ function TrafficRow({
   return recorded ? (
     <button
       className="live-columns live-row"
+      style={{ height: ROW_HEIGHT }}
       data-tone={tone}
       type="button"
       onClick={() => onOpen(recorded)}
@@ -358,7 +526,12 @@ function TrafficRow({
       {content}
     </button>
   ) : (
-    <div className="live-columns live-row" data-tone={tone} title={label}>
+    <div
+      className="live-columns live-row"
+      style={{ height: ROW_HEIGHT }}
+      data-tone={tone}
+      title={label}
+    >
       {content}
     </div>
   );

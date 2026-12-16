@@ -5,7 +5,7 @@ import type {
   RequestProgress,
 } from "../../lib/types";
 import { formatBytes } from "../../lib/format";
-import { filterRequests, requestFeed } from "./requests";
+import { modelIndicators, requestFeed, requestView } from "./requests";
 
 const base: RequestProgress = {
   request_id: "request:1",
@@ -57,7 +57,45 @@ const older = {
   elapsed_ms: 530,
   total_tokens: 125,
 };
-const feed = requestFeed(snapshot, [error, stored, older]);
+const now = 10_000;
+const feed = requestFeed(snapshot, [error, stored, older], now, false);
+assert.deepEqual(modelIndicators(feed.rows[0]), {
+  compaction: false,
+  fast: false,
+});
+for (const compaction of [false, true]) {
+  for (const priority of [false, true]) {
+    const flags = { compaction, priority };
+    const expected = { compaction, fast: priority };
+    const live = { ...snapshot, requests: [{ ...base, ...flags }] };
+    const saved = { ...stored, ...flags };
+    assert.deepEqual(
+      modelIndicators(requestFeed(live, [], now).rows[0]),
+      expected,
+    );
+    assert.deepEqual(
+      modelIndicators(requestFeed(null, [saved], now).rows[0]),
+      expected,
+    );
+    assert.deepEqual(
+      modelIndicators(requestFeed(snapshot, [saved], now).rows[0]),
+      expected,
+    );
+  }
+}
+const compact = { ...stored, endpoint: "responses_compact" };
+assert.deepEqual(modelIndicators(requestFeed(null, [compact], now).rows[0]), {
+  compaction: true,
+  fast: false,
+});
+const other_attempt = { ...older, priority: true, compaction: true };
+assert.deepEqual(
+  modelIndicators(requestFeed(snapshot, [other_attempt], now).rows[0]),
+  {
+    compaction: false,
+    fast: false,
+  },
+);
 assert.equal(feed.rows.length, 3);
 assert.equal(feed.rows[0].recorded?.row_id, stored.row_id);
 assert.equal(feed.rows[0].speed, 1536);
@@ -67,12 +105,70 @@ assert.equal(feed.active, 1);
 assert.equal(feed.median, 715);
 assert.equal(feed.tokens, 349);
 assert.equal(feed.errors, 1);
-assert.deepEqual(filterRequests(feed.rows, "errors", "429"), [feed.rows[1]]);
-assert.deepEqual(filterRequests(feed.rows, "active", " TEST-model "), [
+assert.deepEqual(requestView(feed, "errors", "429").rows, [feed.rows[1]]);
+assert.deepEqual(requestView(feed, "active", " TEST-model ").rows, [
   feed.rows[0],
 ]);
-assert.equal(filterRequests(feed.rows, "all", "request:1").length, 2);
-assert.equal(filterRequests(feed.rows, "errors", "request:1").length, 0);
+assert.equal(requestView(feed, "all", "request:1").rows.length, 2);
+assert.equal(requestView(feed, "errors", "request:1").rows.length, 0);
+
+// Filter counts always describe the rows the button can actually show,
+// even when other workers only supply a total or the search narrows the list.
+for (const query of ["", "request:1", "429", "missing"]) {
+  const { filters } = requestView(feed, "all", query);
+  assert.equal(filters.length, 3);
+  for (const { id, count } of filters) {
+    assert.equal(requestView(feed, id, query).rows.length, count);
+  }
+}
+const live_only = requestView(feed, "active", "");
+assert.equal(live_only.selected, "active");
+assert.equal(live_only.rows.length, 1);
+assert.equal(live_only.filters.find((f) => f.id === "active")?.count, 1);
+assert.deepEqual(requestView(feed, "all", "streaming").rows, live_only.rows);
+
+// A worker can disappear while In flight is selected. Keep saved attempts
+// accessible, including streams with a status but no completion time.
+const recording = { ...stored, status: 200 };
+for (const live of [
+  null,
+  { ...snapshot, reporting: 0, requests: [] },
+  { ...snapshot, requests: [] },
+  { ...snapshot, reporting: 2, requests: [] },
+]) {
+  const partial = requestFeed(live, [error, recording], now, false);
+  assert.equal(partial.in_flight, live?.in_flight ?? null);
+  assert.equal(partial.active, 0);
+  const view = requestView(partial, "active", "");
+  assert.equal(view.selected, "all");
+  assert.deepEqual(
+    view.filters.map((f) => f.id),
+    ["all", "errors"],
+  );
+  assert.deepEqual(
+    view.rows.map((r) => r.recorded),
+    [error, recording],
+  );
+  assert.equal(requestView(partial, "errors", "").rows.length, 1);
+  const recorded = requestView(partial, "all", "Recorded").rows;
+  assert.equal(recorded.length, 1);
+  assert.equal(recorded[0].tone, "pending");
+  assert.deepEqual(requestView(partial, "all", "200").rows, recorded);
+}
+
+const idle = { ...snapshot, in_flight: 0, reporting: 2, requests: [] };
+assert.equal(
+  requestView(requestFeed(idle, [], now), "active", "").selected,
+  "active",
+);
+const starting = requestFeed(
+  { ...idle, requests: [base] },
+  [stored],
+  now,
+  false,
+);
+assert.equal(starting.in_flight, 0);
+assert.equal(requestView(starting, "active", "").rows.length, 1);
 
 const completed = requestFeed(
   {
@@ -81,27 +177,156 @@ const completed = requestFeed(
     requests: [{ ...base, active: false, elapsed_ms: 50 }],
   },
   [stored],
+  now,
 );
 assert.equal(completed.rows.length, 1);
 assert.equal(completed.rows[0].speed, null);
 assert.equal(completed.speed, null);
+assert.equal(completed.recent_speed, null);
 assert.equal(completed.median, 50);
 
-const history = requestFeed(null, [
-  { ...stored, input_tokens: null, total_tokens: null },
-]);
+const recorded_rates = requestFeed(
+  null,
+  [
+    { ...error, elapsed_ms: 1000, received_bytes: 500 },
+    { ...older, elapsed_ms: 2000, received_bytes: 3000 },
+    recording,
+  ],
+  now,
+);
+assert.equal(recorded_rates.speed, null);
+assert.equal(recorded_rates.recent_speed, 1000);
+
+const history = requestFeed(
+  null,
+  [{ ...stored, input_tokens: null, total_tokens: null }],
+  now,
+);
 assert.equal(history.active, 0);
 assert.equal(history.in_flight, null);
 assert.equal(history.median, null);
 assert.equal(history.rows[0].speed, null);
 assert.equal(history.tokens, null);
 
-const many = Array.from({ length: 55 }, (_, index) => ({
+const many = Array.from({ length: 750 }, (_, index) => ({
   ...stored,
   request_id: "test-" + index,
   started_at_ms: 2000 + index,
 }));
-const bounded = requestFeed(snapshot, many);
-assert.equal(bounded.rows.length, 51);
-assert.equal(bounded.rows[0].recorded, undefined);
-assert.equal(bounded.rows[1].request_id, "test-54");
+const burst = requestFeed(snapshot, many, now);
+assert.equal(burst.rows.length, 751);
+assert.equal(burst.rows[0].recorded, undefined);
+assert.equal(burst.rows[1].request_id, "test-749");
+assert.equal(requestView(burst, "all", "test-0").rows.length, 1);
+
+// Keep the inclusive start boundary across UTC midnight. Old workers can
+// still return old completions, and old recordings can be cached on errors.
+const end = Date.parse("2026-01-02T00:02:00Z");
+const start = end - 300_000;
+const boundary = { ...older, started_at_ms: start };
+const ended = { ...base, active: false, started_at_ms: start };
+const expired = { ...error, started_at_ms: start - 1 };
+const future = { ...error, started_at_ms: end + 1 };
+const windowed = requestFeed(
+  {
+    ...idle,
+    requests: [ended, { ...ended, failed: true, started_at_ms: start - 1 }],
+  },
+  [boundary, expired, future, { ...stored, started_at_ms: end }],
+  end,
+);
+assert.equal(windowed.rows.length, 2);
+assert.equal(windowed.rows[1].recorded, boundary);
+assert.equal(windowed.errors, 0);
+assert.equal(windowed.tokens, 224);
+assert.equal(windowed.median, ended.elapsed_ms);
+assert.equal(
+  requestFeed({ ...idle, requests: [ended] }, [boundary], end + 1).rows.length,
+  0,
+);
+assert.equal(requestFeed(null, [expired], end).rows.length, 0);
+
+// A stream stays pinned and inspectable even after its start ages out.
+// A different attempt with the same timestamp must not appear beside it.
+const long = requestFeed(
+  snapshot,
+  [stored, { ...stored, request_id: "unrelated" }],
+  end,
+);
+assert.equal(long.rows.length, 1);
+assert.equal(long.rows[0].recorded, stored);
+assert.equal(long.median, null);
+assert.equal(requestFeed(idle, [stored], end).rows.length, 0);
+
+// Scope the statistics as well as the list. A provider, model, HTTP failure
+// or token count alone is insufficient to identify an LLM operation.
+const other = {
+  ...base,
+  endpoint: null,
+  request_id: "http",
+  received_bytes: 5_000_000,
+  total_tokens: 50_000,
+};
+const other_error = {
+  ...error,
+  request_id: "http-error",
+  endpoint: "models",
+  elapsed_ms: 30_000,
+};
+const traffic = { ...idle, requests: [base, other], in_flight: 2 };
+const saved = [stored, error, other_error];
+const models = requestFeed(traffic, saved, now);
+assert.equal(models.tracked, 2);
+assert.equal(models.in_flight, 1);
+assert.equal(models.active, 1);
+assert.equal(models.speed, 1536);
+assert.equal(models.max_speed, 1536);
+assert.equal(models.tokens, 224);
+assert.equal(models.token_reports, 2);
+assert.equal(models.errors, 1);
+assert.equal(models.median, 900);
+assert.deepEqual(
+  requestView(models, "all", "").filters.map((f) => f.count),
+  [2, 1, 1],
+);
+assert.equal(requestView(models, "errors", "http").rows.length, 0);
+const everything = requestFeed(traffic, saved, now, false);
+assert.equal(everything.in_flight, 2);
+assert.equal(everything.rows.length, 4);
+assert.equal(everything.errors, 2);
+assert.equal(everything.tokens, 50336);
+
+// Old workers can return an unknown operation until the saved attempt
+// identifies it. A different attempt with that ID must not change its type.
+const unidentified = { ...base, endpoint: null };
+const unknown = { ...idle, in_flight: 1, requests: [unidentified] };
+const no_llm = requestFeed(unknown, [other_error], now, true);
+assert.equal(no_llm.active, 0);
+assert.equal(no_llm.in_flight, 0);
+assert.equal(no_llm.rows.length, 0);
+assert.equal(no_llm.can_filter_active, true);
+assert.equal(requestFeed(unknown, [older], now, true).active, 0);
+for (const endpoint of [
+  "responses",
+  "messages",
+  "chat_completions",
+  "chat",
+  "responses_compact",
+]) {
+  const matched = { ...stored, endpoint };
+  const scoped = requestFeed(unknown, [matched], now, true);
+  assert.equal(scoped.rows.length, 1);
+  assert.equal(scoped.rows[0].recorded, matched);
+  assert.equal(scoped.rows[0].endpoint, endpoint);
+  assert.equal(scoped.in_flight, 1);
+}
+const counts_only = requestFeed(
+  { ...idle, reporting: 0, in_flight: 2 },
+  [error, other_error],
+  now,
+  true,
+);
+assert.equal(counts_only.in_flight, null);
+assert.equal(counts_only.rows.length, 1);
+assert.equal(counts_only.can_filter_active, false);
+assert.equal(requestFeed(null, [other_error], now, true).rows.length, 0);

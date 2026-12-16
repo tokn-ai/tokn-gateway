@@ -59,6 +59,8 @@ interface TrafficSummary {
   provider_id: string | null;
   account_id: string | null;
   model: string | null;
+  compaction?: boolean | null;
+  priority?: boolean | null;
   received_bytes: number | null;
   sent_bytes: number | null;
   input_tokens: number | null;
