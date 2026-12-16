@@ -5,7 +5,7 @@ import type {
   RequestProgress,
 } from "../../lib/types";
 import { formatBytes } from "../../lib/format";
-import { filterRequests, requestFeed } from "./requests";
+import { requestFeed, requestView } from "./requests";
 
 const base: RequestProgress = {
   request_id: "request:1",
@@ -67,12 +67,65 @@ assert.equal(feed.active, 1);
 assert.equal(feed.median, 715);
 assert.equal(feed.tokens, 349);
 assert.equal(feed.errors, 1);
-assert.deepEqual(filterRequests(feed.rows, "errors", "429"), [feed.rows[1]]);
-assert.deepEqual(filterRequests(feed.rows, "active", " TEST-model "), [
+assert.deepEqual(requestView(feed, "errors", "429").rows, [feed.rows[1]]);
+assert.deepEqual(requestView(feed, "active", " TEST-model ").rows, [
   feed.rows[0],
 ]);
-assert.equal(filterRequests(feed.rows, "all", "request:1").length, 2);
-assert.equal(filterRequests(feed.rows, "errors", "request:1").length, 0);
+assert.equal(requestView(feed, "all", "request:1").rows.length, 2);
+assert.equal(requestView(feed, "errors", "request:1").rows.length, 0);
+
+// Filter counts always describe the rows the button can actually show,
+// even when other workers only supply a total or the search narrows the list.
+for (const query of ["", "request:1", "429", "missing"]) {
+  const { filters } = requestView(feed, "all", query);
+  assert.equal(filters.length, 3);
+  for (const { id, count } of filters) {
+    assert.equal(requestView(feed, id, query).rows.length, count);
+  }
+}
+const live_only = requestView(feed, "active", "");
+assert.equal(live_only.selected, "active");
+assert.equal(live_only.rows.length, 1);
+assert.equal(live_only.filters.find((f) => f.id === "active")?.count, 1);
+assert.deepEqual(requestView(feed, "all", "streaming").rows, live_only.rows);
+
+// A worker can disappear while In flight is selected. Keep saved attempts
+// accessible, including streams with a status but no completion time.
+const recording = { ...stored, status: 200 };
+for (const live of [
+  null,
+  { ...snapshot, reporting: 0, requests: [] },
+  { ...snapshot, requests: [] },
+  { ...snapshot, reporting: 2, requests: [] },
+]) {
+  const partial = requestFeed(live, [error, recording]);
+  assert.equal(partial.in_flight, live?.in_flight ?? null);
+  assert.equal(partial.active, 0);
+  const view = requestView(partial, "active", "");
+  assert.equal(view.selected, "all");
+  assert.deepEqual(
+    view.filters.map((f) => f.id),
+    ["all", "errors"],
+  );
+  assert.deepEqual(
+    view.rows.map((r) => r.recorded),
+    [error, recording],
+  );
+  assert.equal(requestView(partial, "errors", "").rows.length, 1);
+  const recorded = requestView(partial, "all", "Recorded").rows;
+  assert.equal(recorded.length, 1);
+  assert.equal(recorded[0].tone, "pending");
+  assert.deepEqual(requestView(partial, "all", "200").rows, recorded);
+}
+
+const idle = { ...snapshot, in_flight: 0, reporting: 2, requests: [] };
+assert.equal(
+  requestView(requestFeed(idle, []), "active", "").selected,
+  "active",
+);
+const starting = requestFeed({ ...idle, requests: [base] }, [stored]);
+assert.equal(starting.in_flight, 0);
+assert.equal(requestView(starting, "active", "").rows.length, 1);
 
 const completed = requestFeed(
   {
@@ -85,7 +138,16 @@ const completed = requestFeed(
 assert.equal(completed.rows.length, 1);
 assert.equal(completed.rows[0].speed, null);
 assert.equal(completed.speed, null);
+assert.equal(completed.recent_speed, null);
 assert.equal(completed.median, 50);
+
+const recorded_rates = requestFeed(null, [
+  { ...error, elapsed_ms: 1000, received_bytes: 500 },
+  { ...older, elapsed_ms: 2000, received_bytes: 3000 },
+  recording,
+]);
+assert.equal(recorded_rates.speed, null);
+assert.equal(recorded_rates.recent_speed, 1000);
 
 const history = requestFeed(null, [
   { ...stored, input_tokens: null, total_tokens: null },

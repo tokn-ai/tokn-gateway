@@ -6,10 +6,34 @@ import type {
 
 export type FeedRow = (RequestProgress | RecordedRequest) & {
   active: boolean;
+  tone: "active" | "error" | "pending" | "complete";
+  status_label: string;
   recorded?: RecordedRequest;
   speed: number | null;
   tokens: number | null;
 };
+
+function requestStatus(
+  request: RequestProgress | RecordedRequest,
+): Pick<FeedRow, "tone" | "status_label"> {
+  if (request.failed)
+    return {
+      tone: "error",
+      status_label:
+        request.status && request.status >= 400
+          ? String(request.status)
+          : "Failed",
+    };
+  if ("active" in request && request.active)
+    return {
+      tone: "active",
+      status_label: request.received_bytes ? "Streaming" : "In flight",
+    };
+  // A saved stream can already have an HTTP status before it finishes.
+  if (request.elapsed_ms === null)
+    return { tone: "pending", status_label: "Recorded" };
+  return { tone: "complete", status_label: String(request.status ?? "Done") };
+}
 
 function feedRow(
   request: RequestProgress | RecordedRequest,
@@ -28,11 +52,21 @@ function feedRow(
       : null);
   return {
     ...request,
+    ...requestStatus(request),
     active: "active" in request && request.active,
     recorded,
     speed,
     tokens,
   };
+}
+
+function median(values: number[]) {
+  if (!values.length) return null;
+  values.sort((a, b) => a - b);
+  const middle = Math.floor(values.length / 2);
+  return values.length % 2
+    ? values[middle]
+    : (values[middle - 1] + values[middle]) / 2;
 }
 
 // Attempt IDs already include the retry suffix. A request ID may recur in
@@ -62,17 +96,20 @@ export function requestFeed(
   const recent = rows.slice(active.length, active.length + 50);
   const visible = [...active, ...recent];
   const rates = active.flatMap((r) => r.speed ?? []);
-  const times = recent.flatMap((r) => r.elapsed_ms ?? []).sort((a, b) => a - b);
-  const middle = Math.floor(times.length / 2);
-  const median = times.length
-    ? (times[middle] + times[Math.floor((times.length - 1) / 2)]) / 2
-    : null;
   const tokens = visible.flatMap((r) => r.tokens ?? []);
+  // The frontend counts request leases, while workers track attempts.
+  // The two reads can straddle a completion, even with every worker reporting.
   return {
     rows: visible,
-    in_flight: live ? Math.max(live.in_flight, active.length) : null,
+    in_flight: live?.in_flight ?? null,
+    can_filter_active:
+      active.length > 0 ||
+      (live?.in_flight === 0 &&
+        live.workers > 0 &&
+        live.reporting === live.workers),
     speed: rates.length ? rates.reduce((sum, rate) => sum + rate, 0) : null,
-    median,
+    recent_speed: median(recent.flatMap((r) => r.speed ?? [])),
+    median: median(recent.flatMap((r) => r.elapsed_ms ?? [])),
     tokens: tokens.length ? tokens.reduce((sum, n) => sum + n, 0) : null,
     token_reports: tokens.length,
     errors: visible.filter((r) => r.failed).length,
@@ -83,25 +120,43 @@ export function requestFeed(
 
 export type FeedFilter = "all" | "active" | "errors";
 
-export function filterRequests(
-  rows: FeedRow[],
+export function requestView(
+  feed: ReturnType<typeof requestFeed>,
   filter: FeedFilter,
   query: string,
 ) {
   const text = query.trim().toLowerCase();
-  return rows.filter((row) => {
-    if (filter === "active" && !row.active) return false;
-    if (filter === "errors" && !row.failed) return false;
-    return (
-      !text ||
-      [
-        row.request_id,
-        row.model,
-        row.endpoint,
-        row.account_id,
-        row.provider_id,
-        row.status,
-      ].some((value) => value?.toString().toLowerCase().includes(text))
-    );
-  });
+  const all = text
+    ? feed.rows.filter((row) =>
+        [
+          row.request_id,
+          row.model,
+          row.endpoint,
+          row.account_id,
+          row.provider_id,
+          row.status,
+          row.status_label,
+        ].some((value) => value?.toString().toLowerCase().includes(text)),
+      )
+    : feed.rows;
+  const groups = {
+    all,
+    active: all.filter((row) => row.active),
+    errors: all.filter((row) => row.failed),
+  };
+  // Preserve the user's choice across a temporary loss of worker progress.
+  const selected =
+    filter === "active" && !feed.can_filter_active ? "all" : filter;
+  const filters = [
+    { id: "all", label: feed.can_filter_active ? "All" : "Recent" },
+    { id: "active", label: "In flight" },
+    { id: "errors", label: "Errors" },
+  ] as const;
+  return {
+    selected,
+    rows: groups[selected],
+    filters: filters
+      .filter(({ id }) => id !== "active" || feed.can_filter_active)
+      .map(({ id, label }) => ({ id, label, count: groups[id].length })),
+  };
 }

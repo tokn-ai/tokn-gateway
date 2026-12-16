@@ -32,14 +32,19 @@
   font-size: 12px;
   margin-left: auto;
 }
-.live-totals {
+.live-summary {
   background: var(--ui-surface);
   border: 1px solid var(--ui-border);
   border-radius: 11px;
+  margin-top: 16px;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.live-totals {
   display: grid;
   grid-template-columns: 0.85fr 1.15fr 1fr 1.1fr 0.9fr;
   padding: 16px 0;
-  margin: 16px 0 0;
+  margin: 0;
 }
 .live-totals > div {
   padding-inline: clamp(14px, 2.1vw, 32px);
@@ -78,11 +83,15 @@
   letter-spacing: 0;
 }
 .live-source {
+  justify-content: space-between;
+  background: var(--ui-chrome);
+  border-top: 1px solid var(--ui-border);
+  padding: 5px clamp(14px, 2.1vw, 32px);
   font-size: 12px;
   color: var(--ui-muted);
-  margin-top: 10px;
 }
 .live-source button {
+  flex-shrink: 0;
   font-size: 12px;
   padding: 2px;
   border: none;

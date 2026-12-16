@@ -19,8 +19,8 @@ import { formatBytes } from "../lib/format";
 import { useGateway } from "../lib/gateway";
 import type { RecordedRequest } from "../lib/types";
 import {
-  filterRequests,
   requestFeed,
+  requestView,
   type FeedRow,
   type FeedFilter,
 } from "./live/requests";
@@ -50,52 +50,56 @@ const countLabel = (count: number | null) =>
 
 export function Live({ active, onOpen, onGateway }: LiveProps) {
   const { data: gateway, error: gateway_error } = useGateway();
-  const [paused, setPaused] = useState(false);
   const [filter, setFilter] = useState<FeedFilter>("all");
   const [query, setQuery] = useState("");
-  const running = gateway?.state === "running";
-  const { live, history } = useFeed(active && !paused, running);
-  const snapshot = running && !live.error ? live.data : null;
-  const feed = requestFeed(snapshot, history.data ?? []);
-  const rows = filterRequests(feed.rows, filter, query);
-  const loading = !history.updated && !history.error && !feed.rows.length;
-  const updated = Math.max(
-    (running && live.updated) || 0,
-    history.updated ?? 0,
+  const { live, history, state, paused, togglePause } = useFeed(
+    active,
+    gateway?.state,
   );
-  const incomplete =
-    running &&
-    (snapshot === null ||
-      (snapshot &&
-        (!snapshot.workers || snapshot.reporting < snapshot.workers)));
-  const filters = [
-    ["all", "All", feed.rows.length],
-    ["active", "In flight", feed.in_flight ?? "—"],
-    ["errors", "Errors", feed.errors],
-  ] as const;
+  const running = state === "running";
+  const stopped = state === "stopped";
+  const snapshot = running ? live.data : undefined;
+  const feed = requestFeed(snapshot, history.data ?? []);
+  const { rows, filters, selected } = requestView(feed, filter, query);
+  const loading = !history.updated && !history.error && !feed.rows.length;
+  const updated = snapshot ? live.updated : history.updated;
+  const show_recent_speed = !feed.active && feed.recent_speed !== null;
+  const searching = Boolean(query.trim());
+
+  function updateLabel() {
+    if (paused) return "Paused";
+    if (updated) return snapshot ? "Updated" : "History";
+    return history.error ? "Unavailable" : "Connecting…";
+  }
 
   function sourceNotice() {
-    if (gateway?.state === "stopped")
-      return "Gateway stopped. Showing recorded requests.";
-    if (!incomplete) return;
+    if (stopped) return "Gateway stopped. Showing recorded requests.";
     if (live.error)
       return paused
         ? "Live connection unavailable."
-        : "Live connection unavailable. Retrying…";
-    if (snapshot?.reporting)
-      return "Some workers only report counts. Recorded speeds are estimates.";
-    if (snapshot?.workers)
-      return "This gateway only reports in-flight counts. Recorded speeds use saved response sizes.";
-    return "Live details unavailable. Showing recorded requests.";
+        : "Reconnecting to the gateway. Showing recorded requests.";
+    if (snapshot === null)
+      return "Worker progress unavailable. Showing recorded requests.";
+    if (!snapshot) return;
+    if (!snapshot.workers) return "Waiting for a gateway worker.";
+    if (!snapshot.reporting)
+      return "The gateway reports counts only. Showing saved requests.";
+    if (snapshot.reporting < snapshot.workers)
+      return `${snapshot.reporting} of ${snapshot.workers} workers reporting progress. The gateway total includes all workers.`;
+    if (feed.in_flight !== feed.active)
+      return "Gateway traffic and individual requests are sampled separately.";
   }
 
   function emptyMessage() {
     if (loading) return "Reading recent requests…";
-    if (!query && filter === "active" && !feed.active && feed.in_flight)
-      return "The gateway reports activity without request details.";
-    if (query || filter !== "all") return "No matching requests";
-    if (history.error) return "Waiting for request data…";
-    return running ? "Waiting for the next request" : "No recent requests";
+    if (searching) return "No matching requests";
+    if (selected === "active") return "No requests in flight";
+    if (selected === "errors") return "No recent errors";
+    if (history.error) return "Request history unavailable";
+    if (feed.in_flight) return "No requests recorded yet";
+    return running && !paused
+      ? "Waiting for the next request"
+      : "No recent requests";
   }
 
   const notice = sourceNotice();
@@ -104,68 +108,85 @@ export function Live({ active, onOpen, onGateway }: LiveProps) {
       <header className="live-heading">
         <h1>Live requests</h1>
         <span className="live-last-update">
-          {paused ? "Paused" : updated ? "Updated" : "Connecting…"}{" "}
-          {updated ? clock.format(updated) : ""}
+          {updateLabel()} {updated ? clock.format(updated) : ""}
         </span>
         <button
           type="button"
           disabled={!paused && !updated && !history.error}
-          onClick={() => setPaused((value) => !value)}
+          onClick={togglePause}
         >
           {paused ? <Play size={14} /> : <Pause size={14} />}
           {paused ? "Resume" : "Pause"}
         </button>
       </header>
 
-      <dl className="live-totals">
-        <div>
-          <dt>
-            <Activity /> In flight
-          </dt>
-          <dd>
-            {countLabel(gateway?.state === "stopped" ? 0 : feed.in_flight)}
-          </dd>
-        </div>
-        <div title="Combined average receive speed of visible in-flight requests">
-          <dt>
-            <ArrowDownToLine /> Receiving
-          </dt>
-          <dd>{speedLabel(feed.speed)}</dd>
-        </div>
-        <div title="Median duration of recent requests with recorded timings">
-          <dt>
-            <Timer /> Median time
-          </dt>
-          <dd>{formatMilliseconds(feed.median ?? undefined)}</dd>
-        </div>
-        <div
-          title={
-            countLabel(feed.tokens) +
-            " tokens reported across " +
-            feed.token_reports +
-            " requests"
-          }
-        >
-          <dt>
-            <Layers3 /> Reported tokens
-          </dt>
-          <dd>{feed.tokens === null ? "—" : number(feed.tokens)}</dd>
-        </div>
-        <div>
-          <dt>
-            <CircleAlert /> Errors
-          </dt>
-          <dd className={feed.errors ? "has-errors" : undefined}>
-            {loading || (!feed.rows.length && history.error) ? (
-              "—"
-            ) : (
-              <>
-                {feed.errors} <small>of {feed.rows.length}</small>
-              </>
-            )}
-          </dd>
-        </div>
-      </dl>
+      <div className="live-summary">
+        <dl className="live-totals">
+          <div title="Total in flight across all gateway workers">
+            <dt>
+              <Activity /> In flight (total)
+            </dt>
+            <dd>{countLabel(stopped ? 0 : feed.in_flight)}</dd>
+          </div>
+          <div
+            title={
+              show_recent_speed
+                ? "Median receive speed of recent requests. Speeds from saved sizes are estimates."
+                : "Combined receive speed of in-flight requests reporting progress"
+            }
+          >
+            <dt>
+              <ArrowDownToLine />{" "}
+              {show_recent_speed ? "Median speed" : "Receiving"}
+            </dt>
+            <dd>
+              {speedLabel(show_recent_speed ? feed.recent_speed : feed.speed)}
+            </dd>
+          </div>
+          <div title="Median duration of recent requests with recorded timings">
+            <dt>
+              <Timer /> Median time
+            </dt>
+            <dd>{formatMilliseconds(feed.median ?? undefined)}</dd>
+          </div>
+          <div
+            title={
+              countLabel(feed.tokens) +
+              " tokens reported across " +
+              feed.token_reports +
+              " requests"
+            }
+          >
+            <dt>
+              <Layers3 /> Reported tokens
+            </dt>
+            <dd>{feed.tokens === null ? "—" : number(feed.tokens)}</dd>
+          </div>
+          <div>
+            <dt>
+              <CircleAlert /> Errors
+            </dt>
+            <dd className={feed.errors ? "has-errors" : undefined}>
+              {loading || (!feed.rows.length && history.error) ? (
+                "—"
+              ) : (
+                <>
+                  {feed.errors} <small>of {feed.rows.length}</small>
+                </>
+              )}
+            </dd>
+          </div>
+        </dl>
+
+        {notice && (
+          <div className="live-source">
+            <span>{notice}</span>
+            <button type="button" onClick={onGateway}>
+              View gateway <ChevronRight size={13} />
+            </button>
+          </div>
+        )}
+      </div>
 
       {gateway_error && <ErrorMessage error={gateway_error} />}
       {history.error && (
@@ -177,22 +198,13 @@ export function Live({ active, onOpen, onGateway }: LiveProps) {
           }
         />
       )}
-      {notice && (
-        <div className="live-source">
-          <span>{notice}</span>
-          <button type="button" onClick={onGateway}>
-            Gateway <ChevronRight size={13} />
-          </button>
-        </div>
-      )}
-
       <div className="live-controls">
         <div role="group" aria-label="Filter requests">
-          {filters.map(([id, label, count]) => (
+          {filters.map(({ id, label, count }) => (
             <button
               type="button"
               key={id}
-              aria-pressed={filter === id}
+              aria-pressed={selected === id}
               onClick={() => setFilter(id)}
             >
               {label} <span>{count}</span>
@@ -240,6 +252,17 @@ export function Live({ active, onOpen, onGateway }: LiveProps) {
             <div className="live-empty" role="status">
               <Clock3 size={22} />
               {emptyMessage()}
+              {(searching || selected !== "all") && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQuery("");
+                    setFilter("all");
+                  }}
+                >
+                  Show all requests
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -257,25 +280,10 @@ function TrafficRow({
   max_speed: number;
   onOpen: LiveProps["onOpen"];
 }) {
-  const { recorded, active, failed, speed } = row;
-  const pending = !active && row.elapsed_ms === null && !failed;
-  const tone = active
-    ? "active"
-    : failed
-      ? "error"
-      : pending
-        ? "pending"
-        : "complete";
+  const { recorded, tone, speed } = row;
   const date = new Date(row.started_at_ms);
   const valid_date = Number.isFinite(date.getTime());
   const today = new Date().toDateString() === date.toDateString();
-  const status = active
-    ? row.received_bytes
-      ? "Streaming"
-      : "In flight"
-    : failed && (row.status ?? 0) < 400
-      ? "Failed"
-      : (row.status ?? (pending ? "Recorded" : "Done"));
   const label = recorded ? "Open in Investigate" : "No saved request details";
   const content = (
     <>
@@ -300,9 +308,21 @@ function TrafficRow({
         <strong>{row.provider_id || "—"}</strong>
         <small>{row.account_id || "—"}</small>
       </span>
-      <span className="live-status">
+      <span
+        className="live-status"
+        title={
+          tone === "pending"
+            ? [
+                row.status && `HTTP ${row.status}`,
+                "No completion time recorded",
+              ]
+                .filter(Boolean)
+                .join(" · ")
+            : undefined
+        }
+      >
         <i />
-        {status}
+        {row.status_label}
       </span>
       <span>{formatMilliseconds(row.elapsed_ms ?? undefined)}</span>
       <span className="live-transfer">

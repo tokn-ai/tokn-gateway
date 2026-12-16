@@ -38,10 +38,18 @@ including when recording is disabled. The snapshot contains labels,
 identifiers and counters. The receive rate uses bytes divided by elapsed
 time after the first 50 ms, as in the terminal.
 
-Older workers can still report in-flight counts. Upgrade the running worker
-to see per-request progress. The app also reads the two newest unarchived
-request databases. Speeds from saved response sizes are estimates. Missing
-timings or sizes display as a dash. No archives are unpacked for Live.
+The gateway total covers all workers. Filter counts reflect the rows that
+match your search. **In flight** includes only attempts confirmed by worker
+progress. When only counts are available, Live keeps **Recent** visible and
+refreshes saved requests every second during traffic. A **Recorded** row
+has no completion time, even if it already has an HTTP status. Live resumes
+the selected filter when progress returns.
+
+Older workers need an upgrade to report individual requests. The app also
+reads the two newest unarchived request databases. When no live rows are
+available, **Median speed** uses recent requests with timing and size data.
+Speeds from saved response sizes are estimates. Missing timings or sizes
+display as a dash. No archives are unpacked for Live.
 
 ## Investigate an exchange
 
