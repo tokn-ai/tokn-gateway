@@ -67,8 +67,7 @@ export function matchPolicy(
     ? overview.profiles.filter((profile) => profile.api_path === mount)
     : [];
 
-  // An authored legacy profile named "default" can coexist with [defaults].
-  // Only an exact mount can distinguish those two profiles.
+  // For ambiguous historical records, use the API mount to resolve the profile.
   const matches = profile_id
     ? overview.profiles.filter((profile) => profile.id === profile_id)
     : by_path;

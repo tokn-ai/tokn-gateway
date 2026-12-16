@@ -45,7 +45,6 @@ fn field_path(parts: &[&str]) -> Vec<String> {
 fn lists_both_areas_and_round_trips_large_integers() {
   let (_dir, path) = fixture(V2);
   let workspace = read_workspace(&path).unwrap();
-  assert_eq!(workspace.schema, "v2");
   assert!(workspace.overview.is_some());
   assert!(matches!(
     section(&workspace, "retry_policies").area,
@@ -101,47 +100,17 @@ fn saves_multiple_sections_and_preserves_the_order_of_unedited_siblings() {
 }
 
 #[test]
-fn legacy_credentials_and_unknown_sections_are_never_returned_or_rewritten() {
-  let (_dir, path) = fixture(
-    r#"[server]
-port = 4141
-
-[[accounts]]
-id = "test-inline"
-provider = "openai"
-api_key = "fixture-inline-secret"
-
-[unknown_legacy_section]
-value = "leave-as-authored"
-
-[usage]
-db_path = "fixture.db"
-"#,
-  );
-  let workspace = read_workspace(&path).unwrap();
-  assert_eq!(workspace.schema, "legacy");
-  let serialized = serde_json::to_string(&workspace).unwrap();
-  assert!(!serialized.contains("fixture-inline-secret"));
-  assert!(!serialized.contains("unknown_legacy_section"));
-  assert!(section(&workspace, "usage").present);
-  assert!(workspace.sections.iter().all(|section| section.id != "db"));
-  let fields = serde_json::to_value(&section(&workspace, "usage").fields).unwrap();
-  assert!(fields
-    .as_array()
-    .unwrap()
-    .iter()
-    .any(|field| field["path"] == serde_json::json!(["db_path"])));
-
-  save_workspace(
-    &path,
-    &workspace.revision,
-    vec![edit("server", "[server]\nport = 4142\n")],
-  )
-  .unwrap();
-  let after = std::fs::read_to_string(&path).unwrap();
-  assert!(after.contains("port = 4142"));
-  assert!(after.contains("api_key = \"fixture-inline-secret\""));
-  assert!(after.contains("[unknown_legacy_section]\nvalue = \"leave-as-authored\""));
+fn unversioned_files_are_rejected_without_exposing_credentials_or_writing() {
+  let original = "[server]\nport = 4141\n[accounts.example]\napi_key = 'private-fixture'\n";
+  let (_dir, path) = fixture(original);
+  for error in [
+    read_workspace(&path).unwrap_err(),
+    save_workspace(&path, "", vec![]).unwrap_err(),
+  ] {
+    assert!(error.to_string().contains("schema_version"));
+    assert!(!format!("{error:#}").contains("private-fixture"));
+  }
+  assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
 }
 
 #[test]
@@ -165,11 +134,11 @@ fn rejects_invalid_or_cross_section_edits_without_writing() {
 
 #[test]
 fn malformed_files_and_drafts_report_locations_without_source_snippets() {
-  let invalid = "[proxy]\nurl = ['http://test:fixture-malformed-secret@proxy.example'\n";
+  let invalid = "[service.outbound]\nproxy_url = ['http://test:fixture-malformed-secret@proxy.example'\n";
   let (_dir, path) = fixture(invalid);
   for error in [
     read_workspace(&path).unwrap_err(),
-    inspect_workspace_section("proxy", invalid).unwrap_err(),
+    inspect_workspace_section("service", invalid).unwrap_err(),
   ] {
     let message = format!("{error:#}");
     assert!(message.contains("invalid TOML at line"));
@@ -199,76 +168,75 @@ fn invalid_saved_values_are_available_for_repair_without_source_in_errors() {
 
 #[test]
 fn protects_credential_urls_without_blocking_sibling_edits() {
-  let original = "[proxy]\nurl = 'http://fixture:fixture-password@proxy.example:8000' # keep\nsystem = false\n";
-  let (_dir, path) = fixture(original);
+  let original = format!("{V2}\n[service.outbound]\nproxy_url = 'http://fixture:fixture-password@proxy.example:8000' # keep\nuse_system_proxy = false\n");
+  let (_dir, path) = fixture(&original);
   let workspace = read_workspace(&path).unwrap();
-  let proxy = section(&workspace, "proxy");
-  assert_eq!(proxy.protected_paths, ["proxy.url"]);
+  let proxy = section(&workspace, "service");
+  assert_eq!(proxy.protected_paths, ["service.outbound.proxy_url"]);
   assert!(proxy.toml.contains("<protected credential>"));
   assert!(!serde_json::to_string(&workspace).unwrap().contains("fixture-password"));
   assert_eq!(
-    inspect_workspace_section("proxy", &proxy.toml).unwrap().protected_paths,
-    ["proxy.url"]
+    inspect_workspace_section("service", &proxy.toml)
+      .unwrap()
+      .protected_paths,
+    ["service.outbound.proxy_url"]
   );
-  assert!(edit_workspace_field("proxy", &proxy.toml, &field_path(&["url"]), "").is_err());
+  assert!(edit_workspace_field("service", &proxy.toml, &field_path(&["outbound", "proxy_url"]), "").is_err());
 
   for raw in [
-    "[proxy]\nsystem = true\n",
-    "[proxy]\nurl = '<protected credential>'\nother = '<protected credential>'\n",
-    "[proxy]\nurl = 'http://fixture:new-fixture-password@proxy.example:8000'\n",
+    "[service.outbound]\nuse_system_proxy = true\n",
+    "[service.outbound]\nproxy_url = '<protected credential>'\nother = '<protected credential>'\n",
+    "[service.outbound]\nproxy_url = 'http://fixture:new-fixture-password@proxy.example:8000'\n",
   ] {
-    assert!(save_workspace(&path, &workspace.revision, vec![edit("proxy", raw)]).is_err());
+    assert!(save_workspace(&path, &workspace.revision, vec![edit("service", raw)]).is_err());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
   }
 
-  let edited = edit_workspace_field("proxy", &proxy.toml, &field_path(&["system"]), "true").unwrap();
-  let saved = save_workspace(&path, &workspace.revision, vec![edit("proxy", &edited.toml)]).unwrap();
+  let edited = edit_workspace_field(
+    "service",
+    &proxy.toml,
+    &field_path(&["persistence", "enabled"]),
+    "false",
+  )
+  .unwrap();
+  let saved = save_workspace(&path, &workspace.revision, vec![edit("service", &edited.toml)]).unwrap();
   let contents = std::fs::read_to_string(&path).unwrap();
-  assert!(contents.contains("url = 'http://fixture:fixture-password@proxy.example:8000' # keep"));
-  assert!(contents.contains("system = true"));
+  assert!(contents.contains("proxy_url = 'http://fixture:fixture-password@proxy.example:8000' # keep"));
+  assert!(contents.contains("enabled = false"));
   assert!(!serde_json::to_string(&saved).unwrap().contains("fixture-password"));
 }
 
 #[test]
 fn keeps_comment_credentials_private_and_does_not_replace_the_comment() {
-  let original = "# Fixture proxy http://fixture:comment-password@proxy.example:8000\n[proxy]\nsystem = false\n";
-  let (_dir, path) = fixture(original);
+  let original = format!("{V2}\n# Fixture proxy http://fixture:comment-password@proxy.example:8000\n[service.outbound]\nuse_system_proxy = false\n");
+  let (_dir, path) = fixture(&original);
   let workspace = read_workspace(&path).unwrap();
-  let proxy = section(&workspace, "proxy");
-  assert_eq!(proxy.protected_paths, ["proxy (comments)"]);
+  let proxy = section(&workspace, "service");
+  assert_eq!(proxy.protected_paths, ["service (comments)"]);
   assert_eq!(
-    inspect_workspace_section("proxy", &proxy.toml).unwrap().protected_paths,
-    ["proxy (comments)"]
+    inspect_workspace_section("service", &proxy.toml)
+      .unwrap()
+      .protected_paths,
+    ["service (comments)"]
   );
   assert!(!proxy.toml.contains("comment-password"));
-  assert!(save_workspace(&path, &workspace.revision, vec![edit("proxy", &proxy.toml)]).is_err());
+  assert!(save_workspace(&path, &workspace.revision, vec![edit("service", &proxy.toml)]).is_err());
   assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
 }
 
 #[test]
-fn detects_changed_legacy_fragments_and_does_not_overwrite() {
-  let (_dir, path) = fixture("[server]\nport = 4141\n");
-  let fragments = tokn_config::paths::config_fragment_dir(&path);
-  std::fs::create_dir(&fragments).unwrap();
-  let fragment = fragments.join("scores.toml");
-  std::fs::write(&fragment, "[model_scores.'gpt-*']\nopenai = 2\n").unwrap();
+fn revision_tracks_only_the_primary_v2_document() {
+  let (dir, path) = fixture(V2);
   let workspace = read_workspace(&path).unwrap();
-  assert_eq!(workspace.overlay_paths.len(), 1);
-  std::fs::write(&fragment, "[model_scores.'gpt-*']\nopenai = 10\n").unwrap();
-  let changed = read_workspace(&path).unwrap();
-  assert_ne!(workspace.fragment_revision, changed.fragment_revision);
-  assert_eq!(
-    section(&workspace, "model_scores").toml,
-    section(&changed, "model_scores").toml
-  );
-  assert!(validate_workspace(&path, &workspace.revision, Vec::new()).is_err());
-  assert!(save_workspace(
-    &path,
-    &workspace.revision,
-    vec![edit("server", "[server]\nport = 4142\n")]
-  )
-  .is_err());
-  assert_eq!(std::fs::read_to_string(&path).unwrap(), "[server]\nport = 4141\n");
+  let fragments = dir.path().join("config.d");
+  std::fs::create_dir(&fragments).unwrap();
+  std::fs::write(fragments.join("scores.toml"), "not valid TOML").unwrap();
+  assert_eq!(read_workspace(&path).unwrap().revision, workspace.revision);
+  save_workspace(&path, &workspace.revision, vec![]).unwrap();
+  let changed = V2.replace("4141", "4142");
+  std::fs::write(&path, &changed).unwrap();
+  assert!(save_workspace(&path, &workspace.revision, vec![edit("defaults", "")]).is_err());
+  assert_eq!(std::fs::read_to_string(&path).unwrap(), changed);
 }
 
 #[test]
@@ -290,9 +258,9 @@ fn structured_updates_support_inline_tables_and_missing_sections() {
     set.toml.parse::<DocumentMut>().unwrap()["service"]["outbound"]["use_system_proxy"].as_bool(),
     Some(true)
   );
-  let unset = edit_workspace_field("logging", "", &field_path(&["target"]), "").unwrap();
+  let unset = edit_workspace_field("service", "", &field_path(&["logging", "target"]), "").unwrap();
   assert!(!unset.present);
-  assert!(edit_workspace_field("logging", "", &field_path(&["target"]), "[]").is_err());
+  assert!(edit_workspace_field("service", "", &field_path(&["logging", "target"]), "[]").is_err());
 }
 
 #[test]

@@ -78,6 +78,7 @@ mod tests {
     let directory = tempfile::tempdir().unwrap();
     let config_path = directory.path().join("config.toml");
     let auth_path = directory.path().join("auth.yaml");
+    std::fs::write(&config_path, "schema_version = 2\n[defaults]\n[listeners.api]\nkind = 'llm_api'\nbind = '127.0.0.1:4141'\nclient_auth = 'none'\n").unwrap();
     let context = ConfigContext::load(Some(&config_path)).unwrap();
     let mut store = AuthStore::load(Some(&auth_path), None).unwrap();
 
@@ -93,7 +94,7 @@ mod tests {
     .await
     .unwrap_err();
 
-    assert_eq!(error.to_string(), "unknown provider 'unknown'");
+    assert!(error.to_string().contains("provider 'unknown' is not enabled"));
     assert!(!auth_path.exists());
   }
 

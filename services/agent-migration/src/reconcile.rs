@@ -1,5 +1,7 @@
 use crate::adapter::{adapter_for, source_provider_id, ProviderRoute};
 use crate::config::AgentConfigSnapshot;
+use crate::gateway::Gateway;
+use crate::gateway_profiles::{GatewayProfiles, Resources, Restoration};
 use crate::manifest::{self, AgentConfigChange, FileBackup, MigrationManifest};
 use crate::projection::{compile_opencode_publications, AgentConfigProjection, OpenCodePublicationPlan};
 use anyhow::{anyhow, bail, Context, Result};
@@ -9,7 +11,7 @@ use std::path::{Path, PathBuf};
 use time::format_description::well_known::Rfc3339;
 use tokn_accounts::registry::Registry;
 use tokn_auth::{default_auth_path, AuthSource, AuthStore};
-use tokn_config::{Account, AgentAccountSource, AgentConfig, Config, ConfigSources, RouteMode};
+use tokn_config::{Account, AgentAccountSource, AgentConfig, RouteMode};
 use tokn_core::provider::ProviderTarget;
 use tokn_core::upstream_url::CleartextHttpPolicy;
 use tokn_core::AgentId;
@@ -84,16 +86,15 @@ pub struct ReconcilePlan {
   pub agent: AgentId,
   pub timestamp: String,
   pub gateway_config_path: PathBuf,
-  pub gateway_config_fragment_path: PathBuf,
+  gateway_edit: GatewayEdit,
   pub agent_config_path: PathBuf,
-  pub migrates_legacy_agent_config: bool,
   /// The user-owned root auth store. Agent links read it together with
   /// shards, but never write it.
   pub gateway_auth_path: PathBuf,
   /// The per-agent auth shard that an agent-owned link writes, if it has
   /// imported credentials. Main-account links intentionally leave this unset.
   pub gateway_auth_shard_path: Option<PathBuf>,
-  gateway_config_snapshot: ConfigSourcesSnapshot,
+  gateway_config_snapshot: FileSnapshot,
   agent_config_snapshot: AgentConfigSnapshot,
   gateway_auth_sources_snapshot: Option<AuthSourcesSnapshot>,
   gateway_auth_snapshot: Option<FileSnapshot>,
@@ -114,8 +115,6 @@ pub struct ReconcilePlan {
   /// Desired filter persisted in the agent binding. `None` means automatic
   /// discovery from the effective main account pool.
   pub provider_filter: Option<Vec<String>>,
-  /// Canonical main-account providers materialized for this reconciliation.
-  pub(crate) published_provider_ids: Vec<String>,
   /// Providers whose catalogue is dynamic or otherwise has no static models
   /// that OpenCode can put in its model picker.
   pub providers_without_models: Vec<String>,
@@ -233,15 +232,6 @@ impl FileSnapshot {
   }
 }
 
-/// Snapshot every file that contributes to the effective gateway config.
-/// A sidecar added or changed after planning can alter ownership checks just
-/// as materially as the primary config, so it is part of the link precondition.
-#[derive(Debug)]
-struct ConfigSourcesSnapshot {
-  sources: ConfigSources,
-  files: BTreeMap<PathBuf, FileSnapshot>,
-}
-
 /// Snapshot every credential source that contributes to the merged auth
 /// store. A different agent shard added after planning could introduce a
 /// duplicate account id or otherwise change ownership, even though this link
@@ -281,41 +271,13 @@ impl AuthSourcesSnapshot {
   }
 }
 
-impl ConfigSourcesSnapshot {
-  fn capture(sources: ConfigSources) -> Result<Self> {
-    let mut files = BTreeMap::new();
-    for path in std::iter::once(&sources.root).chain(sources.fragments.iter()) {
-      files.insert(path.clone(), FileSnapshot::capture(path)?);
-    }
-    Ok(Self { sources, files })
-  }
-
-  fn validate(&self) -> Result<()> {
-    let loaded = Config::load_with_sources(Some(&self.sources.root))?;
-    if loaded.sources != self.sources {
-      bail!("gateway config sources changed after the agent migration plan was created; rerun the command");
-    }
-    for (path, snapshot) in &self.files {
-      snapshot.validate(path)?;
-    }
-    Ok(())
-  }
-
-  fn file_preimage(&self, path: &Path) -> Option<&[u8]> {
-    self.files.get(path).and_then(FileSnapshot::contents)
-  }
-}
-
-fn load_stable_config(path: &Path) -> Result<(Config, ConfigSourcesSnapshot)> {
-  let initial = Config::load_with_sources(Some(path))?;
-  let snapshot = ConfigSourcesSnapshot::capture(initial.sources)?;
-  snapshot.validate()?;
-  let loaded = Config::load_with_sources(Some(path))?;
-  if loaded.sources != snapshot.sources {
-    bail!("gateway config sources changed while preparing the agent migration plan; rerun the command");
-  }
-  snapshot.validate()?;
-  Ok((loaded.config, snapshot))
+fn load_stable_config(path: &Path) -> Result<(Gateway, FileSnapshot)> {
+  let snapshot = FileSnapshot::capture(path)?;
+  let bytes = snapshot
+    .contents()
+    .with_context(|| format!("missing gateway config {}", path.display()))?;
+  let plan = tokn_config::v2::parse(std::str::from_utf8(bytes)?, path)?;
+  Ok((Gateway::from_plan(&plan)?, snapshot))
 }
 
 fn load_stable_auth_store(path: &Path, config_path: &Path) -> Result<(AuthStore, AuthSourcesSnapshot)> {
@@ -380,7 +342,8 @@ pub fn import_accounts(request: ImportRequest) -> Result<ImportReport> {
 
 fn import_accounts_with_gateway_auth_path(request: ImportRequest, gateway_auth_path: PathBuf) -> Result<ImportReport> {
   let adapter = adapter_for(&request.agent).ok_or_else(|| anyhow!("unsupported agent {}", request.agent))?;
-  let gateway_config_path = Config::load(request.gateway_config_path.as_deref())?.1;
+  let gateway_config_path = tokn_config::resolve_config_path(request.gateway_config_path.as_deref())?;
+  tokn_config::v2::load_config(&gateway_config_path)?;
   let home = resolve_home(request.agent_home)?;
   let timestamp = timestamp()?;
   let imported_accounts = adapter.discover_accounts(&home, &timestamp)?;
@@ -438,19 +401,14 @@ fn plan_reconcile_with_gateway_auth_path_and_manifest(
   let adapter = adapter_for(&request.agent).ok_or_else(|| anyhow!("unsupported agent {}", request.agent))?;
   let gateway_auth_path = std::path::absolute(&gateway_auth_path)
     .with_context(|| format!("resolving gateway auth path {}", gateway_auth_path.display()))?;
-  let configured_gateway_path = match request.gateway_config_path.as_deref() {
-    Some(path) => path.to_path_buf(),
-    None => tokn_config::paths::config_path()?,
-  };
+  let configured_gateway_path = tokn_config::resolve_config_path(request.gateway_config_path.as_deref())?;
   let gateway_config_path = std::path::absolute(&configured_gateway_path)
     .with_context(|| format!("resolving gateway config path {}", configured_gateway_path.display()))?;
   let (cfg, gateway_config_snapshot) = load_stable_config(&gateway_config_path)?;
-  let agent_config_snapshot = AgentConfigSnapshot::load(&gateway_config_path, &cfg)?;
+  let agent_config_snapshot = AgentConfigSnapshot::load(&gateway_config_path)?;
   agent_config_snapshot.validate_unchanged()?;
-  let gateway_config_fragment_path =
-    tokn_config::paths::agent_config_fragment_path(&gateway_config_path, request.agent.as_str());
   if let Some(previous_manifest) = previous_manifest {
-    validate_previous_manifest_scope(previous_manifest, &gateway_config_fragment_path, &request.agent)?;
+    validate_previous_manifest_scope(previous_manifest, &gateway_config_path, &request.agent)?;
   }
   let existing_binding = agent_config_snapshot.config.agents.get(request.agent.as_str());
   let previous_materialized_profile =
@@ -475,16 +433,22 @@ fn plan_reconcile_with_gateway_auth_path_and_manifest(
     .unwrap_or(RouteMode::Route);
   if binding_mode == RouteMode::Exact && !adapter.supports_exact_mode() {
     bail!(
-      "{} cannot use --mode exact because it does not encode provider-qualified model ids; use route, fuzzy, switch, or passthrough",
+      "{} cannot use --mode exact because it does not encode provider-qualified model ids; use route, fuzzy, or switch",
       request.agent
     );
   }
-  if cfg.api_key.enabled {
+  if cfg.requires_client_key {
     bail!(
-      "{} cannot use --mode {} while [api_key].enabled = true because generated agent credentials are not provisioned as gateway client keys yet; disable API-key enforcement before linking",
+      "{} cannot use --mode {} with client_auth = 'local_keys' because generated agent credentials are not provisioned as gateway client keys yet; use a dedicated loopback listener",
       request.agent,
       route_mode_as_str(binding_mode)
     );
+  }
+  if binding_mode == RouteMode::Passthrough {
+    bail!("agent links require an account pool. Use switch for a fixed-provider relay");
+  }
+  if account_source == AgentAccountSource::Main && cfg.defaults.providers.as_ref().is_some_and(Vec::is_empty) {
+    bail!("--use-main-accounts requires a default gateway profile with an account pool");
   }
   let previous_mode = previous_materialized_mode(&cfg, previous_materialized_profile.as_deref());
   let previous_provider_ids =
@@ -634,7 +598,7 @@ fn plan_reconcile_with_gateway_auth_path_and_manifest(
   } else {
     enabled_imported_accounts.clone()
   };
-  let target_base_url = gateway_profile_base_url(&cfg, binding_profile.as_deref());
+  let target_base_url = cfg.base_url(binding_profile.as_deref());
   let credential_routes = match account_source {
     AgentAccountSource::Agent => provider_routes(
       &cfg,
@@ -673,6 +637,26 @@ fn plan_reconcile_with_gateway_auth_path_and_manifest(
     &provider_routes,
     &publication_accounts,
   )?;
+  // Check ownership and recompile the candidate before presenting a plan.
+  let gateway_edit = AgentProfileWrite {
+    agent: &request.agent,
+    profile: binding_profile.as_deref(),
+    mode: binding_mode,
+    account_source,
+    provider: main_default_provider_id.as_deref(),
+    provider_filter: provider_filter.as_deref(),
+    materialized_provider_ids: &published_provider_ids,
+    accounts: &enabled_imported_accounts,
+    provider_routes: &provider_routes,
+    default_provider_id: default_provider_id.as_deref(),
+    fallback_provider_id: adapter.default_provider_id(),
+  }
+  .prepare(
+    &gateway_config_path,
+    &gateway_config_snapshot,
+    &cfg.defaults,
+    previous_manifest.and_then(|m| m.gateway_profiles.as_ref()),
+  )?;
   let publication_plan = if request.agent == AgentId::Opencode {
     compile_opencode_publications(
       binding_mode,
@@ -701,7 +685,7 @@ fn plan_reconcile_with_gateway_auth_path_and_manifest(
     preflight.validate()?;
   }
   let edits = adapter.rewrite_config(&home, &projection)?;
-  gateway_config_snapshot.validate()?;
+  gateway_config_snapshot.validate(&gateway_config_path)?;
   agent_config_snapshot.validate_unchanged()?;
   if let Some(snapshot) = &gateway_auth_sources_snapshot {
     snapshot.validate(&gateway_auth_path)?;
@@ -719,9 +703,8 @@ fn plan_reconcile_with_gateway_auth_path_and_manifest(
     agent: request.agent,
     timestamp,
     gateway_config_path,
-    gateway_config_fragment_path,
+    gateway_edit,
     agent_config_path: agent_config_snapshot.path.clone(),
-    migrates_legacy_agent_config: agent_config_snapshot.imported_legacy,
     gateway_auth_path,
     gateway_auth_shard_path,
     gateway_config_snapshot,
@@ -742,7 +725,6 @@ fn plan_reconcile_with_gateway_auth_path_and_manifest(
     provider: main_default_provider_id,
     default_provider_id,
     provider_filter,
-    published_provider_ids,
     providers_without_models: publication_plan.providers_without_models,
     target_base_url,
     credential_routes,
@@ -897,12 +879,16 @@ fn unlink_inner(request: UnlinkRequest, legacy_root: Option<&Path>) -> Result<Un
 
   preflight_manifest_file_restoration(&chain)?;
   preflight_agent_config_restoration(&chain)?;
+  let gateway = Restoration::prepare(&chain)?;
   restore_pending_credentials(&request.agent, &mut chain)?;
   let mut actions = Vec::new();
   for (_, current) in &chain {
     restore_manifest_files(current, &mut actions)?;
   }
   restore_agent_config_changes(&chain, &mut actions)?;
+  if let Some(gateway) = gateway {
+    actions.push(FileAction::Updated(gateway.apply()?));
+  }
   // Keep the latest manifest active until every ancestor is marked. A retry
   // can then finish cleanly if writing one of the older manifests fails.
   for (path, current) in chain.iter_mut().rev() {
@@ -1043,6 +1029,7 @@ fn validate_manifest_restore_paths(path: &Path, manifest: &MigrationManifest) ->
     .iter()
     .chain(manifest.gateway_auth_shard_path.iter())
     .chain(manifest.agent_auth_path.iter())
+    .chain(manifest.gateway_profiles.iter().map(|change| &change.path))
     .chain(manifest.agent_config_change.iter().map(|change| &change.path))
     .chain(manifest.previous_manifest.iter())
     .chain(manifest.files.iter().map(|file| &file.original))
@@ -1107,7 +1094,7 @@ fn preflight_manifest_file_restoration(chain: &[(PathBuf, MigrationManifest)]) -
           SimulatedFileState::Missing => false,
           SimulatedFileState::Contents(bytes) => manifest::sha256(bytes) == expected,
         },
-        None if current.version < manifest::CURRENT_VERSION => {
+        None if current.version < manifest::CHECKPOINT_VERSION => {
           // Legacy manifests predate post-image tracking and retain their
           // historical unconditional restore behavior.
           true
@@ -1407,7 +1394,7 @@ fn restore_agent_binding(config: &mut crate::AgentIntegrationConfig, agent: &Age
 }
 
 fn apply_reconcile_to_manifest_path(plan: ReconcilePlan, manifest_path: PathBuf) -> Result<ApplyReport> {
-  plan.gateway_config_snapshot.validate()?;
+  plan.gateway_config_snapshot.validate(&plan.gateway_config_path)?;
   plan.agent_config_snapshot.validate_unchanged()?;
   validate_gateway_auth_snapshots(&plan)?;
   if let (Some(path), Some(snapshot)) = (&plan.source_auth_path, &plan.source_auth_snapshot) {
@@ -1429,37 +1416,10 @@ fn apply_reconcile_to_manifest_path(plan: ReconcilePlan, manifest_path: PathBuf)
     .iter()
     .map(|account| account.id.clone())
     .collect::<BTreeSet<_>>();
-  let fallback_provider_id = adapter_for(&plan.agent)
-    .expect("supported agent should still have adapter")
-    .default_provider_id();
-  let enabled_imported_accounts = plan
-    .imported_accounts
-    .iter()
-    .filter(|account| account.enabled)
-    .cloned()
-    .collect::<Vec<_>>();
-  let write = AgentProfileWrite {
-    agent: &plan.agent,
-    profile: plan.binding_profile.as_deref(),
-    previous_profile: plan.previous_materialized_profile.as_deref(),
-    mode: plan.binding_mode,
-    account_source: plan.account_source,
-    provider: plan.provider.as_deref(),
-    provider_filter: plan.provider_filter.as_deref(),
-    materialized_provider_ids: &plan.published_provider_ids,
-    accounts: &enabled_imported_accounts,
-    provider_routes: &plan.provider_routes,
-    default_provider_id: plan.default_provider_id.as_deref(),
-    fallback_provider_id,
-  };
-
   if let Some(shard_path) = &plan.gateway_auth_shard_path {
     let shard_existed = manifest::backup_sensitive_path_for(shard_path, &plan.timestamp, &mut files)?;
     manifest::mark_created(&mut files, shard_path, shard_existed);
   }
-  let gateway_fragment_existed =
-    manifest::backup_path_for(&plan.gateway_config_fragment_path, &plan.timestamp, &mut files)?;
-  manifest::mark_created(&mut files, &plan.gateway_config_fragment_path, gateway_fragment_existed);
   for edit in &plan.edits {
     if !edit.backup {
       continue;
@@ -1482,6 +1442,7 @@ fn apply_reconcile_to_manifest_path(plan: ReconcilePlan, manifest_path: PathBuf)
     previous_manifest: plan.previous_manifest.clone(),
     unlinked: false,
     credentials_handoff_complete: plan.agent_auth_path.is_none(),
+    gateway_profiles: Some(plan.gateway_edit.profiles.clone()),
     agent_config_change: Some(AgentConfigChange {
       path: plan.agent_config_path.clone(),
       before: plan
@@ -1490,7 +1451,7 @@ fn apply_reconcile_to_manifest_path(plan: ReconcilePlan, manifest_path: PathBuf)
         .agents
         .get(plan.agent.as_str())
         .cloned(),
-      after: desired_agent_config(&write),
+      after: plan.gateway_edit.binding.clone(),
       applied: false,
     }),
     imported_account_ids: plan
@@ -1522,9 +1483,9 @@ fn apply_reconcile_to_manifest_path(plan: ReconcilePlan, manifest_path: PathBuf)
     checkpoint_manifest_file(&manifest_path, &mut manifest, shard_path, digest, false)?;
   }
 
-  plan.gateway_config_snapshot.validate()?;
+  plan.gateway_config_snapshot.validate(&plan.gateway_config_path)?;
   plan.agent_config_snapshot.validate_unchanged()?;
-  upsert_agent_config_if_unchanged(&plan.agent_config_snapshot, &write)?;
+  upsert_agent_config_if_unchanged(&plan.agent_config_snapshot, &plan.agent, &plan.gateway_edit.binding)?;
   manifest
     .agent_config_change
     .as_mut()
@@ -1533,20 +1494,12 @@ fn apply_reconcile_to_manifest_path(plan: ReconcilePlan, manifest_path: PathBuf)
   manifest::write_manifest(&manifest_path, &manifest.clone().in_progress())?;
   validate_agent_config_change(&manifest)?;
 
-  let config_contents = upsert_profiles_with_source_if_unchanged(
-    &plan.gateway_config_fragment_path,
-    plan
-      .gateway_config_snapshot
-      .file_preimage(&plan.gateway_config_fragment_path),
-    &write,
+  tokn_config::replace_contents_if_unchanged(
+    &plan.gateway_config_path,
+    plan.gateway_config_snapshot.contents(),
+    plan.gateway_edit.contents.as_bytes(),
   )?;
-  checkpoint_manifest_file(
-    &manifest_path,
-    &mut manifest,
-    &plan.gateway_config_fragment_path,
-    manifest::sha256(config_contents.as_bytes()),
-    true,
-  )?;
+  validate_gateway_profiles(&manifest)?;
 
   for edit in &plan.edits {
     let contents = write_edit(edit)?;
@@ -1595,7 +1548,20 @@ fn checkpoint_manifest_file(
   Ok(())
 }
 
+fn validate_gateway_profiles(migration: &MigrationManifest) -> Result<()> {
+  if let Some(change) = &migration.gateway_profiles {
+    if !change.matches_disk() {
+      bail!(
+        "managed gateway profiles in {} changed after being written",
+        change.path.display()
+      );
+    }
+  }
+  Ok(())
+}
+
 fn validate_reconcile_checkpoints(migration: &MigrationManifest) -> Result<()> {
+  validate_gateway_profiles(migration)?;
   validate_agent_config_change(migration)?;
   let mutable_auth_shard = migration.gateway_auth_shard_path.as_deref();
   if mutable_auth_shard.is_none() && migration.provider_routes.iter().any(|route| route.transfer_source_auth) {
@@ -2021,7 +1987,7 @@ fn is_gateway_owned_account(account: &Account, agent: &AgentId) -> bool {
 }
 
 fn provider_routes(
-  cfg: &Config,
+  cfg: &Gateway,
   binding_profile: Option<&str>,
   accounts: &[Account],
   transferred_source_providers: &BTreeSet<String>,
@@ -2033,7 +1999,7 @@ fn provider_routes(
       gateway_provider_id: default_provider_id.to_string(),
       account_id: String::new(),
       profile: binding_profile.unwrap_or_default().to_string(),
-      base_url: gateway_profile_base_url(cfg, binding_profile),
+      base_url: cfg.base_url(binding_profile),
       transfer_source_auth: false,
     }]);
   }
@@ -2071,7 +2037,7 @@ fn provider_routes(
         source_provider_id: source_provider_id.to_string(),
         gateway_provider_id: account.provider.clone(),
         account_id: account.id.clone(),
-        base_url: gateway_profile_base_url(cfg, Some(&profile)),
+        base_url: cfg.base_url(Some(&profile)),
         profile,
         transfer_source_auth: transferred_source_providers.contains(source_provider_id),
       }
@@ -2080,7 +2046,7 @@ fn provider_routes(
   Ok(routes)
 }
 
-fn main_provider_routes(cfg: &Config, binding_profile: Option<&str>, provider_ids: &[String]) -> Vec<ProviderRoute> {
+fn main_provider_routes(cfg: &Gateway, binding_profile: Option<&str>, provider_ids: &[String]) -> Vec<ProviderRoute> {
   provider_ids
     .iter()
     .map(|gateway_provider_id| ProviderRoute {
@@ -2088,7 +2054,7 @@ fn main_provider_routes(cfg: &Config, binding_profile: Option<&str>, provider_id
       gateway_provider_id: gateway_provider_id.to_string(),
       account_id: String::new(),
       profile: binding_profile.unwrap_or_default().to_string(),
-      base_url: gateway_profile_base_url(cfg, binding_profile),
+      base_url: cfg.base_url(binding_profile),
       transfer_source_auth: false,
     })
     .collect()
@@ -2110,7 +2076,7 @@ fn resolve_main_provider_filter(
   }
   if mode.is_verbatim() {
     if explicit_provider_ids.is_some_and(|provider_ids| !provider_ids.is_empty()) {
-      bail!("--provider-filter is not valid with --mode passthrough or switch; use --provider <id>");
+      bail!("--provider-filter is not valid with --mode switch; use --provider <id>");
     }
     return Ok(None);
   }
@@ -2183,7 +2149,7 @@ fn filter_publication_accounts(accounts: &[Account], provider_ids: &[String]) ->
 }
 
 fn previous_materialized_provider_ids(
-  cfg: &Config,
+  cfg: &Gateway,
   previous_profile: Option<&str>,
   previous_mode: Option<RouteMode>,
 ) -> Option<Vec<String>> {
@@ -2202,13 +2168,13 @@ fn previous_materialized_provider_ids(
 
 fn validate_previous_manifest_scope(
   manifest: &MigrationManifest,
-  gateway_config_fragment_path: &Path,
+  gateway_config_path: &Path,
   agent: &AgentId,
 ) -> Result<()> {
   if manifest
-    .files
-    .iter()
-    .any(|file| file.original == gateway_config_fragment_path)
+    .gateway_profiles
+    .as_ref()
+    .is_some_and(|change| change.path == gateway_config_path)
   {
     return Ok(());
   }
@@ -2218,13 +2184,9 @@ fn validate_previous_manifest_scope(
   )
 }
 
-fn previous_materialized_mode(cfg: &Config, previous_profile: Option<&str>) -> Option<RouteMode> {
+fn previous_materialized_mode(cfg: &Gateway, previous_profile: Option<&str>) -> Option<RouteMode> {
   let previous_profile = previous_profile?;
-  let default_mode = if cfg.defaults.mode == RouteMode::Route && cfg.server.route_mode != RouteMode::Route {
-    cfg.server.route_mode
-  } else {
-    cfg.defaults.mode
-  };
+  let default_mode = cfg.defaults.mode;
   Some(
     cfg
       .profiles
@@ -2235,7 +2197,7 @@ fn previous_materialized_mode(cfg: &Config, previous_profile: Option<&str>) -> O
 }
 
 fn resolve_previous_materialized_profile(
-  cfg: &Config,
+  cfg: &Gateway,
   existing_binding: Option<&tokn_config::AgentConfig>,
   agent: &AgentId,
   previous_manifest: Option<&MigrationManifest>,
@@ -2299,7 +2261,7 @@ fn resolve_previous_materialized_profile(
   }
   match roots.as_slice() {
     [profile] => Ok(Some((*profile).to_string())),
-    [] if binding.profile.is_none() => Ok(None),
+    [] if binding.profile.is_none() || owned_profiles.is_empty() => Ok(None),
     [] => bail!(
       "{} binding names missing profile '{}', and no generated profile can recover its previous materialization",
       agent,
@@ -2344,7 +2306,7 @@ fn manifest_account_source(manifest: &MigrationManifest) -> AgentAccountSource {
 }
 
 fn previous_materialized_account_source(
-  cfg: &Config,
+  cfg: &Gateway,
   previous_profile: Option<&str>,
   existing_binding: Option<&tokn_config::AgentConfig>,
 ) -> Option<AgentAccountSource> {
@@ -2365,7 +2327,7 @@ fn previous_materialized_account_source(
 }
 
 fn resolve_main_default_provider(
-  cfg: &Config,
+  cfg: &Gateway,
   previous_materialized_profile: Option<&str>,
   existing_binding: Option<&tokn_config::AgentConfig>,
   mode: RouteMode,
@@ -2373,25 +2335,25 @@ fn resolve_main_default_provider(
   explicit_provider: Option<&str>,
 ) -> Result<Option<String>> {
   if explicit_provider.is_some() && (account_source != AgentAccountSource::Main || !mode.is_verbatim()) {
-    bail!("--provider is only valid with --use-main-accounts and --mode passthrough or switch");
+    bail!("--provider is only valid with --use-main-accounts and --mode switch");
   }
   if account_source != AgentAccountSource::Main || !mode.is_verbatim() {
     return Ok(None);
   }
   let desired_provider = existing_binding.and_then(|binding| binding.provider.as_deref());
-  let legacy_materialized_provider = previous_materialized_profile
+  let materialized_provider = previous_materialized_profile
     .and_then(|profile| cfg.profiles.get(profile))
     .and_then(|profile| profile.default_provider_id.as_deref());
   let provider = explicit_provider
     .or(desired_provider)
-    .or(legacy_materialized_provider)
+    .or(materialized_provider)
     .or(cfg.defaults.default_provider_id.as_deref())
     .map(str::trim)
     .filter(|provider| !provider.is_empty())
     .map(str::to_string)
     .ok_or_else(|| {
       anyhow!(
-        "--use-main-accounts with --mode {} requires --provider <id> or [defaults].default_provider_id",
+        "--use-main-accounts with --mode {} requires --provider <id> or a fixed provider on the default route",
         route_mode_as_str(mode)
       )
     })?;
@@ -2468,7 +2430,7 @@ fn validate_verbatim_provider_routes(
   Ok(())
 }
 
-fn validate_provider_route_profiles(cfg: &Config, agent: &AgentId, routes: &[ProviderRoute]) -> Result<()> {
+fn validate_provider_route_profiles(cfg: &Gateway, agent: &AgentId, routes: &[ProviderRoute]) -> Result<()> {
   for route in routes {
     if route.account_id.is_empty() || route.profile.is_empty() {
       continue;
@@ -2497,7 +2459,7 @@ fn validate_provider_route_profiles(cfg: &Config, agent: &AgentId, routes: &[Pro
 }
 
 fn validate_binding_profile(
-  cfg: &Config,
+  cfg: &Gateway,
   agent: &AgentId,
   profile: Option<&str>,
   existing_binding: Option<&tokn_config::AgentConfig>,
@@ -2663,7 +2625,6 @@ fn upsert_profiles(
   let write = AgentProfileWrite {
     agent,
     profile,
-    previous_profile: None,
     mode,
     account_source: AgentAccountSource::Agent,
     provider: None,
@@ -2680,7 +2641,6 @@ fn upsert_profiles(
 struct AgentProfileWrite<'a> {
   agent: &'a AgentId,
   profile: Option<&'a str>,
-  previous_profile: Option<&'a str>,
   mode: RouteMode,
   account_source: AgentAccountSource,
   provider: Option<&'a str>,
@@ -2692,11 +2652,27 @@ struct AgentProfileWrite<'a> {
   fallback_provider_id: &'a str,
 }
 
-fn upsert_agent_config_if_unchanged(snapshot: &AgentConfigSnapshot, write: &AgentProfileWrite<'_>) -> Result<()> {
+struct GatewayEdit {
+  profiles: GatewayProfiles,
+  contents: String,
+  binding: AgentConfig,
+}
+
+impl std::fmt::Debug for GatewayEdit {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("GatewayEdit")
+      .field("path", &self.profiles.path)
+      .finish_non_exhaustive()
+  }
+}
+
+fn upsert_agent_config_if_unchanged(
+  snapshot: &AgentConfigSnapshot,
+  agent: &AgentId,
+  binding: &AgentConfig,
+) -> Result<()> {
   let mut config = snapshot.config.clone();
-  config
-    .agents
-    .insert(write.agent.as_str().to_string(), desired_agent_config(write));
+  config.agents.insert(agent.as_str().to_string(), binding.clone());
   let contents = config.to_yaml()?;
   tokn_config::replace_contents_if_unchanged(&snapshot.path, snapshot.contents.as_deref(), &contents)
     .map_err(anyhow::Error::from)?;
@@ -2723,221 +2699,138 @@ fn desired_agent_config(write: &AgentProfileWrite<'_>) -> AgentConfig {
   }
 }
 
-#[cfg(test)]
-fn upsert_profiles_with_source(path: &Path, write: &AgentProfileWrite<'_>) -> Result<String> {
-  Ok(Config::edit_in_place_with_contents(path, |doc| {
-    Ok(edit_profiles(doc, write)?)
-  })?)
-}
-
-fn upsert_profiles_with_source_if_unchanged(
-  path: &Path,
-  expected: Option<&[u8]>,
-  write: &AgentProfileWrite<'_>,
-) -> Result<String> {
-  Ok(Config::edit_in_place_with_contents_if_unchanged(
-    path,
-    expected,
-    |doc| Ok(edit_profiles(doc, write)?),
-  )?)
-}
-
-fn edit_profiles(doc: &mut toml_edit::DocumentMut, write: &AgentProfileWrite<'_>) -> Result<()> {
-  let previous_profile = write.previous_profile.map(str::to_string);
-  // Older generated fragments carried desired integration state alongside
-  // runtime profiles. `agent.yaml` owns that state now.
-  doc.remove("agents");
-  if let Some(previous_profile) = previous_profile.as_deref() {
-    if Some(previous_profile) != write.profile {
-      remove_materialized_profile(doc, previous_profile, write.agent);
-    }
-  }
-  if let Some(profile) = write.profile {
-    validate_profile_item_owner(doc, profile, write.agent)?;
-    upsert_profile_item(doc, profile, write);
-    if write.mode.is_verbatim() && !write.provider_routes.is_empty() {
-      remove_agent_profiles(doc, profile, write.agent);
-      upsert_provider_route_profiles(doc, write.agent, write.mode, write.provider_routes)?;
-    } else {
-      remove_agent_profiles(doc, profile, write.agent);
-    }
-  }
-  Ok(())
-}
-
-fn upsert_profile_item(doc: &mut toml_edit::DocumentMut, profile: &str, write: &AgentProfileWrite<'_>) {
-  let profiles = doc["profiles"].or_insert(toml_edit::table());
-  let profile_item = profiles[profile].or_insert(toml_edit::table());
-  profile_item["mode"] = toml_edit::value(route_mode_as_str(write.mode));
-  profile_item["agent_id"] = toml_edit::value(write.agent.as_str());
-  if let Some(default_provider_id) = write.default_provider_id {
-    profile_item["default_provider_id"] = toml_edit::value(default_provider_id);
-  } else if let Some(table) = profile_item.as_table_mut() {
-    table.remove("default_provider_id");
+impl AgentProfileWrite<'_> {
+  fn prepare(
+    &self,
+    path: &Path,
+    snapshot: &FileSnapshot,
+    defaults: &tokn_config::DefaultsConfig,
+    previous: Option<&GatewayProfiles>,
+  ) -> Result<GatewayEdit> {
+    let original = std::str::from_utf8(snapshot.contents().context("missing gateway config")?)?;
+    let profiles = GatewayProfiles {
+      path: path.to_owned(),
+      resources: self.generate(defaults)?,
+    };
+    let contents = profiles.render(original, previous)?;
+    Ok(GatewayEdit {
+      profiles,
+      contents,
+      binding: desired_agent_config(self),
+    })
   }
 
-  if write.account_source == AgentAccountSource::Main {
-    if write.mode.is_verbatim() {
-      let default_provider_id = write.default_provider_id.expect("verbatim main profile has a provider");
-      profile_item["providers"] = array_value(&[default_provider_id.to_string()]);
-    } else if !write.materialized_provider_ids.is_empty() {
-      profile_item["providers"] = array_value(write.materialized_provider_ids);
-    } else if let Some(table) = profile_item.as_table_mut() {
-      table.remove("providers");
-    }
-    profile_item.as_table_mut().map(|table| table.remove("accounts"));
-    return;
-  }
-
-  let account_ids = write
-    .accounts
-    .iter()
-    .map(|account| account.id.clone())
-    .collect::<Vec<_>>();
-  let mut providers = write
-    .accounts
-    .iter()
-    .map(|account| account.provider.clone())
-    .collect::<Vec<_>>();
-  if providers.is_empty() {
-    providers.push(write.fallback_provider_id.to_string());
-  }
-  providers.sort();
-  providers.dedup();
-  profile_item["providers"] = array_value(&providers);
-  if write.accounts.is_empty() {
-    profile_item.as_table_mut().map(|table| table.remove("accounts"));
-  } else {
-    profile_item["accounts"] = array_value(&account_ids);
-  }
-}
-
-fn upsert_provider_route_profiles(
-  doc: &mut toml_edit::DocumentMut,
-  agent: &AgentId,
-  mode: RouteMode,
-  routes: &[ProviderRoute],
-) -> Result<()> {
-  let profiles = doc["profiles"].or_insert(toml_edit::table());
-  for route in routes {
-    if route.account_id.is_empty() || route.profile.is_empty() {
-      continue;
-    }
-    if let Some(existing) = profiles.get(route.profile.as_str()) {
-      if !profile_item_matches_route(existing, agent, route) {
-        bail!(
-          "generated profile '{}' already exists but does not match the route owned by {}",
-          route.profile,
-          agent
+  fn generate(&self, defaults: &tokn_config::DefaultsConfig) -> Result<Resources> {
+    let name = self.profile.context("a generated profile requires a name")?;
+    let (providers, accounts) = match self.account_source {
+      AgentAccountSource::Main => {
+        let providers = if self.mode.is_verbatim() {
+          vec![self.default_provider_id.context("missing main provider")?.to_string()]
+        } else {
+          self.materialized_provider_ids.to_vec()
+        };
+        (providers, defaults.accounts.clone())
+      }
+      AgentAccountSource::Agent => {
+        let mut providers = self
+          .accounts
+          .iter()
+          .map(|account| account.provider.clone())
+          .collect::<BTreeSet<_>>();
+        if providers.is_empty() {
+          providers.insert(self.fallback_provider_id.to_owned());
+        }
+        let accounts = (!self.accounts.is_empty()).then(|| self.accounts.iter().map(|a| a.id.clone()).collect());
+        (providers.into_iter().collect(), accounts)
+      }
+    };
+    let mut entries = Resources::default();
+    let mut add =
+      |id: &str, providers: Vec<String>, accounts: Option<Vec<String>>, provider: Option<&str>| -> Result<()> {
+        use tokn_config::v2::*;
+        let providers = (!providers.is_empty()).then_some(providers);
+        let route = match self.mode {
+          RouteMode::Passthrough => {
+            bail!("agent credentials require an account pool on v2. Use switch for a fixed-provider relay")
+          }
+          RouteMode::Switch => RawRoute::Relay {
+            destination: RawRelayDestination::FixedProvider {
+              provider: provider.context("missing relay provider")?.to_owned(),
+            },
+            credentials: RawRelayCredentials::AccountPool {},
+            providers,
+            retry: RawRouteRetry::default(),
+          },
+          mode => RawRoute::Managed {
+            providers,
+            provider: RawProviderSelector::Any {},
+            model: match mode {
+              RouteMode::Exact => RawModelSelector::Qualified {
+                namespace: RawQualificationNamespace::Provider,
+              },
+              RouteMode::Fuzzy => RawModelSelector::Family {
+                families: defaults
+                  .model_families
+                  .iter()
+                  .map(|f| (f.name.clone(), f.members.clone()))
+                  .collect(),
+              },
+              _ => RawModelSelector::Capability {},
+            },
+            operation: RawOperationPolicy::TranslateCompatible,
+            retry: RawRouteRetry::default(),
+          },
+        };
+        if entries.routes.insert(id.to_string(), route).is_some() {
+          bail!("duplicate generated route '{id}'");
+        }
+        entries.profiles.insert(
+          id.to_string(),
+          RawProfile {
+            route: id.to_string(),
+            binding: None,
+            wire_identity: RawWireIdentity::Named(self.agent.as_str().to_owned()),
+            account_pool: Some(RawAccountPool {
+              accounts,
+              ..Default::default()
+            }),
+          },
         );
+        Ok(())
+      };
+    add(name, providers, accounts, self.default_provider_id)?;
+    if self.mode.is_verbatim() {
+      for route in self
+        .provider_routes
+        .iter()
+        .filter(|r| !r.account_id.is_empty() && !r.profile.is_empty())
+      {
+        add(
+          &route.profile,
+          vec![route.gateway_provider_id.clone()],
+          Some(vec![route.account_id.clone()]),
+          Some(&route.gateway_provider_id),
+        )?;
       }
     }
-    let item = profiles[route.profile.as_str()].or_insert(toml_edit::table());
-    item["mode"] = toml_edit::value(route_mode_as_str(mode));
-    item["agent_id"] = toml_edit::value(agent.as_str());
-    if mode.is_verbatim() {
-      item["default_provider_id"] = toml_edit::value(route.gateway_provider_id.as_str());
-    } else if let Some(table) = item.as_table_mut() {
-      table.remove("default_provider_id");
-    }
-    item["providers"] = array_value(std::slice::from_ref(&route.gateway_provider_id));
-    item["accounts"] = array_value(std::slice::from_ref(&route.account_id));
-  }
-  Ok(())
-}
-
-fn profile_item_matches_route(item: &toml_edit::Item, agent: &AgentId, route: &ProviderRoute) -> bool {
-  let Some(profile) = item.as_table_like() else {
-    return false;
-  };
-  profile.get("agent_id").and_then(toml_edit::Item::as_str) == Some(agent.as_str())
-    && profile.get("default_provider_id").and_then(toml_edit::Item::as_str) == Some(route.gateway_provider_id.as_str())
-    && table_array_equals(
-      profile.get("providers"),
-      std::slice::from_ref(&route.gateway_provider_id),
-    )
-    && table_array_equals(profile.get("accounts"), std::slice::from_ref(&route.account_id))
-}
-
-fn table_array_equals(item: Option<&toml_edit::Item>, expected: &[String]) -> bool {
-  item.and_then(toml_edit::Item::as_array).is_some_and(|array| {
-    array.len() == expected.len()
-      && array
-        .iter()
-        .zip(expected)
-        .all(|(actual, expected)| actual.as_str() == Some(expected.as_str()))
-  })
-}
-
-fn remove_materialized_profile(doc: &mut toml_edit::DocumentMut, profile: &str, agent: &AgentId) {
-  if let Some(table) = doc["profiles"].as_table_mut() {
-    let owned = table
-      .get(profile)
-      .and_then(toml_edit::Item::as_table_like)
-      .and_then(|profile| profile.get("agent_id"))
-      .and_then(toml_edit::Item::as_str)
-      == Some(agent.as_str());
-    if owned {
-      table.remove(profile);
-    }
-  }
-  remove_agent_profiles(doc, profile, agent);
-}
-
-fn validate_profile_item_owner(doc: &toml_edit::DocumentMut, profile: &str, agent: &AgentId) -> Result<()> {
-  let Some(existing) = doc
-    .get("profiles")
-    .and_then(toml_edit::Item::as_table_like)
-    .and_then(|profiles| profiles.get(profile))
-  else {
-    return Ok(());
-  };
-  let owner = existing
-    .as_table_like()
-    .and_then(|profile| profile.get("agent_id"))
-    .and_then(toml_edit::Item::as_str);
-  if owner != Some(agent.as_str()) {
-    bail!("profile '{profile}' already exists and is not owned by {agent}");
-  }
-  Ok(())
-}
-
-fn remove_agent_profiles(doc: &mut toml_edit::DocumentMut, profile: &str, agent: &AgentId) {
-  let Some(table) = doc["profiles"].as_table_mut() else {
-    return;
-  };
-  let prefix = format!("{profile}-");
-  let keys = table
-    .iter()
-    .filter(|(key, item)| key.starts_with(&prefix) && materialized_child_profile(item, agent))
-    .map(|(key, _)| key.to_string())
-    .collect::<Vec<_>>();
-  for key in keys {
-    table.remove(&key);
+    Ok(entries)
   }
 }
 
-fn materialized_child_profile(item: &toml_edit::Item, agent: &AgentId) -> bool {
-  let Some(profile) = item.as_table_like() else {
-    return false;
-  };
-  let Some(provider) = profile.get("default_provider_id").and_then(toml_edit::Item::as_str) else {
-    return false;
-  };
-  profile.get("agent_id").and_then(toml_edit::Item::as_str) == Some(agent.as_str())
-    && table_array_equals(profile.get("providers"), &[provider.to_string()])
-    && profile
-      .get("accounts")
-      .and_then(toml_edit::Item::as_array)
-      .is_some_and(|accounts| !accounts.is_empty())
-}
-
-fn array_value(values: &[String]) -> toml_edit::Item {
-  let mut arr = toml_edit::Array::new();
-  for value in values {
-    arr.push(value.as_str());
+#[cfg(test)]
+fn upsert_profiles_with_source(path: &Path, write: &AgentProfileWrite<'_>) -> Result<String> {
+  if !path.exists() {
+    std::fs::write(path, crate::TEST_GATEWAY)?;
   }
-  toml_edit::value(arr)
+  let original = std::fs::read_to_string(path)?;
+  let (gateway, _) = Gateway::load(Some(path))?;
+  let generated = GatewayProfiles {
+    path: path.to_owned(),
+    resources: write.generate(&gateway.defaults)?,
+  };
+  let contents = generated.render(&original, None)?;
+  tokn_config::replace_contents_if_unchanged(path, Some(original.as_bytes()), contents.as_bytes())?;
+  Ok(contents)
 }
 
 fn route_mode_as_str(mode: RouteMode) -> &'static str {
@@ -2967,17 +2860,13 @@ fn resolve_binding_profile(
 }
 
 fn validate_profile_name(profile: &str) -> Result<()> {
+  if profile == "default" {
+    bail!("the default profile is reserved for the gateway's main route");
+  }
   if profile.trim().is_empty() || profile.contains('/') {
     bail!("profile name must be non-empty and must not contain '/'");
   }
   Ok(())
-}
-
-fn gateway_profile_base_url(cfg: &Config, profile: Option<&str>) -> String {
-  match profile {
-    Some(profile) => format!("http://{}:{}/{profile}/v1", cfg.server.host, cfg.server.port),
-    None => format!("http://{}:{}/v1", cfg.server.host, cfg.server.port),
-  }
 }
 
 fn timestamp() -> Result<String> {
@@ -3021,7 +2910,7 @@ mod tests {
 
   #[test]
   fn main_codex_route_uses_opencodes_openai_source_namespace() {
-    let cfg = Config::default();
+    let cfg = Gateway::default();
     let routes = main_provider_routes(&cfg, Some("opencode"), &[tokn_core::provider::ID_CODEX.to_string()]);
 
     assert_eq!(routes.len(), 1);
@@ -3032,7 +2921,7 @@ mod tests {
   #[test]
   fn opencode_switch_only_uses_overrides_from_eligible_accounts() {
     let adapter = adapter_for(&AgentId::Opencode).unwrap();
-    let mut routes = main_provider_routes(&Config::default(), Some("opencode"), &["openai".into()]);
+    let mut routes = main_provider_routes(&Gateway::default(), Some("opencode"), &["openai".into()]);
     let mut accounts = [sample_account("official", "openai"), sample_account("custom", "openai")];
     accounts[0].base_url = Some("https://api.openai.com/v1/".into());
     accounts[1].base_url = Some("https://compatible.example/v1".into());
@@ -3095,7 +2984,7 @@ mod tests {
       (AgentAccountSource::Agent, AgentAccountSource::Main),
       (AgentAccountSource::Main, AgentAccountSource::Agent),
     ] {
-      let mut cfg = Config::default();
+      let mut cfg = Gateway::default();
       cfg.profiles.insert(
         "work".into(),
         tokn_config::ProfileConfig {
@@ -3148,7 +3037,7 @@ mod tests {
     ];
 
     let error = provider_routes(
-      &Config::default(),
+      &Gateway::default(),
       Some("opencode"),
       &accounts,
       &BTreeSet::new(),
@@ -3180,6 +3069,10 @@ mod tests {
       previous_manifest: None,
       unlinked: false,
       credentials_handoff_complete: true,
+      gateway_profiles: Some(GatewayProfiles {
+        path: fragment_path.to_owned(),
+        resources: Resources::default(),
+      }),
       agent_config_change: None,
       imported_account_ids: if agent_owned {
         vec!["opencode-openai".into()]
@@ -3271,7 +3164,7 @@ mod tests {
     std::fs::create_dir_all(gateway_config_path.parent().unwrap()).unwrap();
     std::fs::create_dir_all(opencode_config_path.parent().unwrap()).unwrap();
     std::fs::create_dir_all(opencode_auth_path.parent().unwrap()).unwrap();
-    std::fs::write(&gateway_config_path, "[server]\nhost = \"127.0.0.1\"\nport = 4141\n").unwrap();
+    std::fs::write(&gateway_config_path, crate::TEST_GATEWAY).unwrap();
     std::fs::write(&gateway_auth_path, "version: 1\naccounts: []\n").unwrap();
     std::fs::write(&opencode_config_path, "{}\n").unwrap();
     std::fs::write(
@@ -3325,34 +3218,43 @@ mod tests {
 
   fn write_existing_opencode_agent_link(gateway_config_path: &Path) {
     std::fs::create_dir_all(gateway_config_path.parent().unwrap()).unwrap();
-    std::fs::write(gateway_config_path, "[server]\nhost = \"127.0.0.1\"\nport = 4141\n").unwrap();
-    let fragment_path = tokn_config::paths::agent_config_fragment_path(gateway_config_path, AgentId::Opencode.as_str());
-    std::fs::create_dir_all(fragment_path.parent().unwrap()).unwrap();
-    std::fs::write(
-      fragment_path,
-      r#"[agents.opencode]
-mode = "route"
-profile = "opencode"
-sync = true
-
-[profiles.opencode]
-mode = "route"
-agent_id = "opencode"
-providers = ["openai", "deepseek"]
-accounts = ["opencode-openai", "opencode-deepseek"]
-"#,
-    )
-    .unwrap();
+    std::fs::write(gateway_config_path, crate::TEST_GATEWAY).unwrap();
+    crate::write_binding(gateway_config_path, "opencode", "agent");
   }
 
-  fn config_snapshot(path: &Path) -> ConfigSourcesSnapshot {
-    let loaded = Config::load_with_sources(Some(path)).unwrap();
-    ConfigSourcesSnapshot::capture(loaded.sources).unwrap()
+  fn sample_gateway_edit(path: &Path) -> GatewayEdit {
+    agent_edit(path, &AgentId::Opencode, "opencode")
+  }
+
+  fn agent_edit(path: &Path, agent: &AgentId, profile: &str) -> GatewayEdit {
+    AgentProfileWrite {
+      agent,
+      profile: Some(profile),
+      mode: RouteMode::Route,
+      account_source: AgentAccountSource::Agent,
+      provider: None,
+      provider_filter: None,
+      materialized_provider_ids: &[],
+      accounts: &[sample_account("opencode-openai", "openai")],
+      provider_routes: &[],
+      default_provider_id: None,
+      fallback_provider_id: "openai",
+    }
+    .prepare(
+      path,
+      &FileSnapshot::Contents(crate::TEST_GATEWAY.as_bytes().to_vec()),
+      &Default::default(),
+      None,
+    )
+    .unwrap()
+  }
+
+  fn config_snapshot(path: &Path) -> FileSnapshot {
+    FileSnapshot::capture(path).unwrap()
   }
 
   fn agent_snapshot(path: &Path) -> AgentConfigSnapshot {
-    let (config, _) = Config::load(Some(path)).unwrap();
-    AgentConfigSnapshot::load(path, &config).unwrap()
+    AgentConfigSnapshot::load(path).unwrap()
   }
 
   #[test]
@@ -3386,10 +3288,6 @@ accounts = ["opencode-openai", "opencode-deepseek"]
     let dir = tempfile::tempdir().unwrap();
     let gateway_config_path = dir.path().join("config.toml");
     let gateway_auth_path = dir.path().join("auth.yaml");
-    let fragment_path = tokn_config::paths::agent_config_fragment_path(&gateway_config_path, "opencode");
-    std::fs::create_dir_all(fragment_path.parent().unwrap()).unwrap();
-    std::fs::write(&gateway_config_path, "").unwrap();
-
     for (desired_source, previous_source, profile_accounts) in [
       (
         AgentAccountSource::Agent,
@@ -3399,29 +3297,29 @@ accounts = ["opencode-openai", "opencode-deepseek"]
       (AgentAccountSource::Main, AgentAccountSource::Agent, ""),
     ] {
       std::fs::write(
-        &fragment_path,
+        &gateway_config_path,
         format!(
-          r#"
-[agents.opencode]
-mode = "route"
-profile = "opencode"
-account_source = "{}"
-sync = true
-
+          r#"{}
 [profiles.opencode]
-mode = "route"
-agent_id = "opencode"
-providers = ["openai"]
+route = "default"
+wire_identity = {{ named = "opencode" }}
+[profiles.opencode.account_pool]
 {profile_accounts}
 "#,
-          match desired_source {
-            AgentAccountSource::Agent => "agent",
-            AgentAccountSource::Main => "main",
-          }
+          crate::TEST_GATEWAY
         ),
       )
       .unwrap();
-      let manifest = sample_active_manifest(Some("opencode"), &fragment_path, previous_source);
+      crate::write_binding(
+        &gateway_config_path,
+        "opencode",
+        if desired_source == AgentAccountSource::Agent {
+          "agent"
+        } else {
+          "main"
+        },
+      );
+      let manifest = sample_active_manifest(Some("opencode"), &gateway_config_path, previous_source);
       let error = plan_reconcile_with_gateway_auth_path_and_manifest(
         ReconcileRequest {
           agent: AgentId::Opencode,
@@ -3445,7 +3343,7 @@ providers = ["openai"]
 
   #[test]
   fn manifest_profile_is_authoritative_and_must_still_exist() {
-    let mut cfg = Config::default();
+    let mut cfg = Gateway::default();
     let binding = tokn_config::AgentConfig {
       profile: Some("renamed".into()),
       ..Default::default()
@@ -3476,7 +3374,7 @@ providers = ["openai"]
 
   #[test]
   fn legacy_profile_inventory_rejects_a_generated_child_as_the_base() {
-    let mut cfg = Config::default();
+    let mut cfg = Gateway::default();
     for name in ["work", "work-openai"] {
       cfg.profiles.insert(
         name.into(),
@@ -3498,7 +3396,7 @@ providers = ["openai"]
 
   #[test]
   fn legacy_profile_inventory_does_not_adopt_a_lone_generated_child() {
-    let mut cfg = Config::default();
+    let mut cfg = Gateway::default();
     cfg.profiles.insert(
       "work-openai".into(),
       tokn_config::ProfileConfig {
@@ -3527,7 +3425,7 @@ providers = ["openai"]
 
   #[test]
   fn previous_mode_comes_from_the_materialized_runtime_profile() {
-    let mut cfg = Config::default();
+    let mut cfg = Gateway::default();
     cfg.defaults.mode = RouteMode::Fuzzy;
     cfg.profiles.insert(
       "opencode".into(),
@@ -3575,7 +3473,7 @@ providers = ["openai"]
 
   #[test]
   fn legacy_raw_main_relink_recovers_the_old_materialized_profile_target() {
-    let mut cfg = Config::default();
+    let mut cfg = Gateway::default();
     cfg.profiles.insert(
       "old-profile".into(),
       tokn_config::ProfileConfig {
@@ -3609,7 +3507,7 @@ providers = ["openai"]
 
   #[test]
   fn raw_main_provider_prefers_explicit_then_stored_binding_intent() {
-    let mut cfg = Config::default();
+    let mut cfg = Gateway::default();
     cfg.profiles.insert(
       "opencode".into(),
       tokn_config::ProfileConfig {
@@ -3663,15 +3561,7 @@ providers = ["openai"]
     let opencode_config_path = agent_home.join(".config/opencode/opencode.jsonc");
     std::fs::create_dir_all(opencode_auth_path.parent().unwrap()).unwrap();
     std::fs::create_dir_all(opencode_config_path.parent().unwrap()).unwrap();
-    std::fs::write(
-      &gateway_config_path,
-      r#"
-[server]
-host = "127.0.0.1"
-port = 4141
-"#,
-    )
-    .unwrap();
+    std::fs::write(&gateway_config_path, crate::TEST_GATEWAY).unwrap();
     std::fs::write(
       &opencode_auth_path,
       serde_json::json!({
@@ -3721,7 +3611,7 @@ port = 4141
     let markdown_path = agent_home.join(".config/opencode/agents/reviewer.md");
     std::fs::create_dir_all(opencode_auth_path.parent().unwrap()).unwrap();
     std::fs::create_dir_all(markdown_path.parent().unwrap()).unwrap();
-    std::fs::write(&gateway_config_path, "").unwrap();
+    std::fs::write(&gateway_config_path, crate::TEST_GATEWAY).unwrap();
     std::fs::write(
       &opencode_auth_path,
       serde_json::json!({
@@ -3768,7 +3658,7 @@ port = 4141
     let agent_home = dir.path().join("agent-home");
     let opencode_config_path = agent_home.join(".config/opencode/opencode.json");
     std::fs::create_dir_all(opencode_config_path.parent().unwrap()).unwrap();
-    std::fs::write(&gateway_config_path, "").unwrap();
+    std::fs::write(&gateway_config_path, crate::TEST_GATEWAY).unwrap();
     std::fs::write(&opencode_config_path, serde_json::json!({}).to_string()).unwrap();
 
     let error = plan_reconcile_with_gateway_auth_path(
@@ -3828,7 +3718,6 @@ port = 4141
     )
     .unwrap();
 
-    assert!(plan.migrates_legacy_agent_config);
     assert_eq!(plan.imported_accounts.len(), 2);
     assert_eq!(plan.credential_routes.len(), 2);
     assert_eq!(plan.provider_routes.len(), 1);
@@ -3855,9 +3744,10 @@ port = 4141
 
     let agent_config = crate::load_agent_config(&gateway_config_path).unwrap();
     assert!(agent_config.agents.contains_key("opencode"));
-    let fragment_path = tokn_config::paths::agent_config_fragment_path(&gateway_config_path, "opencode");
-    assert!(!std::fs::read_to_string(&fragment_path).unwrap().contains("[agents."));
-    let (cfg, _) = Config::load(Some(&gateway_config_path)).unwrap();
+    assert!(!std::fs::read_to_string(&gateway_config_path)
+      .unwrap()
+      .contains("[agents."));
+    let (cfg, _) = Gateway::load(Some(&gateway_config_path)).unwrap();
     assert_eq!(
       cfg.profiles["opencode"].accounts.as_deref(),
       Some(&["opencode-openai".to_string()][..])
@@ -3934,14 +3824,10 @@ port = 4141
     std::fs::create_dir_all(opencode_config_path.parent().unwrap()).unwrap();
     std::fs::create_dir_all(opencode_auth_path.parent().unwrap()).unwrap();
 
-    let root_config = r#"
-[server]
-host = "127.0.0.1"
-port = 4141
-
-[profiles.user]
-providers = ["anthropic"]
-"#;
+    let root_config = &format!(
+      "{0}\n[profiles.user]\nroute = \"default\"\naccount_pool = {{}}\n",
+      crate::TEST_GATEWAY
+    )[..];
     let opencode_config = r#"{
   // Preserve unrelated user settings.
   "mcp": {"local": true},
@@ -3985,7 +3871,6 @@ providers = ["anthropic"]
     assert!(plan.agent_auth_path.is_none());
     assert_eq!(plan.provider.as_deref(), Some(tokn_core::provider::ID_OPENAI));
     assert_eq!(plan.provider_filter, None);
-    assert_eq!(plan.published_provider_ids, vec!["openai".to_string()]);
     assert_eq!(plan.gateway_provider_ids(), vec!["openai".to_string()]);
     assert_eq!(plan.injected_provider_ids(), vec!["tokn-router-openai".to_string()]);
     assert_eq!(plan.profile_layout(), AgentProfileLayout::SinglePinned);
@@ -3994,13 +3879,15 @@ providers = ["anthropic"]
 
     apply_reconcile_to_manifest_path(plan, manifest_path.clone()).unwrap();
 
-    let fragment_path = tokn_config::paths::agent_config_fragment_path(&gateway_config_path, "opencode");
-    assert!(fragment_path.exists());
-    assert_eq!(std::fs::read_to_string(&gateway_config_path).unwrap(), root_config);
+    let fragment_path = gateway_config_path.with_extension("d").join("opencode.toml");
+    assert!(!fragment_path.exists());
+    assert!(std::fs::read_to_string(&gateway_config_path)
+      .unwrap()
+      .contains("[profiles.user]"));
     assert_eq!(std::fs::read(&gateway_auth_path).unwrap(), gateway_auth);
     assert_eq!(std::fs::read(&opencode_auth_path).unwrap(), opencode_auth);
 
-    let (effective, _) = Config::load(Some(&gateway_config_path)).unwrap();
+    let (effective, _) = Gateway::load(Some(&gateway_config_path)).unwrap();
     let agent_config = crate::load_agent_config(&gateway_config_path).unwrap();
     let binding = &agent_config.agents["opencode"];
     assert_eq!(binding.account_source, AgentAccountSource::Main);
@@ -4041,7 +3928,7 @@ providers = ["anthropic"]
     binding.provider = None;
     std::fs::write(&agent_config_path, agent_config.to_yaml().unwrap()).unwrap();
 
-    let relink_plan = plan_reconcile_with_gateway_auth_path(
+    let relink_plan = plan_reconcile_with_gateway_auth_path_and_manifest(
       ReconcileRequest {
         agent: AgentId::Opencode,
         profile: None,
@@ -4053,6 +3940,8 @@ providers = ["anthropic"]
         agent_home: Some(agent_home.clone()),
       },
       gateway_auth_path.clone(),
+      Some(manifest_path.clone()),
+      Some(&manifest::read_manifest(&manifest_path).unwrap()),
     )
     .unwrap();
     assert_eq!(relink_plan.account_source, AgentAccountSource::Main);
@@ -4067,10 +3956,6 @@ providers = ["anthropic"]
     assert!(relink_plan.agent_auth_path.is_none());
     assert_eq!(relink_plan.provider, None);
     assert_eq!(relink_plan.provider_filter, None);
-    assert_eq!(
-      relink_plan.published_provider_ids,
-      vec!["deepseek".to_string(), "openai".to_string()]
-    );
     assert_eq!(
       relink_plan.gateway_provider_ids(),
       vec!["deepseek".to_string(), "openai".to_string()]
@@ -4122,7 +4007,7 @@ providers = ["anthropic"]
     let opencode_config_path = agent_home.join(".config/opencode/opencode.json");
     std::fs::create_dir_all(gateway_config_path.parent().unwrap()).unwrap();
     std::fs::create_dir_all(opencode_config_path.parent().unwrap()).unwrap();
-    std::fs::write(&gateway_config_path, "[server]\nport = 4141\n").unwrap();
+    std::fs::write(&gateway_config_path, crate::TEST_GATEWAY).unwrap();
     std::fs::write(&opencode_config_path, r#"{"model":"openai/gpt-5"}"#).unwrap();
     save_compatible_openai_account(&gateway_auth_path, &gateway_config_path);
 
@@ -4141,7 +4026,7 @@ providers = ["anthropic"]
     )
     .unwrap();
     initial.timestamp = "20260729T030101Z".into();
-    apply_reconcile_to_manifest_path(initial, first_manifest_path).unwrap();
+    apply_reconcile_to_manifest_path(initial, first_manifest_path.clone()).unwrap();
 
     let mut agent_config = crate::load_agent_config(&gateway_config_path).unwrap();
     let binding = agent_config.agents.get_mut("opencode").unwrap();
@@ -4153,7 +4038,7 @@ providers = ["anthropic"]
     )
     .unwrap();
 
-    let mut sync = plan_reconcile_with_gateway_auth_path(
+    let mut sync = plan_reconcile_with_gateway_auth_path_and_manifest(
       ReconcileRequest {
         agent: AgentId::Opencode,
         profile: None,
@@ -4165,6 +4050,8 @@ providers = ["anthropic"]
         agent_home: Some(agent_home),
       },
       gateway_auth_path,
+      Some(first_manifest_path.clone()),
+      Some(&manifest::read_manifest(&first_manifest_path).unwrap()),
     )
     .unwrap();
     assert_eq!(sync.binding_mode, RouteMode::Switch);
@@ -4173,7 +4060,7 @@ providers = ["anthropic"]
     sync.timestamp = "20260729T030102Z".into();
     apply_reconcile_to_manifest_path(sync, second_manifest_path).unwrap();
 
-    let (cfg, _) = Config::load(Some(&gateway_config_path)).unwrap();
+    let (cfg, _) = Gateway::load(Some(&gateway_config_path)).unwrap();
     let agent_config = crate::load_agent_config(&gateway_config_path).unwrap();
     assert_eq!(agent_config.agents["opencode"].provider.as_deref(), Some("openai"));
     assert_eq!(cfg.profiles["opencode"].mode, Some(RouteMode::Switch));
@@ -4190,7 +4077,7 @@ providers = ["anthropic"]
     let opencode_config_path = agent_home.join(".config/opencode/opencode.json");
     std::fs::create_dir_all(gateway_config_path.parent().unwrap()).unwrap();
     std::fs::create_dir_all(opencode_config_path.parent().unwrap()).unwrap();
-    std::fs::write(&gateway_config_path, "[server]\nport = 4141\n").unwrap();
+    std::fs::write(&gateway_config_path, crate::TEST_GATEWAY).unwrap();
     std::fs::write(&opencode_config_path, r#"{"model": "deepseek/deepseek-chat"}"#).unwrap();
     save_main_accounts(
       &gateway_auth_path,
@@ -4213,11 +4100,11 @@ providers = ["anthropic"]
     )
     .unwrap();
     initial.timestamp = "20260729T010101Z".into();
-    apply_reconcile_to_manifest_path(initial, manifest_path).unwrap();
+    apply_reconcile_to_manifest_path(initial, manifest_path.clone()).unwrap();
 
     let linked = crate::jsonc::read_jsonc(&opencode_config_path).unwrap();
     assert_eq!(linked["model"], "tokn-router/deepseek-chat");
-    let (linked_config, _) = Config::load(Some(&gateway_config_path)).unwrap();
+    let (linked_config, _) = Gateway::load(Some(&gateway_config_path)).unwrap();
     assert_eq!(
       linked_config.profiles["opencode"].providers.as_deref(),
       Some(&["deepseek".to_string(), "openai".to_string()][..])
@@ -4228,7 +4115,7 @@ providers = ["anthropic"]
     store.save().unwrap();
     let before = std::fs::read_to_string(&opencode_config_path).unwrap();
 
-    let error = plan_reconcile_with_gateway_auth_path(
+    let error = plan_reconcile_with_gateway_auth_path_and_manifest(
       ReconcileRequest {
         agent: AgentId::Opencode,
         profile: None,
@@ -4240,6 +4127,8 @@ providers = ["anthropic"]
         agent_home: Some(agent_home),
       },
       gateway_auth_path,
+      Some(manifest_path.clone()),
+      Some(&manifest::read_manifest(&manifest_path).unwrap()),
     )
     .unwrap_err();
 
@@ -4259,7 +4148,7 @@ providers = ["anthropic"]
     let opencode_config_path = agent_home.join(".config/opencode/opencode.json");
     std::fs::create_dir_all(gateway_config_path.parent().unwrap()).unwrap();
     std::fs::create_dir_all(opencode_config_path.parent().unwrap()).unwrap();
-    std::fs::write(&gateway_config_path, "[server]\nport = 4141\n").unwrap();
+    std::fs::write(&gateway_config_path, crate::TEST_GATEWAY).unwrap();
     std::fs::write(&opencode_config_path, r#"{"model": "openai/openai-only-model"}"#).unwrap();
     save_compatible_openai_account(&gateway_auth_path, &gateway_config_path);
     save_main_accounts(
@@ -4283,13 +4172,13 @@ providers = ["anthropic"]
     )
     .unwrap();
     initial.timestamp = "20260729T010102Z".into();
-    apply_reconcile_to_manifest_path(initial, manifest_path).unwrap();
+    apply_reconcile_to_manifest_path(initial, manifest_path.clone()).unwrap();
 
     let linked = crate::jsonc::read_jsonc(&opencode_config_path).unwrap();
     assert_eq!(linked["model"], "tokn-router-openai/openai-only-model");
     let before = std::fs::read_to_string(&opencode_config_path).unwrap();
 
-    let error = plan_reconcile_with_gateway_auth_path(
+    let error = plan_reconcile_with_gateway_auth_path_and_manifest(
       ReconcileRequest {
         agent: AgentId::Opencode,
         profile: None,
@@ -4301,6 +4190,8 @@ providers = ["anthropic"]
         agent_home: Some(agent_home),
       },
       gateway_auth_path,
+      Some(manifest_path.clone()),
+      Some(&manifest::read_manifest(&manifest_path).unwrap()),
     )
     .unwrap_err();
 
@@ -4322,7 +4213,7 @@ providers = ["anthropic"]
     let opencode_config_path = agent_home.join(".config/opencode/opencode.json");
     std::fs::create_dir_all(gateway_config_path.parent().unwrap()).unwrap();
     std::fs::create_dir_all(opencode_config_path.parent().unwrap()).unwrap();
-    std::fs::write(&gateway_config_path, "").unwrap();
+    std::fs::write(&gateway_config_path, crate::TEST_GATEWAY).unwrap();
     std::fs::write(&opencode_config_path, "{}\n").unwrap();
 
     let error = plan_reconcile_with_gateway_auth_path(
@@ -4363,7 +4254,7 @@ providers = ["anthropic"]
     std::fs::create_dir_all(gateway_config_path.parent().unwrap()).unwrap();
     std::fs::create_dir_all(opencode_config_path.parent().unwrap()).unwrap();
     std::fs::create_dir_all(opencode_auth_path.parent().unwrap()).unwrap();
-    let root_config = "[server]\nport = 4141\n";
+    let root_config = crate::TEST_GATEWAY;
     let opencode_config = "{\"mcp\": {}}\n";
     std::fs::write(&gateway_config_path, root_config).unwrap();
     std::fs::write(&opencode_config_path, opencode_config).unwrap();
@@ -4389,7 +4280,7 @@ providers = ["anthropic"]
     assert_eq!(std::fs::read_to_string(&opencode_config_path).unwrap(), opencode_config);
     assert_eq!(std::fs::read_to_string(&opencode_auth_path).unwrap(), opencode_auth);
     assert!(!gateway_auth_path.exists());
-    assert!(!tokn_config::paths::agent_config_fragment_path(&gateway_config_path, "opencode").exists());
+    assert!(!gateway_config_path.with_extension("d").join("opencode.toml").exists());
   }
 
   #[test]
@@ -4452,12 +4343,19 @@ providers = ["anthropic"]
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("opencode.toml");
     let provider_filter = vec![tokn_core::provider::ID_DEEPSEEK.to_string()];
+    std::fs::write(
+      &path,
+      format!(
+        "{}\n[defaults.account_pool]\naccounts = ['only-this-account']\n",
+        crate::TEST_GATEWAY
+      ),
+    )
+    .unwrap();
     upsert_profiles_with_source(
       &path,
       &AgentProfileWrite {
         agent: &AgentId::Opencode,
         profile: Some("opencode"),
-        previous_profile: None,
         mode: RouteMode::Route,
         account_source: AgentAccountSource::Main,
         provider: None,
@@ -4471,8 +4369,12 @@ providers = ["anthropic"]
     )
     .unwrap();
 
-    let (cfg, _) = Config::load(Some(&path)).unwrap();
+    let (cfg, _) = Gateway::load(Some(&path)).unwrap();
     assert!(cfg.agents.is_empty());
+    assert_eq!(
+      cfg.profiles["opencode"].accounts.as_ref().unwrap(),
+      &["only-this-account"]
+    );
     assert_eq!(
       cfg.profiles["opencode"].providers.as_deref(),
       Some(provider_filter.as_slice())
@@ -4492,7 +4394,6 @@ providers = ["anthropic"]
       &AgentProfileWrite {
         agent: &AgentId::Opencode,
         profile: Some("opencode"),
-        previous_profile: None,
         mode: RouteMode::Route,
         account_source: AgentAccountSource::Main,
         provider: None,
@@ -4506,7 +4407,7 @@ providers = ["anthropic"]
     )
     .unwrap();
 
-    let (cfg, _) = Config::load(Some(&path)).unwrap();
+    let (cfg, _) = Gateway::load(Some(&path)).unwrap();
     assert!(cfg.agents.is_empty());
     assert_eq!(
       cfg.profiles["opencode"].providers.as_deref(),
@@ -4519,55 +4420,108 @@ providers = ["anthropic"]
   }
 
   #[test]
+  fn unlink_preserves_other_links_and_user_changes_in_the_same_gateway_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let first = sample_gateway_edit(&path);
+    let second = agent_edit(&path, &AgentId::CodexCli, "work");
+    let linked = second.profiles.render(&first.contents, None).unwrap();
+    assert!(linked.starts_with(&first.contents));
+    let unrelated = "\n# Added after linking\n[profiles.user]\nroute = \"default\"\n";
+    std::fs::write(&path, format!("{linked}{unrelated}")).unwrap();
+    let manifest = MigrationManifest {
+      gateway_profiles: Some(first.profiles),
+      ..sample_active_manifest(Some("opencode"), &path, AgentAccountSource::Agent)
+    };
+    let chain = [(dir.path().join("first.json"), manifest)];
+    Restoration::prepare(&chain).unwrap().unwrap().apply().unwrap();
+    assert!(Restoration::prepare(&chain).unwrap().is_none());
+    assert!(second.profiles.matches_disk());
+    let contents = std::fs::read_to_string(&path).unwrap();
+    assert!(contents.contains(unrelated));
+    let raw = tokn_config::v2::load_raw(&path).unwrap();
+    assert!(!raw.profiles.contains_key("opencode"));
+    assert!(!raw.routes.contains_key("opencode"));
+    assert!(raw.profiles.contains_key("user"));
+  }
+
+  #[test]
+  fn links_reject_route_collisions_and_drift_in_an_interrupted_rename() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let first = sample_gateway_edit(&path);
+    let next = agent_edit(&path, &AgentId::Opencode, "work");
+    let user_route = format!("{}\n[routes.opencode]\nkind = \"managed\"\nprovider = {{kind = \"any\"}}\nmodel = {{kind = \"capability\"}}\noperation = \"translate_compatible\"\n", crate::TEST_GATEWAY);
+    let err = first.profiles.render(&user_route, None).unwrap_err();
+    assert!(err.to_string().contains("routes.opencode already exists"));
+    let drifted = first.contents.replace("opencode-openai", "user-openai");
+    assert!(next.profiles.render(&drifted, Some(&first.profiles)).is_err());
+    std::fs::write(&path, &drifted).unwrap();
+    let old = MigrationManifest {
+      gateway_profiles: Some(first.profiles),
+      ..sample_active_manifest(Some("opencode"), &path, AgentAccountSource::Agent)
+    };
+    let pending = MigrationManifest {
+      completed: false,
+      profile: Some("work".into()),
+      gateway_profiles: Some(next.profiles),
+      ..old.clone()
+    };
+    let chain = [
+      (dir.path().join("second.json"), pending),
+      (dir.path().join("first.json"), old),
+    ];
+    assert!(Restoration::prepare(&chain).is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), drifted);
+    std::fs::write(&path, first.contents).unwrap();
+    Restoration::prepare(&chain).unwrap().unwrap().apply().unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), crate::TEST_GATEWAY);
+  }
+
+  #[test]
   fn config_edit_profile_rename_removes_the_previous_generated_base_and_children() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("opencode.toml");
-    std::fs::write(
-      &path,
-      r#"
-[agents.opencode]
-mode = "route"
-profile = "renamed"
-account_source = "main"
-sync = true
-
-[profiles.old]
-mode = "switch"
-agent_id = "opencode"
-default_provider_id = "openai"
-providers = ["openai"]
-
-[profiles.old-openai]
-mode = "switch"
-agent_id = "opencode"
-default_provider_id = "openai"
-providers = ["openai"]
-accounts = ["opencode-openai"]
-"#,
-    )
-    .unwrap();
-    let providers = vec!["openai".to_string()];
-
-    upsert_profiles_with_source(
-      &path,
-      &AgentProfileWrite {
-        agent: &AgentId::Opencode,
-        profile: Some("renamed"),
-        previous_profile: Some("old"),
-        mode: RouteMode::Route,
-        account_source: AgentAccountSource::Main,
-        provider: None,
-        provider_filter: None,
-        materialized_provider_ids: &providers,
-        accounts: &[],
-        provider_routes: &[],
-        default_provider_id: None,
-        fallback_provider_id: tokn_core::provider::ID_OPENAI,
-      },
-    )
-    .unwrap();
-
-    let (cfg, _) = Config::load(Some(&path)).unwrap();
+    let original = crate::TEST_GATEWAY;
+    let routes = [ProviderRoute {
+      source_provider_id: "openai".into(),
+      gateway_provider_id: "openai".into(),
+      account_id: "opencode-openai".into(),
+      profile: "old-openai".into(),
+      base_url: "http://127.0.0.1:4141/old-openai/v1".into(),
+      transfer_source_auth: false,
+    }];
+    let accounts = [sample_account("opencode-openai", "openai")];
+    let write = AgentProfileWrite {
+      agent: &AgentId::Opencode,
+      profile: Some("old"),
+      mode: RouteMode::Switch,
+      account_source: AgentAccountSource::Agent,
+      provider: None,
+      provider_filter: None,
+      materialized_provider_ids: &[],
+      accounts: &accounts,
+      provider_routes: &routes,
+      default_provider_id: Some("openai"),
+      fallback_provider_id: "openai",
+    };
+    let previous = GatewayProfiles {
+      path: path.clone(),
+      resources: write.generate(&Default::default()).unwrap(),
+    };
+    let linked = previous.render(original, None).unwrap();
+    let renamed = AgentProfileWrite {
+      profile: Some("renamed"),
+      mode: RouteMode::Route,
+      default_provider_id: None,
+      ..write
+    };
+    let generated = GatewayProfiles {
+      path: path.clone(),
+      resources: renamed.generate(&Default::default()).unwrap(),
+    };
+    std::fs::write(&path, generated.render(&linked, Some(&previous)).unwrap()).unwrap();
+    let (cfg, _) = Gateway::load(Some(&path)).unwrap();
     assert!(cfg.agents.is_empty());
     assert!(cfg.profiles.contains_key("renamed"));
     assert!(!cfg.profiles.contains_key("old"));
@@ -4583,7 +4537,7 @@ accounts = ["opencode-openai"]
     let codex_auth_path = agent_home.join(".codex/auth.json");
     std::fs::create_dir_all(codex_auth_path.parent().unwrap()).unwrap();
     std::fs::create_dir_all(gateway_config_path.parent().unwrap()).unwrap();
-    std::fs::write(&gateway_config_path, "[server]\nport = 4141\n").unwrap();
+    std::fs::write(&gateway_config_path, crate::TEST_GATEWAY).unwrap();
     std::fs::write(&codex_auth_path, "opaque local credential data").unwrap();
 
     let error = plan_reconcile_with_gateway_auth_path(
@@ -4614,7 +4568,7 @@ accounts = ["opencode-openai"]
     let gateway_config_path = dir.path().join("gateway/config.toml");
     let gateway_auth_path = dir.path().join("gateway/auth.yaml");
     std::fs::create_dir_all(gateway_config_path.parent().unwrap()).unwrap();
-    std::fs::write(&gateway_config_path, "[server]\nport = 4141\n").unwrap();
+    std::fs::write(&gateway_config_path, crate::TEST_GATEWAY).unwrap();
 
     let error = plan_reconcile_with_gateway_auth_path(
       ReconcileRequest {
@@ -4646,7 +4600,11 @@ accounts = ["opencode-openai"]
     let opencode_auth_path = agent_home.join(".local/share/opencode/auth.json");
     std::fs::create_dir_all(gateway_config_path.parent().unwrap()).unwrap();
     std::fs::create_dir_all(opencode_auth_path.parent().unwrap()).unwrap();
-    std::fs::write(&gateway_config_path, "[api_key]\nenabled = true\n").unwrap();
+    std::fs::write(
+      &gateway_config_path,
+      crate::TEST_GATEWAY.replace("client_auth = \"none\"", "client_auth = \"local_keys\""),
+    )
+    .unwrap();
     std::fs::write(&gateway_auth_path, "opaque gateway credential data").unwrap();
     std::fs::write(&opencode_auth_path, "opaque local credential data").unwrap();
 
@@ -4672,7 +4630,7 @@ accounts = ["opencode-openai"]
       )
       .unwrap_err();
 
-      assert!(error.to_string().contains("[api_key].enabled = true"));
+      assert!(error.to_string().contains("client_auth = 'local_keys'"));
       assert!(error.to_string().contains("agent credentials"));
     }
     assert_eq!(
@@ -4694,11 +4652,8 @@ accounts = ["opencode-openai"]
     let opencode_auth_path = agent_home.join(".local/share/opencode/auth.json");
     std::fs::create_dir_all(gateway_config_path.parent().unwrap()).unwrap();
     std::fs::create_dir_all(opencode_auth_path.parent().unwrap()).unwrap();
-    let root_config = r#"
-[agents.opencode]
-mode = "route"
-sync = true
-"#;
+    let root_config = crate::TEST_GATEWAY;
+    crate::write_binding(&gateway_config_path, "opencode", "agent");
     std::fs::write(&gateway_config_path, root_config).unwrap();
     std::fs::write(&opencode_auth_path, "opaque local credential data").unwrap();
     // An agent-to-main transition is rejected from the existing config
@@ -4740,12 +4695,8 @@ sync = true
     let opencode_auth_path = agent_home.join(".local/share/opencode/auth.json");
     std::fs::create_dir_all(gateway_config_path.parent().unwrap()).unwrap();
     std::fs::create_dir_all(opencode_auth_path.parent().unwrap()).unwrap();
-    let root_config = r#"
-[agents.opencode]
-account_source = "main"
-mode = "route"
-sync = true
-"#;
+    let root_config = crate::TEST_GATEWAY;
+    crate::write_binding(&gateway_config_path, "opencode", "main");
     std::fs::write(&gateway_config_path, root_config).unwrap();
     std::fs::write(&opencode_auth_path, "opaque local credential data").unwrap();
     std::fs::write(&gateway_auth_path, "opaque gateway credential data").unwrap();
@@ -4783,11 +4734,8 @@ sync = true
     let gateway_config_path = dir.path().join("gateway/config.toml");
     let gateway_auth_path = dir.path().join("gateway/auth.yaml");
     std::fs::create_dir_all(gateway_config_path.parent().unwrap()).unwrap();
-    let root_config = r#"
-[agents.opencode]
-mode = "route"
-sync = true
-"#;
+    let root_config = crate::TEST_GATEWAY;
+    crate::write_binding(&gateway_config_path, "opencode", "agent");
     std::fs::write(&gateway_config_path, root_config).unwrap();
     let mut store = AuthStore::load(Some(&gateway_auth_path), Some(&gateway_config_path)).unwrap();
     store.upsert(annotate_imported_account(
@@ -4826,7 +4774,7 @@ sync = true
   }
 
   #[test]
-  fn apply_reconcile_rejects_a_fragment_added_after_planning() {
+  fn apply_reconcile_rejects_a_primary_edit_after_planning() {
     let dir = tempfile::tempdir().unwrap();
     let agent_home = dir.path().join("home");
     let gateway_config_path = dir.path().join("gateway/config.toml");
@@ -4835,7 +4783,7 @@ sync = true
     let opencode_config_path = agent_home.join(".config/opencode/opencode.json");
     std::fs::create_dir_all(gateway_config_path.parent().unwrap()).unwrap();
     std::fs::create_dir_all(opencode_config_path.parent().unwrap()).unwrap();
-    std::fs::write(&gateway_config_path, "[server]\nport = 4141\n").unwrap();
+    std::fs::write(&gateway_config_path, crate::TEST_GATEWAY).unwrap();
     std::fs::write(&opencode_config_path, "{}\n").unwrap();
     let mut store = AuthStore::load(Some(&gateway_auth_path), Some(&gateway_config_path)).unwrap();
     let mut account = sample_account("main-openai", tokn_core::provider::ID_OPENAI);
@@ -4857,19 +4805,10 @@ sync = true
       gateway_auth_path,
     )
     .unwrap();
-    let added_fragment = tokn_config::paths::agent_config_fragment_path(&gateway_config_path, "codex-cli");
-    std::fs::create_dir_all(added_fragment.parent().unwrap()).unwrap();
-    std::fs::write(
-      &added_fragment,
-      r#"
-[agents.codex-cli]
-mode = "route"
-"#,
-    )
-    .unwrap();
+    std::fs::write(&gateway_config_path, format!("{}\n# edited\n", crate::TEST_GATEWAY)).unwrap();
 
     let error = apply_reconcile_to_manifest_path(plan, manifest_path.clone()).unwrap_err();
-    assert!(error.to_string().contains("config sources changed"));
+    assert!(error.to_string().contains("changed after the agent migration plan"));
     assert!(!manifest_path.exists());
     assert_eq!(std::fs::read_to_string(opencode_config_path).unwrap(), "{}\n");
   }
@@ -4886,7 +4825,7 @@ mode = "route"
     std::fs::create_dir_all(gateway_config_path.parent().unwrap()).unwrap();
     std::fs::create_dir_all(opencode_config_path.parent().unwrap()).unwrap();
     std::fs::create_dir_all(opencode_auth_path.parent().unwrap()).unwrap();
-    std::fs::write(&gateway_config_path, "[server]\nport = 4141\n").unwrap();
+    std::fs::write(&gateway_config_path, crate::TEST_GATEWAY).unwrap();
     std::fs::write(&gateway_auth_path, "version: 1\naccounts: []\n").unwrap();
     std::fs::write(&opencode_config_path, "{}\n").unwrap();
     std::fs::write(
@@ -4935,7 +4874,7 @@ mode = "route"
     std::fs::create_dir_all(gateway_config_path.parent().unwrap()).unwrap();
     std::fs::create_dir_all(opencode_config_path.parent().unwrap()).unwrap();
     std::fs::create_dir_all(opencode_auth_path.parent().unwrap()).unwrap();
-    let gateway_config = "[server]\nhost = \"127.0.0.1\"\nport = 4141\n";
+    let gateway_config = crate::TEST_GATEWAY;
     let opencode_config = "{\n  // user config\n}\n";
     std::fs::write(&gateway_config_path, gateway_config).unwrap();
     std::fs::write(&opencode_config_path, opencode_config).unwrap();
@@ -4994,7 +4933,7 @@ mode = "route"
     std::fs::create_dir_all(gateway_config_path.parent().unwrap()).unwrap();
     std::fs::create_dir_all(opencode_config_path.parent().unwrap()).unwrap();
     std::fs::create_dir_all(opencode_auth_path.parent().unwrap()).unwrap();
-    let gateway_config = "[server]\nhost = \"127.0.0.1\"\nport = 4141\n";
+    let gateway_config = crate::TEST_GATEWAY;
     let opencode_config = "{\n  // user config\n}\n";
     std::fs::write(&gateway_config_path, gateway_config).unwrap();
     let root_auth = b"version: 1\naccounts: []\n";
@@ -5021,9 +4960,10 @@ mode = "route"
     )
     .unwrap();
     first_plan.timestamp = "20260714T020104Z".into();
-    apply_reconcile_to_manifest_path(first_plan, first_manifest_path).unwrap();
+    apply_reconcile_to_manifest_path(first_plan, first_manifest_path.clone()).unwrap();
+    let gateway_config = std::fs::read_to_string(&gateway_config_path).unwrap();
 
-    let sync_plan = plan_reconcile_with_gateway_auth_path(
+    let sync_plan = plan_reconcile_with_gateway_auth_path_and_manifest(
       ReconcileRequest {
         agent: AgentId::Opencode,
         profile: None,
@@ -5035,6 +4975,8 @@ mode = "route"
         agent_home: Some(agent_home),
       },
       gateway_auth_path.clone(),
+      Some(first_manifest_path.clone()),
+      Some(&manifest::read_manifest(&first_manifest_path).unwrap()),
     )
     .unwrap();
     assert_eq!(sync_plan.imported_accounts.len(), 1);
@@ -5112,18 +5054,8 @@ mode = "route"
       .to_string(),
     )
     .unwrap();
-    std::fs::write(
-      &gateway_config_path,
-      r#"[server]
-host = "127.0.0.1"
-port = 4141
-
-[agents.opencode]
-mode = "route"
-sync = true
-"#,
-    )
-    .unwrap();
+    std::fs::write(&gateway_config_path, crate::TEST_GATEWAY).unwrap();
+    crate::write_binding(&gateway_config_path, "opencode", "agent");
     manifest::write_manifest(
       &first_manifest_path,
       &MigrationManifest {
@@ -5140,6 +5072,7 @@ sync = true
         previous_manifest: None,
         unlinked: false,
         credentials_handoff_complete: false,
+        gateway_profiles: None,
         agent_config_change: None,
         imported_account_ids: Vec::new(),
         files: vec![FileBackup {
@@ -5192,6 +5125,7 @@ sync = true
 
   #[test]
   fn validate_profile_name_rejects_empty_and_path_like_names() {
+    assert!(validate_profile_name("default").is_err());
     assert!(validate_profile_name("").is_err());
     assert!(validate_profile_name("   ").is_err());
     assert!(validate_profile_name("agent/profile").is_err());
@@ -5214,7 +5148,7 @@ sync = true
     )
     .unwrap();
 
-    let (cfg, _) = Config::load(Some(&path)).unwrap();
+    let (cfg, _) = Gateway::load(Some(&path)).unwrap();
     assert!(cfg.agents.is_empty());
     let profile = cfg.profiles.get("opencode").unwrap();
     assert_eq!(profile.agent_id, Some(AgentId::Opencode));
@@ -5242,7 +5176,7 @@ sync = true
     )
     .unwrap();
 
-    let (cfg, _) = Config::load(Some(&path)).unwrap();
+    let (cfg, _) = Gateway::load(Some(&path)).unwrap();
     assert!(cfg.agents.is_empty());
     let profile = cfg.profiles.get("codex").unwrap();
     assert_eq!(profile.agent_id, Some(AgentId::CodexCli));
@@ -5257,9 +5191,10 @@ sync = true
   fn provider_route_profiles_reject_unowned_name_collisions() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
-    let original = r#"[profiles.opencode-openai]
-providers = ["anthropic"]
-"#;
+    let original = &format!(
+      "{}\n[profiles.opencode-openai]\nroute = \"default\"\naccount_pool = {{}}\n",
+      crate::TEST_GATEWAY
+    )[..];
     std::fs::write(&path, original).unwrap();
     let account = sample_account("opencode-openai", tokn_core::provider::ID_OPENAI);
     let routes = [ProviderRoute {
@@ -5282,13 +5217,13 @@ providers = ["anthropic"]
     )
     .unwrap_err();
 
-    assert!(error.to_string().contains("does not match the route owned by opencode"));
+    assert!(error.to_string().contains("profiles.opencode-openai already exists"));
     assert_eq!(std::fs::read_to_string(path).unwrap(), original);
   }
 
   #[test]
   fn provider_route_profiles_reject_same_owner_with_different_allowlists() {
-    let mut cfg = Config::default();
+    let mut cfg = Gateway::default();
     cfg.profiles.insert(
       "opencode-openai".into(),
       tokn_config::ProfileConfig {
@@ -5315,7 +5250,7 @@ providers = ["anthropic"]
 
   #[test]
   fn fresh_binding_rejects_a_same_owner_base_profile_collision() {
-    let mut cfg = Config::default();
+    let mut cfg = Gateway::default();
     cfg.profiles.insert(
       "shared".into(),
       tokn_config::ProfileConfig {
@@ -5338,9 +5273,10 @@ providers = ["anthropic"]
   fn base_profile_rejects_unowned_name_collisions() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
-    let original = r#"[profiles.shared]
-providers = ["anthropic"]
-"#;
+    let original = &format!(
+      "{}\n[profiles.shared]\nroute = \"default\"\naccount_pool = {{}}\n",
+      crate::TEST_GATEWAY
+    )[..];
     std::fs::write(&path, original).unwrap();
 
     let error = upsert_profiles(
@@ -5354,7 +5290,7 @@ providers = ["anthropic"]
     )
     .unwrap_err();
 
-    assert!(error.to_string().contains("profile 'shared' already exists"));
+    assert!(error.to_string().contains("profiles.shared already exists"));
     assert_eq!(std::fs::read_to_string(path).unwrap(), original);
   }
 
@@ -5364,12 +5300,20 @@ providers = ["anthropic"]
     let path = dir.path().join("config.toml");
     std::fs::write(
       &path,
-      r#"[agents.opencode]
-profile = "shared"
-
+      format!(
+        r#"{}
 [profiles.shared]
-providers = ["anthropic"]
+route = "shared"
+account_pool = {{}}
+[routes.shared]
+kind = "managed"
+providers = ["openai"]
+provider = {{kind = "any"}}
+model = {{kind = "capability"}}
+operation = "translate_compatible"
 "#,
+        crate::TEST_GATEWAY
+      ),
     )
     .unwrap();
 
@@ -5384,11 +5328,11 @@ providers = ["anthropic"]
     )
     .unwrap();
 
-    let (config, _) = Config::load(Some(&path)).unwrap();
+    let (config, _) = Gateway::load(Some(&path)).unwrap();
     assert!(config.agents.is_empty());
     assert_eq!(
       config.profiles["shared"].providers.as_deref(),
-      Some(&["anthropic".into()][..])
+      Some(&["openai".into()][..])
     );
     assert_eq!(config.profiles["opencode"].agent_id, Some(AgentId::Opencode));
   }
@@ -5413,12 +5357,12 @@ providers = ["anthropic"]
     )
     .unwrap();
 
-    let (cfg, _) = Config::load(Some(&path)).unwrap();
+    let (cfg, _) = Gateway::load(Some(&path)).unwrap();
     assert!(cfg.agents.is_empty());
     assert_eq!(cfg.profiles["opencode"].mode, Some(RouteMode::Switch));
     assert_eq!(
       cfg.profiles["opencode"].accounts.as_deref(),
-      Some(&["opencode-openai".to_string(), "opencode-codex".to_string()][..])
+      Some(&["opencode-codex".to_string(), "opencode-openai".to_string()][..])
     );
     assert_eq!(
       cfg
@@ -5465,7 +5409,7 @@ providers = ["anthropic"]
     let agent_auth_path = agent_home.join(".local/share/opencode/auth.json");
     std::fs::create_dir_all(gateway_config_path.parent().unwrap()).unwrap();
     std::fs::create_dir_all(agent_auth_path.parent().unwrap()).unwrap();
-    std::fs::write(&gateway_config_path, "[server]\nport = 4141\n").unwrap();
+    std::fs::write(&gateway_config_path, crate::TEST_GATEWAY).unwrap();
 
     let mut store = AuthStore::load(Some(&gateway_auth_path), None).unwrap();
     store
@@ -5530,7 +5474,7 @@ providers = ["anthropic"]
     let agent_auth_path = agent_home.join(".local/share/opencode/auth.json");
     std::fs::create_dir_all(gateway_config_path.parent().unwrap()).unwrap();
     std::fs::create_dir_all(agent_auth_path.parent().unwrap()).unwrap();
-    std::fs::write(&gateway_config_path, "[server]\nport = 4141\n").unwrap();
+    std::fs::write(&gateway_config_path, crate::TEST_GATEWAY).unwrap();
 
     let mut store = AuthStore::load(Some(&gateway_auth_path), None).unwrap();
     store
@@ -5650,8 +5594,8 @@ providers = ["anthropic"]
     let gateway_config_path = dir.path().join("gateway/config.toml");
     let gateway_auth_path = dir.path().join("gateway/auth.yaml");
     let gateway_auth_shard_path = dir.path().join("gateway/auth.d/opencode.yaml");
-    let gateway_config_fragment_path =
-      tokn_config::paths::agent_config_fragment_path(&gateway_config_path, AgentId::Opencode.as_str());
+    std::fs::create_dir_all(gateway_config_path.parent().unwrap()).unwrap();
+    std::fs::write(&gateway_config_path, crate::TEST_GATEWAY).unwrap();
     let agent_config_path = dir.path().join("agent/config.json");
     let source_auth_path = dir.path().join("source-auth.json");
     let manifest_path = dir.path().join("manifest.json");
@@ -5668,9 +5612,8 @@ providers = ["anthropic"]
       agent: AgentId::Opencode,
       timestamp: "20260604T153012Z".into(),
       gateway_config_path: gateway_config_path.clone(),
-      gateway_config_fragment_path: gateway_config_fragment_path.clone(),
+      gateway_edit: sample_gateway_edit(&gateway_config_path),
       agent_config_path: crate::agent_config_path(&gateway_config_path),
-      migrates_legacy_agent_config: false,
       gateway_auth_path: gateway_auth_path.clone(),
       gateway_auth_shard_path: Some(gateway_auth_shard_path.clone()),
       gateway_config_snapshot: config_snapshot(&gateway_config_path),
@@ -5688,7 +5631,6 @@ providers = ["anthropic"]
       provider: None,
       default_provider_id: None,
       provider_filter: None,
-      published_provider_ids: Vec::new(),
       providers_without_models: Vec::new(),
       target_base_url: "http://127.0.0.1:4141/opencode/v1".into(),
       credential_routes: Vec::new(),
@@ -5707,8 +5649,11 @@ providers = ["anthropic"]
     let report = apply_reconcile_to_manifest_path(plan, manifest_path.clone()).unwrap();
 
     assert_eq!(report.manifest_path, manifest_path);
-    assert!(!gateway_config_path.exists());
-    assert!(gateway_config_fragment_path.exists());
+    assert!(!gateway_config_path.with_extension("d").exists());
+    assert!(tokn_config::v2::load_raw(&gateway_config_path)
+      .unwrap()
+      .profiles
+      .contains_key("opencode"));
     assert!(!gateway_auth_path.exists());
     assert!(gateway_auth_shard_path.exists());
     assert_eq!(
@@ -5725,10 +5670,7 @@ providers = ["anthropic"]
       manifest.gateway_auth_shard_path.as_deref(),
       Some(gateway_auth_shard_path.as_path())
     );
-    assert!(report
-      .files
-      .iter()
-      .any(|file| file.original == gateway_config_fragment_path));
+    assert!(manifest.gateway_profiles.as_ref().unwrap().matches_disk());
     let change = manifest.agent_config_change.as_ref().unwrap();
     assert_eq!(change.path, crate::agent_config_path(&gateway_config_path));
     assert!(change.applied);
@@ -5743,8 +5685,8 @@ providers = ["anthropic"]
     let gateway_config_path = dir.path().join("gateway/config.toml");
     let gateway_auth_path = dir.path().join("gateway/auth.yaml");
     let gateway_auth_shard_path = dir.path().join("gateway/auth.d/opencode.yaml");
-    let gateway_config_fragment_path =
-      tokn_config::paths::agent_config_fragment_path(&gateway_config_path, AgentId::Opencode.as_str());
+    std::fs::create_dir_all(gateway_config_path.parent().unwrap()).unwrap();
+    std::fs::write(&gateway_config_path, crate::TEST_GATEWAY).unwrap();
     let edit_path = dir.path().join("agent/config.json");
     let manifest_path = dir.path().join("manifest.json");
     std::fs::write(dir.path().join("agent"), "not a directory").unwrap();
@@ -5754,9 +5696,8 @@ providers = ["anthropic"]
       agent: AgentId::Opencode,
       timestamp: "20260604T153012Z".into(),
       gateway_config_path: gateway_config_path.clone(),
-      gateway_config_fragment_path: gateway_config_fragment_path.clone(),
+      gateway_edit: sample_gateway_edit(&gateway_config_path),
       agent_config_path: crate::agent_config_path(&gateway_config_path),
-      migrates_legacy_agent_config: false,
       gateway_auth_path,
       gateway_auth_shard_path: Some(gateway_auth_shard_path),
       gateway_config_snapshot: config_snapshot(&gateway_config_path),
@@ -5774,7 +5715,6 @@ providers = ["anthropic"]
       provider: None,
       default_provider_id: None,
       provider_filter: None,
-      published_provider_ids: Vec::new(),
       providers_without_models: Vec::new(),
       target_base_url: "http://127.0.0.1:4141/opencode/v1".into(),
       credential_routes: Vec::new(),
@@ -5796,24 +5736,22 @@ providers = ["anthropic"]
     let manifest: MigrationManifest = serde_json::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
     assert!(!manifest.completed);
     assert!(manifest.files.iter().any(|file| file.original == edit_path));
-    assert!(manifest
-      .files
-      .iter()
-      .find(|file| file.original == gateway_config_fragment_path)
-      .is_some_and(|file| file.applied_sha256.is_some()));
-
-    std::fs::write(&gateway_config_fragment_path, "[user_correction]\nenabled = true\n").unwrap();
+    assert!(manifest.gateway_profiles.as_ref().unwrap().matches_disk());
+    let edited = std::fs::read_to_string(&gateway_config_path)
+      .unwrap()
+      .replace("opencode-openai", "manually-edited");
+    std::fs::write(&gateway_config_path, &edited).unwrap();
     let unlink_error = unlink(UnlinkRequest {
       agent: AgentId::Opencode,
       backup_id: Some(manifest_path.display().to_string()),
     })
     .unwrap_err();
 
-    assert!(unlink_error.to_string().contains("changed after the link or sync"));
-    assert_eq!(
-      std::fs::read_to_string(gateway_config_fragment_path).unwrap(),
-      "[user_correction]\nenabled = true\n"
+    assert!(
+      unlink_error.to_string().contains("changed after linking"),
+      "{unlink_error:#}"
     );
+    assert_eq!(std::fs::read_to_string(gateway_config_path).unwrap(), edited);
   }
 
   #[test]
@@ -5851,6 +5789,7 @@ providers = ["anthropic"]
       previous_manifest: None,
       unlinked: false,
       credentials_handoff_complete: false,
+      gateway_profiles: None,
       agent_config_change: None,
       imported_account_ids: vec!["opencode-openai".into()],
       files: vec![
@@ -5923,6 +5862,7 @@ providers = ["anthropic"]
       previous_manifest: None,
       unlinked: false,
       credentials_handoff_complete: false,
+      gateway_profiles: None,
       agent_config_change: None,
       imported_account_ids: vec!["opencode-openai".into()],
       files: Vec::new(),
@@ -6051,6 +5991,7 @@ providers = ["anthropic"]
       previous_manifest: None,
       unlinked: false,
       credentials_handoff_complete: true,
+      gateway_profiles: None,
       agent_config_change: None,
       imported_account_ids: Vec::new(),
       files: vec![FileBackup {
@@ -6149,7 +6090,7 @@ providers = ["anthropic"]
     std::fs::create_dir_all(opencode_config_path.parent().unwrap()).unwrap();
     std::fs::create_dir_all(opencode_auth_path.parent().unwrap()).unwrap();
 
-    let root_config = "[server]\nhost = \"127.0.0.1\"\nport = 4141\n";
+    let root_config = crate::TEST_GATEWAY;
     let root_auth = b"version: 1\naccounts: []\n";
     let original_opencode_config = "{\n  // user config\n  \"mcp\": {}\n}\n";
     let original_opencode_auth = serde_json::json!({
@@ -6241,7 +6182,7 @@ providers = ["anthropic"]
     std::fs::create_dir_all(gateway_config_path.parent().unwrap()).unwrap();
     std::fs::create_dir_all(opencode_config_path.parent().unwrap()).unwrap();
     std::fs::create_dir_all(opencode_auth_path.parent().unwrap()).unwrap();
-    std::fs::write(&gateway_config_path, "[server]\nhost = \"127.0.0.1\"\nport = 4141\n").unwrap();
+    std::fs::write(&gateway_config_path, crate::TEST_GATEWAY).unwrap();
     std::fs::write(
       &opencode_config_path,
       "{\n  // Existing user config.\n  \"mcp\": {}\n}\n",
@@ -6280,8 +6221,7 @@ providers = ["anthropic"]
       .get("openai")
       .is_none());
     let linked_shard = std::fs::read(&gateway_auth_shard_path).unwrap();
-    let fragment_path = tokn_config::paths::agent_config_fragment_path(&gateway_config_path, "opencode");
-    let linked_fragment = std::fs::read(&fragment_path).unwrap();
+    let linked_config = std::fs::read(&gateway_config_path).unwrap();
     let mut edited = crate::jsonc::read_jsonc(&opencode_config_path).unwrap();
     edited["theme"] = Value::String("user-theme".into());
     std::fs::write(&opencode_config_path, serde_json::to_vec_pretty(&edited).unwrap()).unwrap();
@@ -6302,7 +6242,7 @@ providers = ["anthropic"]
     assert_eq!(std::fs::read(&opencode_config_path).unwrap(), edited_config);
     assert_eq!(std::fs::read(&opencode_auth_path).unwrap(), linked_auth);
     assert_eq!(std::fs::read(&gateway_auth_shard_path).unwrap(), linked_shard);
-    assert_eq!(std::fs::read(&fragment_path).unwrap(), linked_fragment);
+    assert_eq!(std::fs::read(&gateway_config_path).unwrap(), linked_config);
     let manifest = manifest::read_manifest(&manifest_path).unwrap();
     assert!(!manifest.credentials_handoff_complete);
     assert!(!manifest.unlinked);
@@ -6317,7 +6257,7 @@ providers = ["anthropic"]
     let manifest_path = dir.path().join("opencode-main-link.json");
     let opencode_config_path = agent_home.join(".config/opencode/opencode.jsonc");
     std::fs::create_dir_all(gateway_config_path.parent().unwrap()).unwrap();
-    std::fs::write(&gateway_config_path, "[server]\nhost = \"127.0.0.1\"\nport = 4141\n").unwrap();
+    std::fs::write(&gateway_config_path, crate::TEST_GATEWAY).unwrap();
     save_main_accounts(
       &gateway_auth_path,
       &gateway_config_path,
@@ -6342,8 +6282,7 @@ providers = ["anthropic"]
     apply_reconcile_to_manifest_path(plan, manifest_path.clone()).unwrap();
 
     assert!(opencode_config_path.exists());
-    let fragment_path = tokn_config::paths::agent_config_fragment_path(&gateway_config_path, "opencode");
-    let linked_fragment = std::fs::read(&fragment_path).unwrap();
+    let linked_config = std::fs::read(&gateway_config_path).unwrap();
     let mut edited = crate::jsonc::read_jsonc(&opencode_config_path).unwrap();
     edited["theme"] = Value::String("user-theme".into());
     std::fs::write(&opencode_config_path, serde_json::to_vec_pretty(&edited).unwrap()).unwrap();
@@ -6362,7 +6301,7 @@ providers = ["anthropic"]
     );
     assert!(message.contains("rollback would overwrite"));
     assert_eq!(std::fs::read(&opencode_config_path).unwrap(), edited_config);
-    assert_eq!(std::fs::read(&fragment_path).unwrap(), linked_fragment);
+    assert_eq!(std::fs::read(&gateway_config_path).unwrap(), linked_config);
     let manifest = manifest::read_manifest(&manifest_path).unwrap();
     assert!(manifest.files.iter().all(|file| file.applied_sha256.is_some()));
     assert!(!manifest.unlinked);
@@ -6393,6 +6332,7 @@ providers = ["anthropic"]
       previous_manifest: None,
       unlinked: false,
       credentials_handoff_complete: true,
+      gateway_profiles: None,
       agent_config_change: None,
       imported_account_ids: Vec::new(),
       files: vec![FileBackup {
@@ -6451,6 +6391,7 @@ providers = ["anthropic"]
       previous_manifest: None,
       unlinked: false,
       credentials_handoff_complete: false,
+      gateway_profiles: None,
       agent_config_change: None,
       imported_account_ids: vec!["opencode-openai".into()],
       files: Vec::new(),
@@ -6471,9 +6412,8 @@ providers = ["anthropic"]
       agent: AgentId::Opencode,
       timestamp: "20260714T020103Z".into(),
       gateway_config_path: gateway_config_path.clone(),
-      gateway_config_fragment_path: dir.path().join("gateway/config.d/opencode.toml"),
+      gateway_edit: sample_gateway_edit(&gateway_config_path),
       agent_config_path: crate::agent_config_path(&gateway_config_path),
-      migrates_legacy_agent_config: false,
       gateway_auth_path,
       gateway_auth_shard_path: None,
       gateway_config_snapshot: config_snapshot(&gateway_config_path),
@@ -6491,7 +6431,6 @@ providers = ["anthropic"]
       provider: None,
       default_provider_id: None,
       provider_filter: None,
-      published_provider_ids: Vec::new(),
       providers_without_models: Vec::new(),
       target_base_url: "http://127.0.0.1:4141/opencode/v1".into(),
       credential_routes: Vec::new(),
@@ -6522,16 +6461,7 @@ providers = ["anthropic"]
     std::fs::create_dir_all(opencode_auth_path.parent().unwrap()).unwrap();
     std::fs::create_dir_all(gateway_config_path.parent().unwrap()).unwrap();
 
-    let original_gateway_config = r#"[server]
-host = "127.0.0.1"
-port = 4141
-
-[profiles.existing]
-providers = ["openai"]
-
-[profiles.opencode-user]
-providers = ["anthropic"]
-"#;
+    let original_gateway_config = &format!("{0}\n[profiles.existing]\nroute = \"default\"\naccount_pool = {{}}\n\n[profiles.opencode-user]\nroute = \"default\"\naccount_pool = {{}}\n",crate::TEST_GATEWAY)[..];
     let original_opencode_config = r#"{
   // Preserve the user's global model choice.
   "model": "openai/gpt-5",
@@ -6604,7 +6534,7 @@ providers = ["anthropic"]
       .unwrap()
       .contains("Preserve the user's global model choice"));
 
-    let (linked_gateway_config, _) = Config::load(Some(&gateway_config_path)).unwrap();
+    let (linked_gateway_config, _) = Gateway::load(Some(&gateway_config_path)).unwrap();
     assert!(linked_gateway_config.profiles.contains_key("opencode-user"));
     assert!(!linked_gateway_config.profiles.contains_key("opencode-openai"));
     assert!(!linked_gateway_config.profiles.contains_key("opencode-github-copilot"));
@@ -6635,9 +6565,14 @@ providers = ["anthropic"]
     copilot.access_token_expires_at = Some(222);
     store.save().unwrap();
 
-    let mut second_plan = plan_reconcile_with_gateway_auth_path(request(), gateway_auth_path.clone()).unwrap();
+    let mut second_plan = plan_reconcile_with_gateway_auth_path_and_manifest(
+      request(),
+      gateway_auth_path.clone(),
+      Some(first_manifest_path.clone()),
+      Some(&manifest::read_manifest(&first_manifest_path).unwrap()),
+    )
+    .unwrap();
     second_plan.timestamp = "20260604T153013Z".into();
-    second_plan.previous_manifest = Some(first_manifest_path.clone());
     assert_eq!(second_plan.imported_accounts.len(), 2);
     assert!(second_plan.imported_accounts.iter().all(|account| account.enabled));
     assert!(second_plan
@@ -6749,6 +6684,7 @@ providers = ["anthropic"]
       previous_manifest,
       unlinked: false,
       credentials_handoff_complete: false,
+      gateway_profiles: None,
       agent_config_change: None,
       imported_account_ids,
       files: Vec::new(),
@@ -6851,6 +6787,7 @@ providers = ["anthropic"]
       previous_manifest: None,
       unlinked: false,
       credentials_handoff_complete: false,
+      gateway_profiles: None,
       agent_config_change: None,
       imported_account_ids: vec!["opencode-openai".into()],
       files: Vec::new(),
@@ -6910,6 +6847,7 @@ providers = ["anthropic"]
       previous_manifest: None,
       unlinked: false,
       credentials_handoff_complete: true,
+      gateway_profiles: None,
       agent_config_change: None,
       imported_account_ids: vec!["opencode-openai".into()],
       files: Vec::new(),
@@ -6954,6 +6892,7 @@ providers = ["anthropic"]
       previous_manifest: None,
       unlinked: false,
       credentials_handoff_complete: true,
+      gateway_profiles: None,
       agent_config_change: Some(AgentConfigChange {
         path: agent_config_path.clone(),
         before: None,
@@ -7001,6 +6940,7 @@ providers = ["anthropic"]
       previous_manifest: None,
       unlinked: false,
       credentials_handoff_complete: true,
+      gateway_profiles: None,
       agent_config_change: Some(AgentConfigChange {
         path: agent_config_path.clone(),
         before: None,
@@ -7055,6 +6995,7 @@ providers = ["anthropic"]
       previous_manifest: None,
       unlinked: false,
       credentials_handoff_complete: true,
+      gateway_profiles: None,
       agent_config_change: Some(AgentConfigChange {
         path: agent_config_path.clone(),
         before: None,
@@ -7103,6 +7044,7 @@ providers = ["anthropic"]
       previous_manifest: None,
       unlinked: false,
       credentials_handoff_complete: false,
+      gateway_profiles: None,
       agent_config_change: None,
       imported_account_ids: vec!["codex-cli-codex".into()],
       files: vec![FileBackup {
@@ -7149,6 +7091,7 @@ providers = ["anthropic"]
       previous_manifest: None,
       unlinked: false,
       credentials_handoff_complete: true,
+      gateway_profiles: None,
       agent_config_change: None,
       imported_account_ids: Vec::new(),
       files: vec![FileBackup {
@@ -7201,6 +7144,7 @@ providers = ["anthropic"]
       previous_manifest: None,
       unlinked: false,
       credentials_handoff_complete: true,
+      gateway_profiles: None,
       agent_config_change: None,
       imported_account_ids: Vec::new(),
       files: vec![FileBackup {
@@ -7249,6 +7193,7 @@ providers = ["anthropic"]
       previous_manifest: None,
       unlinked: false,
       credentials_handoff_complete: true,
+      gateway_profiles: None,
       agent_config_change: None,
       imported_account_ids: Vec::new(),
       files: vec![FileBackup {
@@ -7328,6 +7273,7 @@ providers = ["anthropic"]
       previous_manifest: None,
       unlinked: false,
       credentials_handoff_complete: false,
+      gateway_profiles: None,
       agent_config_change: None,
       imported_account_ids: vec!["opencode-openai".into()],
       files: vec![FileBackup {
@@ -7368,6 +7314,7 @@ providers = ["anthropic"]
       previous_manifest: None,
       unlinked: false,
       credentials_handoff_complete: false,
+      gateway_profiles: None,
       agent_config_change: None,
       imported_account_ids: vec!["codex-cli-codex".into()],
       files: Vec::new(),

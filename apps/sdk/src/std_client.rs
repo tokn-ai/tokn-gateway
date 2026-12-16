@@ -8,7 +8,6 @@ use tokn_core::util::http::HttpClientOptions;
 use tokn_requests::session::Error as SessionError;
 use tokn_requests::v2::adapters::{into_standard_response, ReqwestExchange, StandardEvents, TokioRuntime};
 use tokn_requests::v2::{HttpClients, PreparedExecution};
-use tokn_router_legacy_config::v2::{account_destination_warnings, V2ExecutionProjection};
 
 use crate::client::Snapshot;
 use crate::response::RawResponse;
@@ -26,8 +25,7 @@ pub struct ClientBuilder {
 }
 
 impl ClientBuilder {
-  /// Load native v2 or legacy configuration. Legacy input is projected in memory
-  /// before constructing the shared client runtime; listeners are not started.
+  /// Load a v2 document for execution without starting its listeners.
   pub fn config_path(mut self, path: impl Into<PathBuf>) -> Self {
     self.config_path = Some(path.into());
     self
@@ -151,11 +149,15 @@ impl ResponseAdapter for StdPlatform {
 }
 
 fn load_snapshot(source: &Source) -> Result<Snapshot<HttpClients>> {
-  let config_path = match &source.config_path {
-    Some(path) => path.clone(),
-    None => tokn_config::paths::config_path().map_err(|source| Error::LoadConfig { source })?,
-  };
-  let input = tokn_config::load_execution_input(&config_path).map_err(|source| Error::LoadConfig { source })?;
+  let config_path =
+    tokn_config::resolve_config_path(source.config_path.as_deref()).map_err(|source| Error::LoadConfig { source })?;
+  let (rules, service) = v2::load_execution_config(&config_path)
+    .map_err(|source| Error::LoadConfig {
+      source: tokn_config::Error::V2 {
+        source: Box::new(source),
+      },
+    })?
+    .into_parts();
   let auth_path = match &source.auth_path {
     Some(path) => path.clone(),
     None => default_auth_path().map_err(|source| Error::LoadCredentials {
@@ -167,38 +169,20 @@ fn load_snapshot(source: &Source) -> Result<Snapshot<HttpClients>> {
     path: auth_path.clone(),
     source,
   })?;
-  let projection =
-    V2ExecutionProjection::from_input(input, credentials.accounts).map_err(|source| Error::ProjectConfig {
-      path: config_path.clone(),
-      source: Box::new(source),
-    })?;
-  let profile_aliases = projection.profile_aliases().clone();
-  let (raw, accounts, mut config_warnings) = projection.into_parts();
-  let (rules, service) = v2::compile_execution_config(&raw, &config_path)
-    .map_err(|source| Error::LoadConfig {
-      source: tokn_config::Error::V2 {
-        source: Box::new(source),
-      },
-    })?
-    .into_parts();
+  let accounts = credentials.accounts;
   let prepared = PreparedExecution::new(rules, &accounts).map_err(|source| Error::BuildEngine { source })?;
-  config_warnings.extend(account_destination_warnings(&accounts, |name| {
+  let config_warnings = v2::account_destination_warnings(&accounts, |name| {
     let id = tokn_policy::ProviderId::new(name).ok()?;
     Some(prepared.providers().target(&id)?.base_url().as_str())
-  }));
+  });
   let execution = prepared.into_execution();
   let pool =
     HttpClients::build(&service.outbound().to_http_client_options()).map_err(|source| Error::BuildEngine { source })?;
-  let default_profile = source
-    .profile
-    .as_deref()
-    .map(|name| profile_aliases.get(name).map(String::as_str).unwrap_or(name).to_owned())
-    .unwrap_or_else(|| DEFAULT_PROFILE.to_owned());
+  let default_profile = source.profile.clone().unwrap_or_else(|| DEFAULT_PROFILE.to_owned());
   let snapshot = Snapshot {
     execution,
     pool,
     default_profile,
-    profile_aliases,
     files: Some(FileMetadata {
       config_path,
       auth_path,

@@ -94,7 +94,7 @@ pub async fn read_storage_summary() -> Result<tokn_viewer::StorageSummary, Strin
 #[tauri::command]
 pub async fn read_recent_requests() -> Result<Vec<tokn_viewer::RecentRequest>, String> {
   blocking(|| {
-    let dir = config::load()?.persistence().resolve_paths()?.requests_dir;
+    let dir = config::load()?.service().persistence().resolve_paths()?.requests_dir;
     Ok(tokn_viewer::recent_requests(&dir, 50)?)
   })
   .await

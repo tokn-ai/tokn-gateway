@@ -1,9 +1,8 @@
 use super::*;
 use reqwest::{Client, StatusCode};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpStream;
 use tokio::sync::watch;
 use tokn_gateway::events::EventObservers;
-use tokn_gateway::runtime::RuntimeConfig;
 
 pub(super) async fn serve_fixture(
   compiled: tokn_config::v2::CompiledConfig,
@@ -48,15 +47,6 @@ pub(super) async fn reload_config(client: &Client, address: std::net::SocketAddr
 pub(super) fn unused_loopback_addr() -> std::net::SocketAddr {
   let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
   listener.local_addr().unwrap()
-}
-
-// Legacy projection enables model refresh. Keep those requests on loopback
-// while allowing the passthrough test to reach its local upstream.
-pub(super) async fn isolate_legacy_outbound(legacy: &mut Config) -> TcpListener {
-  let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
-  legacy.proxy.url = Some(format!("http://{}", proxy.local_addr().unwrap()));
-  legacy.proxy.no_proxy = vec!["127.0.0.1".into()];
-  proxy
 }
 
 pub(super) async fn wait_for_listener(addr: std::net::SocketAddr) {

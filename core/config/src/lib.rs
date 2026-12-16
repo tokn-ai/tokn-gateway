@@ -11,11 +11,7 @@ pub mod error;
 #[cfg(feature = "std")]
 mod file_identity;
 #[cfg(feature = "std")]
-pub mod files;
-#[cfg(feature = "std")]
 pub mod paths;
-#[cfg(feature = "std")]
-mod schema;
 #[cfg(feature = "std")]
 mod standard;
 pub mod v2;

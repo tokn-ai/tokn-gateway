@@ -1,10 +1,8 @@
-use crate::files::load_config_overlays;
 use crate::model_score_pattern_error;
-use crate::{error, file_identity, paths, schema, v2};
+use crate::{error, file_identity, paths, v2};
 
 pub use error::{Error, GuardedEditError, GuardedEditResult, Result};
 pub use file_identity::FileIdentity;
-pub use schema::ConfigSchema;
 pub use tokn_core::account::{Account, AccountConfig, AccountState, AccountTier, AuthType};
 pub use tokn_core::AgentId;
 
@@ -272,34 +270,24 @@ fn replace_contents_if_unchanged_locked(
   commit_staged_atomic_write_guarded(path, error_path, staged, expected)
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+/// In-memory settings for the programmatic router and account pool APIs.
+/// File-backed applications use [v2::CompiledConfig].
+#[derive(Debug, Clone, Default)]
 pub struct Config {
-  #[serde(default)]
   pub api_key: ApiKeyConfig,
-  #[serde(default)]
   pub server: ServerConfig,
-  #[serde(default)]
   pub pool: PoolConfig,
-  #[serde(default, alias = "usage")]
   pub db: DbConfig,
-  #[serde(default)]
   pub proxy: ProxyConfig,
-  #[serde(default)]
   pub proxy_mode: ProxyModeConfig,
-  #[serde(default)]
   pub logging: LoggingConfig,
-  #[serde(default)]
   pub defaults: DefaultsConfig,
-  #[serde(default)]
   pub agents: BTreeMap<String, AgentConfig>,
-  #[serde(default)]
   pub profiles: BTreeMap<String, ProfileConfig>,
-  #[serde(default)]
   pub model_families: Vec<ModelFamily>,
   /// Sparse provider scores keyed by an exact model ID or trailing-`*` prefix.
   /// Higher scores are preferred; providers omitted from all matching rules
   /// retain the neutral score zero.
-  #[serde(default)]
   pub model_scores: BTreeMap<String, BTreeMap<String, i32>>,
 }
 
@@ -309,90 +297,6 @@ pub struct ApiKeyConfig {
   /// Passthrough traffic always preserves client credentials and bypasses this check.
   #[serde(default)]
   pub enabled: bool,
-}
-
-/// Source files that contributed to an effective configuration.
-///
-/// Agent migration uses this to ensure no source changed between planning and
-/// applying a reversible link operation.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ConfigSources {
-  pub root: PathBuf,
-  pub fragment_dir: PathBuf,
-  pub fragments: Vec<PathBuf>,
-}
-
-/// An effective configuration together with its source files.
-#[derive(Debug, Clone)]
-pub struct LoadedConfig {
-  pub config: Config,
-  pub sources: ConfigSources,
-}
-
-/// Decoded configuration input for the shared execution compiler.
-///
-/// Gateway admission settings are not validated at this boundary. Legacy
-/// inputs include their sorted overlays and must be projected to version 2;
-/// native version 2 inputs use the execution compiler directly.
-#[derive(Debug, Clone)]
-pub enum ExecutionConfigInput {
-  Legacy {
-    loaded: LoadedConfig,
-    inline_accounts: Vec<AccountConfig>,
-  },
-  V2(v2::RawConfig),
-}
-
-/// A validated configuration loaded through the common schema dispatcher.
-///
-/// Callers that only need effective settings should use this type instead of
-/// selecting [`Config::load`] or [`v2::load_config`] themselves. Operations
-/// that edit a document may still require a schema-specific API so its syntax
-/// and comments can be preserved.
-#[derive(Debug, Clone)]
-pub enum SchemaConfig {
-  Legacy(Box<LoadedConfig>),
-  V2 {
-    config: Box<v2::CompiledConfig>,
-    path: PathBuf,
-  },
-}
-
-impl SchemaConfig {
-  pub const fn schema(&self) -> ConfigSchema {
-    match self {
-      Self::Legacy(_) => ConfigSchema::Legacy,
-      Self::V2 { .. } => ConfigSchema::V2,
-    }
-  }
-
-  pub fn path(&self) -> &Path {
-    match self {
-      Self::Legacy(loaded) => &loaded.sources.root,
-      Self::V2 { path, .. } => path,
-    }
-  }
-
-  pub fn legacy(&self) -> Option<&Config> {
-    match self {
-      Self::Legacy(loaded) => Some(&loaded.config),
-      Self::V2 { .. } => None,
-    }
-  }
-
-  pub fn v2(&self) -> Option<&v2::CompiledConfig> {
-    match self {
-      Self::Legacy(_) => None,
-      Self::V2 { config, .. } => Some(config),
-    }
-  }
-
-  pub fn persistence(&self) -> PersistenceConfig<'_> {
-    match self {
-      Self::Legacy(loaded) => PersistenceConfig::Legacy(&loaded.config.db),
-      Self::V2 { config, .. } => PersistenceConfig::V2(config.service().persistence()),
-    }
-  }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -507,14 +411,6 @@ pub struct AgentConfig {
   pub source_providers: Option<Vec<String>>,
   #[serde(default, skip_serializing_if = "is_false")]
   pub sync: bool,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-struct ConfigRaw {
-  #[serde(flatten)]
-  config: Config,
-  #[serde(default)]
-  copilot: Option<toml::Table>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -728,50 +624,6 @@ impl DbConfig {
   }
 }
 
-/// Schema-neutral access to effective persistence settings.
-#[derive(Clone, Copy)]
-pub enum PersistenceConfig<'a> {
-  Legacy(&'a DbConfig),
-  V2(&'a v2::PersistencePlan),
-}
-
-impl<'a> PersistenceConfig<'a> {
-  pub fn resolve_paths(self) -> Result<tokn_core::db::DbPaths> {
-    match self {
-      Self::Legacy(config) => config.resolve_paths(),
-      Self::V2(config) => {
-        let paths = config.resolve_paths()?;
-        Ok(tokn_core::db::DbPaths {
-          usage_db: paths.usage_db,
-          sessions_db: paths.sessions_db,
-          requests_dir: paths.requests_dir,
-        })
-      }
-    }
-  }
-
-  pub fn archive_extension(self) -> Option<&'a str> {
-    match self {
-      Self::Legacy(config) => config.archive_extension.as_deref(),
-      Self::V2(config) => config.archive_extension(),
-    }
-  }
-
-  pub fn archive_after_days(self) -> i64 {
-    match self {
-      Self::Legacy(_) => v2::DEFAULT_ARCHIVE_AFTER_DAYS as i64,
-      Self::V2(config) => config.archive_after_days(),
-    }
-  }
-
-  pub fn prune_after_days(self) -> i64 {
-    match self {
-      Self::Legacy(_) => v2::DEFAULT_PRUNE_AFTER_DAYS as i64,
-      Self::V2(config) => config.prune_after_days(),
-    }
-  }
-}
-
 fn default_true() -> bool {
   true
 }
@@ -932,30 +784,56 @@ pub enum LogTarget {
   Both,
 }
 
+impl AgentConfig {
+  pub fn validate(&self, name: &str) -> Result<()> {
+    validate_profile_name(name)?;
+    if let Some(profile) = self.profile.as_deref() {
+      validate_profile_name(profile)?;
+    }
+    validate_provider_id(&format!("agents.{name}.provider"), self.provider.as_deref())?;
+    validate_providers(
+      &format!("agents.{name}.provider_filter"),
+      self.provider_filter.as_deref(),
+    )?;
+    validate_providers(
+      &format!("agents.{name}.source_providers"),
+      self.source_providers.as_deref(),
+    )?;
+    if self.provider.is_some() {
+      let mode = self.mode.unwrap_or(RouteMode::Route);
+      if self.account_source != AgentAccountSource::Main || !mode.is_verbatim() {
+        return error::InvalidAccountSnafu {
+          id: format!("agents.{name}.provider"),
+          message: String::from(
+            "provider is only valid with account_source = \"main\" and mode = \"passthrough\" or \"switch\"",
+          ),
+        }
+        .fail();
+      }
+      if self.provider_filter.is_some() {
+        return error::InvalidAccountSnafu {
+          id: format!("agents.{name}.provider"),
+          message: String::from("provider and provider_filter are mutually exclusive"),
+        }
+        .fail();
+      }
+    }
+    if self.provider_filter.is_some()
+      && (self.account_source != AgentAccountSource::Main || self.mode.unwrap_or(RouteMode::Route).is_verbatim())
+    {
+      return error::InvalidAccountSnafu {
+        id: format!("agents.{name}.provider_filter"),
+        message: String::from(
+          "provider_filter is only valid with account_source = \"main\" and mode = \"route\", \"fuzzy\", or \"exact\"",
+        ),
+      }
+      .fail();
+    }
+    Ok(())
+  }
+}
+
 impl Config {
-  pub fn load(explicit: Option<&Path>) -> Result<(Self, PathBuf)> {
-    let loaded = Self::load_with_sources(explicit)?;
-    Ok((loaded.config, loaded.sources.root))
-  }
-
-  /// Load the primary configuration without applying `config.d` agent
-  /// overlays. Use this only for commands which deliberately rewrite the
-  /// primary config, such as `config init`.
-  pub fn load_primary(explicit: Option<&Path>) -> Result<(Self, PathBuf)> {
-    let path = resolve_config_path(explicit)?;
-    let document = read_gateway_document(&path)?;
-    let cfg = validated_primary_config(document, &path)?;
-    Ok((cfg, path))
-  }
-
-  /// Load the effective configuration, including sorted supported overlays
-  /// from the matching `config.d` directory.
-  pub fn load_with_sources(explicit: Option<&Path>) -> Result<LoadedConfig> {
-    let path = resolve_config_path(explicit)?;
-    let document = read_gateway_document(&path)?;
-    load_legacy_with_sources(document, &path)
-  }
-
   pub fn validate(&self) -> Result<()> {
     self.server.cors.validate()?;
     self.proxy.validate()?;
@@ -963,67 +841,10 @@ impl Config {
     self.db.validate()?;
     self.validate_execution_defaults()?;
     for (name, agent) in &self.agents {
-      validate_profile_name(name)?;
-      if let Some(profile) = agent.profile.as_deref() {
-        validate_profile_name(profile)?;
-      }
-      validate_provider_id(&format!("agents.{name}.provider"), agent.provider.as_deref())?;
-      validate_providers(
-        &format!("agents.{name}.provider_filter"),
-        agent.provider_filter.as_deref(),
-      )?;
-      validate_providers(
-        &format!("agents.{name}.source_providers"),
-        agent.source_providers.as_deref(),
-      )?;
-      if agent.provider.is_some() {
-        let mode = agent.mode.unwrap_or(RouteMode::Route);
-        if agent.account_source != AgentAccountSource::Main || !mode.is_verbatim() {
-          return error::InvalidAccountSnafu {
-            id: format!("agents.{name}.provider"),
-            message: String::from(
-              "provider is only valid with account_source = \"main\" and mode = \"passthrough\" or \"switch\"",
-            ),
-          }
-          .fail();
-        }
-        if agent.provider_filter.is_some() {
-          return error::InvalidAccountSnafu {
-            id: format!("agents.{name}.provider"),
-            message: String::from("provider and provider_filter are mutually exclusive"),
-          }
-          .fail();
-        }
-      }
-      if agent.provider_filter.is_some()
-        && (agent.account_source != AgentAccountSource::Main || agent.mode.unwrap_or(RouteMode::Route).is_verbatim())
-      {
-        return error::InvalidAccountSnafu {
-          id: format!("agents.{name}.provider_filter"),
-          message: String::from(
-            "provider_filter is only valid with account_source = \"main\" and mode = \"route\", \"fuzzy\", or \"exact\"",
-          ),
-        }
-        .fail();
-      }
+      agent.validate(name)?;
     }
     for (name, profile) in &self.profiles {
       validate_profile_name(name)?;
-      validate_execution_profile(name, profile)?;
-    }
-    Ok(())
-  }
-
-  /// Validate legacy policy and outbound settings for in-process execution.
-  ///
-  /// Listener admission, agent bindings, and HTTP profile-path syntax are
-  /// outside this boundary. Projection and the shared version 2 compiler
-  /// additionally validate whether these policies can be represented.
-  pub fn validate_execution_input(&self) -> Result<()> {
-    self.proxy.validate()?;
-    self.db.validate()?;
-    self.validate_execution_defaults()?;
-    for (name, profile) in &self.profiles {
       validate_execution_profile(name, profile)?;
     }
     Ok(())
@@ -1041,330 +862,80 @@ impl Config {
     validate_account_ids("defaults.accounts", self.defaults.accounts.as_deref())?;
     Ok(())
   }
-
-  pub fn save(&self, path: &Path) -> Result<()> {
-    let lock = lock_config_file(path)?;
-    let locked_path = lock.path();
-    let toml = toml::to_string_pretty(self).context(error::SerializeSnafu)?;
-    write_atomic_locked(locked_path, &toml)?;
-    tracing::debug!(path = %path.display(), "config saved");
-    Ok(())
-  }
-
-  pub fn edit_in_place<F>(path: &Path, f: F) -> Result<()>
-  where
-    F: FnOnce(&mut toml_edit::DocumentMut) -> Result<()>,
-  {
-    Self::edit_in_place_with_contents(path, f).map(drop)
-  }
-
-  /// Edit, validate, and atomically write a config file, returning the exact
-  /// serialized contents passed to the writer.
-  ///
-  /// Callers that maintain conflict-safe post-image checkpoints can hash this
-  /// value without rereading a path that another process may have changed.
-  pub fn edit_in_place_with_contents<F>(path: &Path, f: F) -> Result<String>
-  where
-    F: FnOnce(&mut toml_edit::DocumentMut) -> Result<()>,
-  {
-    edit_document_in_place_with_contents(path, EditSchemaPolicy::LegacyOnly, f)
-  }
-
-  /// Edit, validate, and atomically write a config file guarded by an exact
-  /// preimage, returning the exact serialized contents passed to the writer.
-  ///
-  /// `None` requires the file to remain missing. `Some(bytes)` requires the
-  /// file to be present with those exact bytes. The preimage is checked before
-  /// the edit closure is invoked and again after the replacement is staged.
-  ///
-  /// A missing preimage is installed with create-if-absent semantics. For an
-  /// existing file, this method serializes project config writers, but a
-  /// non-cooperating external editor can still race the final
-  /// check-and-rename window because portable filesystems do not offer
-  /// content-based compare-and-swap.
-  pub fn edit_in_place_with_contents_if_unchanged<F>(
-    path: &Path,
-    expected: Option<&[u8]>,
-    f: F,
-  ) -> GuardedEditResult<String>
-  where
-    F: FnOnce(&mut toml_edit::DocumentMut) -> Result<()>,
-  {
-    let lock = lock_config_file(path)?;
-    let locked_path = lock.path();
-    let expected = ConfigEditPreimage::from_expected(expected);
-    let current = read_optional_config_bytes(locked_path)?;
-    if !expected.matches(current.as_deref()) {
-      return Err(GuardedEditError::Changed {
-        path: path.to_path_buf(),
-      });
-    }
-    let raw = match current {
-      Some(contents) => String::from_utf8(contents).map_err(|source| Error::Read {
-        path: path.to_path_buf(),
-        source: std::io::Error::new(std::io::ErrorKind::InvalidData, source),
-      })?,
-      None => String::new(),
-    };
-    let serialised = Self::serialise_edit(path, raw, f)?;
-    ensure_config_parent(locked_path)?;
-    write_atomic_guarded_locked(locked_path, path, &serialised, expected)?;
-    Ok(serialised)
-  }
-
-  fn serialise_edit<F>(path: &Path, raw: String, f: F) -> Result<String>
-  where
-    F: FnOnce(&mut toml_edit::DocumentMut) -> Result<()>,
-  {
-    serialise_document_edit(path, raw, EditSchemaPolicy::LegacyOnly, f)
-  }
 }
 
-/// Edit a primary configuration document without changing its schema.
+/// Edit, validate, and atomically write a config file guarded by an exact
+/// preimage, returning the exact serialized contents passed to the writer.
 ///
-/// Unlike [`Config::edit_in_place`], this entry point accepts both legacy and
-/// version 2 documents. The detected schema is fixed for the duration of the
-/// edit, and the complete post-image is validated before an atomic write. A
-/// missing file retains the legacy behavior.
-pub fn edit_primary_in_place<F>(path: &Path, f: F) -> Result<()>
-where
-  F: FnOnce(&mut toml_edit::DocumentMut) -> Result<()>,
-{
-  edit_document_in_place_with_contents(path, EditSchemaPolicy::Preserve, f).map(drop)
-}
-
-#[derive(Clone, Copy)]
-enum EditSchemaPolicy {
-  LegacyOnly,
-  Preserve,
-}
-
-fn edit_document_in_place_with_contents<F>(path: &Path, policy: EditSchemaPolicy, f: F) -> Result<String>
+/// `None` requires the file to remain missing. `Some(bytes)` requires the
+/// file to be present with those exact bytes. The preimage is checked before
+/// the edit closure is invoked and again after the replacement is staged.
+///
+/// A missing preimage is installed with create-if-absent semantics. For an
+/// existing file, this method serializes project config writers, but a
+/// non-cooperating external editor can still race the final
+/// check-and-rename window because portable filesystems do not offer
+/// content-based compare-and-swap.
+pub fn edit_primary_if_unchanged<F>(path: &Path, expected: Option<&[u8]>, f: F) -> GuardedEditResult<String>
 where
   F: FnOnce(&mut toml_edit::DocumentMut) -> Result<()>,
 {
   let lock = lock_config_file(path)?;
   let locked_path = lock.path();
-  let raw = if locked_path.exists() {
-    std::fs::read_to_string(locked_path).context(error::ReadSnafu {
+  let expected = ConfigEditPreimage::from_expected(expected);
+  let current = read_optional_config_bytes(locked_path)?;
+  if !expected.matches(current.as_deref()) {
+    return Err(GuardedEditError::Changed {
       path: path.to_path_buf(),
-    })?
-  } else {
-    String::new()
+    });
+  }
+  let raw = match current {
+    Some(contents) => String::from_utf8(contents).map_err(|source| Error::Read {
+      path: path.to_path_buf(),
+      source: std::io::Error::new(std::io::ErrorKind::InvalidData, source),
+    })?,
+    None => String::new(),
   };
-  let serialised = serialise_document_edit(path, raw, policy, f)?;
-  write_config_contents_locked(locked_path, &serialised)?;
+  let serialised = serialise_document_edit(path, &raw, matches!(expected, ConfigEditPreimage::Missing), f)?;
+  ensure_config_parent(locked_path)?;
+  write_atomic_guarded_locked(locked_path, path, &serialised, expected)?;
   Ok(serialised)
 }
 
-fn serialise_document_edit<F>(path: &Path, raw: String, policy: EditSchemaPolicy, f: F) -> Result<String>
+/// Require the native v2 schema marker before reading or modifying an editable document.
+pub fn validate_edit_schema(document: &toml_edit::DocumentMut, path: &Path) -> Result<()> {
+  v2::validate_marker(document.get("schema_version"), toml_edit::Item::as_integer, path)?;
+  Ok(())
+}
+
+/// Validate the source marker before editing, then compile the complete replacement before writing.
+pub fn edit_primary_in_place<F>(path: &Path, f: F) -> Result<()>
 where
   F: FnOnce(&mut toml_edit::DocumentMut) -> Result<()>,
 {
-  let mut document: toml_edit::DocumentMut = raw.parse().context(error::ParseEditSnafu {
-    path: path.to_path_buf(),
-  })?;
-  let schema = detect_edit_config_schema(&document, path)?;
-  if matches!(policy, EditSchemaPolicy::LegacyOnly) {
-    require_legacy_schema(schema, path)?;
-  }
+  let lock = lock_config_file(path)?;
+  let raw = std::fs::read_to_string(lock.path()).context(error::ReadSnafu { path: path.to_owned() })?;
+  let contents = serialise_document_edit(path, &raw, false, f)?;
+  write_config_contents_locked(lock.path(), &contents)
+}
 
+fn serialise_document_edit<F>(path: &Path, raw: &str, creating: bool, f: F) -> Result<String>
+where
+  F: FnOnce(&mut toml_edit::DocumentMut) -> Result<()>,
+{
+  let mut document: toml_edit::DocumentMut = raw.parse().context(error::ParseEditSnafu { path: path.to_owned() })?;
+  if !creating {
+    validate_edit_schema(&document, path)?;
+  }
   f(&mut document)?;
-
-  let edited_schema = detect_edit_config_schema(&document, path)?;
-  match policy {
-    EditSchemaPolicy::LegacyOnly => require_legacy_schema(edited_schema, path)?,
-    EditSchemaPolicy::Preserve => require_unchanged_edit_schema(edited_schema, schema, path)?,
-  }
-  let serialised = document.to_string();
-  validate_edited_config(path, schema, &serialised)?;
-  Ok(serialised)
+  let contents = document.to_string();
+  v2::parse_config(&contents, path)?;
+  Ok(contents)
 }
 
-fn validate_edited_config(path: &Path, schema: ConfigSchema, serialised: &str) -> Result<()> {
-  match schema {
-    ConfigSchema::Legacy => {
-      let cfg: Config = toml::from_str(serialised).context(error::EditValidateSnafu)?;
-      cfg.proxy.validate().map_err(|source| Error::EditValidateSection {
-        section: "[proxy]",
-        source: Box::new(source),
-      })?;
-      cfg.proxy_mode.validate().map_err(|source| Error::EditValidateSection {
-        section: "[proxy_mode]",
-        source: Box::new(source),
-      })?;
-      cfg.db.validate().map_err(|source| Error::EditValidateSection {
-        section: "[db]",
-        source: Box::new(source),
-      })?;
-      validate_model_families(&cfg.model_families).map_err(|source| Error::EditValidateSection {
-        section: "[[model_families]]",
-        source: Box::new(source),
-      })?;
-      cfg.validate().map_err(|source| Error::EditValidateSection {
-        section: "[defaults]/[profiles]",
-        source: Box::new(source),
-      })
-    }
-    ConfigSchema::V2 => v2::parse_config(serialised, path)
-      .map(drop)
-      .map_err(|source| Error::Other {
-        message: format!("validation failed: {source}"),
-      }),
-  }
-}
-
-/// Classify a primary configuration without compiling either schema.
-///
-/// A missing file retains the legacy behavior of loading built-in defaults.
-/// Present files are parsed strictly enough to reject malformed or unsupported
-/// schema markers before a caller chooses a schema-specific loader.
-pub fn detect_config_schema(path: &Path) -> Result<ConfigSchema> {
-  classify_config_document(&read_gateway_document(path)?, path)
-}
-
-fn read_primary_document(path: &Path) -> Result<toml::Value> {
-  let raw = std::fs::read_to_string(path).context(error::ReadSnafu { path })?;
-  toml::from_str(&raw).context(error::ParseSnafu { path })
-}
-
-fn read_gateway_document(path: &Path) -> Result<toml::Value> {
-  match read_primary_document(path) {
-    // An absent gateway config has the same defaults and overlays as an empty legacy file.
-    Err(Error::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
-      Ok(toml::Value::Table(toml::Table::new()))
-    }
-    result => result,
-  }
-}
-
-fn classify_config_document(document: &toml::Value, path: &Path) -> Result<ConfigSchema> {
-  schema::detect_toml(document).map_err(|error| error.at_path(path))
-}
-
-/// Policy and optional inline credentials captured from the same legacy file.
-/// Keep account decoding lazy so a persisted store, even an empty one, can
-/// completely supersede stale inline credentials during a migration preview.
-pub struct LegacyMigrationInput {
-  loaded: LoadedConfig,
-  inline_accounts: Option<toml::Value>,
-}
-
-impl LegacyMigrationInput {
-  pub fn read(path: &Path) -> Result<Self> {
-    let mut document = read_gateway_document(path)?;
-    let inline_accounts = take_inline_accounts(&mut document);
-    let loaded = load_legacy_with_sources(document, path)?;
-    Ok(Self {
-      loaded,
-      inline_accounts,
-    })
-  }
-
-  pub fn into_parts(self, persisted: Option<Vec<AccountConfig>>) -> Result<(LoadedConfig, Vec<AccountConfig>)> {
-    let accounts = match persisted {
-      Some(accounts) => accounts,
-      None => decode_inline_accounts(self.inline_accounts, &self.loaded.sources.root)?,
-    };
-    Ok((self.loaded, accounts))
-  }
-}
-
-fn take_inline_accounts(document: &mut toml::Value) -> Option<toml::Value> {
-  document.as_table_mut()?.remove("accounts")
-}
-
-fn decode_inline_accounts(value: Option<toml::Value>, path: &Path) -> Result<Vec<AccountConfig>> {
-  Ok(
-    value
-      .map(toml::Value::try_into)
-      .transpose()
-      .context(error::ParseSnafu {
-        path: path.to_path_buf(),
-      })?
-      .unwrap_or_default(),
-  )
-}
-
-/// Read configuration for an in-process client without validating listeners.
-///
-/// The primary file must exist. Legacy documents use the same sorted overlays
-/// and ownership rules as [`Config::load_with_sources`]. Legacy execution policy
-/// and outbound settings are validated before projection; listener admission
-/// remains outside this boundary. Inline accounts and legacy policy come from
-/// the same primary document read. Native version 2 documents are strictly
-/// decoded without compiling gateway admission.
-/// No config or credential files are modified.
-pub fn load_execution_input(path: &Path) -> Result<ExecutionConfigInput> {
-  let mut document = read_primary_document(path)?;
-  match classify_config_document(&document, path)? {
-    ConfigSchema::Legacy => {
-      let inline_accounts = decode_inline_accounts(take_inline_accounts(&mut document), path)?;
-      let config = decode_primary_config(document, path)?;
-      let loaded = load_config_overlays(path, config)?;
-      loaded.config.validate_execution_input()?;
-      Ok(ExecutionConfigInput::Legacy {
-        loaded,
-        inline_accounts,
-      })
-    }
-    ConfigSchema::V2 => v2::decode_document(document, path)
-      .map(ExecutionConfigInput::V2)
-      .map_err(|source| Error::V2 {
-        source: Box::new(source),
-      }),
-  }
-}
-
-/// Load and validate either supported configuration schema.
-///
-/// This is the common entry point for schema-neutral consumers. Legacy
-/// documents include their sorted `config.d` overlays; version 2 documents
-/// are fully compiled before they are returned.
-pub fn load_config(explicit: Option<&Path>) -> Result<SchemaConfig> {
-  read_gateway_config(explicit)?.compile()
-}
-
-/// Gateway input captured from one read of the primary and its applicable overlays.
-pub enum GatewayConfigInput {
-  Legacy(Box<LoadedConfig>),
-  V2 { raw: Box<v2::RawConfig>, path: PathBuf },
-}
-
-impl GatewayConfigInput {
-  pub fn compile(self) -> Result<SchemaConfig> {
-    match self {
-      Self::Legacy(loaded) => Ok(SchemaConfig::Legacy(loaded)),
-      Self::V2 { raw, path } => {
-        let config = v2::compile_config(&raw, &path).map_err(|source| Error::V2 {
-          source: Box::new(source),
-        })?;
-        Ok(SchemaConfig::V2 {
-          config: Box::new(config),
-          path,
-        })
-      }
-    }
-  }
-}
-
-pub fn read_gateway_config(explicit: Option<&Path>) -> Result<GatewayConfigInput> {
-  let path = resolve_config_path(explicit)?;
-  let document = read_gateway_document(&path)?;
-  match classify_config_document(&document, &path)? {
-    ConfigSchema::Legacy => Ok(GatewayConfigInput::Legacy(Box::new(load_legacy_with_sources(
-      document, &path,
-    )?))),
-    ConfigSchema::V2 => {
-      let raw = v2::decode_document(document, &path).map_err(|source| Error::V2 {
-        source: Box::new(source),
-      })?;
-      Ok(GatewayConfigInput::V2 {
-        raw: Box::new(raw),
-        path,
-      })
-    }
-  }
+/// Compile the explicit gateway file or the default config.toml.
+pub fn load_config(explicit: Option<&Path>) -> Result<v2::CompiledConfig> {
+  Ok(v2::load_config(&resolve_config_path(explicit)?)?)
 }
 
 fn ensure_config_parent(path: &Path) -> Result<()> {
@@ -1392,88 +963,11 @@ fn read_optional_config_bytes(path: &Path) -> Result<Option<Vec<u8>>> {
   }
 }
 
-fn resolve_config_path(explicit: Option<&Path>) -> Result<PathBuf> {
+pub fn resolve_config_path(explicit: Option<&Path>) -> Result<PathBuf> {
   match explicit {
     Some(path) => Ok(path.to_path_buf()),
     None => paths::config_path(),
   }
-}
-
-fn load_legacy_with_sources(document: toml::Value, path: &Path) -> Result<LoadedConfig> {
-  let cfg = validated_primary_config(document, path)?;
-  let loaded = load_config_overlays(path, cfg)?;
-  loaded.config.validate()?;
-  tracing::debug!(path = %path.display(), fragments = loaded.sources.fragments.len(), "config loaded");
-  Ok(loaded)
-}
-
-pub(crate) fn validated_primary_config(document: toml::Value, path: &Path) -> Result<Config> {
-  let config = decode_primary_config(document, path)?;
-  config.validate()?;
-  Ok(config)
-}
-
-fn decode_primary_config(document: toml::Value, path: &Path) -> Result<Config> {
-  require_legacy_schema(classify_config_document(&document, path)?, path)?;
-  let raw_cfg: ConfigRaw = document.try_into().context(error::ParseSnafu {
-    path: path.to_path_buf(),
-  })?;
-  if raw_cfg.copilot.is_some() {
-    tracing::warn!(
-      "top-level [copilot] config is ignored by the new account schema; move values under [accounts.settings]"
-    );
-  }
-  Ok(raw_cfg.config)
-}
-
-/// Classify an already parsed primary document without reading the file again.
-pub fn detect_edit_config_schema(document: &toml_edit::DocumentMut, path: &Path) -> Result<ConfigSchema> {
-  schema::detect_edit(document).map_err(|error| error.at_path(path))
-}
-
-fn require_legacy_schema(schema: ConfigSchema, path: &Path) -> Result<()> {
-  match schema {
-    ConfigSchema::Legacy => Ok(()),
-    ConfigSchema::V2 => Err(Error::V2ConfigRequiresV2Loader {
-      path: path.to_path_buf(),
-    }),
-  }
-}
-
-fn require_unchanged_edit_schema(actual: ConfigSchema, expected: ConfigSchema, path: &Path) -> Result<()> {
-  if actual == expected {
-    return Ok(());
-  }
-  Err(Error::Other {
-    message: format!(
-      "config `{}` changed schemas during editing; use an explicit migration",
-      path.display()
-    ),
-  })
-}
-
-#[allow(dead_code)] // used by AuthStore validation in a follow-up cycle
-fn validate_account_common(account: &AccountConfig) -> Result<()> {
-  if account.id.trim().is_empty() {
-    return error::InvalidAccountSnafu {
-      id: account.id.clone(),
-      message: "id must be non-empty".to_string(),
-    }
-    .fail();
-  }
-  if account.provider.trim().is_empty() {
-    return error::InvalidAccountSnafu {
-      id: account.id.clone(),
-      message: "provider must be non-empty".to_string(),
-    }
-    .fail();
-  }
-  for name in account.headers.keys() {
-    if !is_token(name) {
-      return error::InvalidHeaderNameSnafu { name: name.clone() }.fail();
-    }
-  }
-  Ok(())
 }
 
 fn validate_execution_profile(name: &str, profile: &ProfileConfig) -> Result<()> {
@@ -1712,6 +1206,14 @@ fn stage_atomic_contents(path: &Path, contents: &[u8]) -> Result<tempfile::Named
 #[cfg(test)]
 mod tests {
   use super::*;
+  const V2_DOC: &str = "# preserved comment\nschema_version = 2\n[listeners.api]\nkind = 'llm_api'\nbind = '127.0.0.1:4141'\nclient_auth = 'none'\n";
+
+  fn set_bind(doc: &mut toml_edit::DocumentMut) {
+    if doc.is_empty() {
+      *doc = V2_DOC.parse().unwrap();
+    }
+    doc["listeners"]["api"]["bind"] = toml_edit::value("127.0.0.1:5151");
+  }
 
   #[test]
   fn invalid_proxy_url_errors_do_not_echo_credentials() {
@@ -1738,346 +1240,6 @@ mod tests {
     assert_eq!(paths::default_requests_dir().unwrap(), home.join("requests"));
     assert_eq!(paths::default_logs_dir().unwrap(), home.join("logs"));
     assert_eq!(paths::default_ca_dir().unwrap(), home.join("ca"));
-  }
-
-  #[test]
-  fn config_schema_detector_classifies_present_and_missing_files() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("config.toml");
-
-    assert_eq!(detect_config_schema(&path).unwrap(), ConfigSchema::Legacy);
-
-    std::fs::write(&path, "[server]\nport = 4141\n").unwrap();
-    assert_eq!(detect_config_schema(&path).unwrap(), ConfigSchema::Legacy);
-
-    std::fs::write(&path, "schema_version = 2\n").unwrap();
-    assert_eq!(detect_config_schema(&path).unwrap(), ConfigSchema::V2);
-
-    std::fs::write(&path, "schema_version = \"2\"\n").unwrap();
-    assert!(matches!(
-      detect_config_schema(&path),
-      Err(Error::InvalidSchemaVersion { path: rejected }) if rejected == path
-    ));
-
-    std::fs::write(&path, "schema_version = 3\n").unwrap();
-    assert!(matches!(
-      detect_config_schema(&path),
-      Err(Error::UnsupportedSchemaVersion { path: rejected, found: 3 }) if rejected == path
-    ));
-  }
-
-  #[test]
-  fn execution_input_requires_a_primary_file_and_strict_schema_markers() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("config.toml");
-    assert!(matches!(
-      load_execution_input(&path),
-      Err(Error::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound
-    ));
-    // The gateway keeps its historical default configuration on a missing file.
-    assert!(load_config(Some(&path)).is_ok());
-
-    std::fs::write(&path, "schema_version = [").unwrap();
-    assert!(matches!(load_execution_input(&path), Err(Error::Parse { .. })));
-    std::fs::write(&path, "schema_version = \"2\"\n").unwrap();
-    assert!(matches!(
-      load_execution_input(&path),
-      Err(Error::InvalidSchemaVersion { .. })
-    ));
-    for marker in [-1, 1, 3] {
-      std::fs::write(&path, format!("schema_version = {marker}\n")).unwrap();
-      assert!(matches!(
-        load_execution_input(&path),
-        Err(Error::UnsupportedSchemaVersion { found, .. }) if found == marker
-      ));
-    }
-  }
-
-  #[test]
-  fn execution_input_decodes_listener_free_v2_without_gateway_compilation() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("config.toml");
-    std::fs::write(&path, "schema_version = 2\n[defaults]\n").unwrap();
-    let ExecutionConfigInput::V2(raw) = load_execution_input(&path).unwrap() else {
-      panic!("expected a native version 2 document");
-    };
-    assert!(v2::compile_execution_config(&raw, &path).is_ok());
-    assert!(load_config(Some(&path)).is_err());
-
-    std::fs::write(
-      &path,
-      "schema_version = 2\n[defaults]\n[listeners.ignored]\nkind = 'llm_api'\nbind = 'listener.invalid:0'\nclient_auth = 'none'\n[listeners.ignored.cors]\nenabled = true\n",
-    )
-    .unwrap();
-    let ExecutionConfigInput::V2(raw) = load_execution_input(&path).unwrap() else {
-      panic!("expected a native version 2 document");
-    };
-    assert!(v2::compile_execution_config(&raw, &path).is_ok());
-    assert!(load_config(Some(&path)).is_err());
-
-    std::fs::write(&path, "schema_version = 2\nunknown_setting = true\n").unwrap();
-    assert!(matches!(load_execution_input(&path), Err(Error::V2 { .. })));
-  }
-
-  #[test]
-  fn execution_input_uses_sorted_legacy_overlays_and_existing_ownership_rules() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("work.toml");
-    let root = "[model_scores.'gpt-*']\nopenai = 1\n[profiles.work]\nagent_id = 'opencode'\nmode = 'route'\n";
-    std::fs::write(&path, root).unwrap();
-    let fragment_dir = paths::config_fragment_dir(&path);
-    std::fs::create_dir(&fragment_dir).unwrap();
-    // Create in reverse lexical order; loading order controls score precedence.
-    let last = fragment_dir.join("z-last.toml");
-    let first = fragment_dir.join("a-first.toml");
-    let agent = fragment_dir.join("opencode.toml");
-    std::fs::write(&last, "[model_scores.'gpt-*']\nopenai = 3\n").unwrap();
-    std::fs::write(&first, "[model_scores.'gpt-*']\nopenai = 2\ndeepseek = 4\n").unwrap();
-    std::fs::write(&agent, "[profiles.work]\nagent_id = 'opencode'\nmode = 'exact'\n").unwrap();
-
-    let ExecutionConfigInput::Legacy { loaded, .. } = load_execution_input(&path).unwrap() else {
-      panic!("expected an effective legacy document");
-    };
-    assert_eq!(loaded.sources.root, path);
-    assert_eq!(loaded.sources.fragments, vec![first, agent.clone(), last]);
-    assert_eq!(loaded.config.model_scores["gpt-*"]["openai"], 3);
-    assert_eq!(loaded.config.model_scores["gpt-*"]["deepseek"], 4);
-    assert_eq!(loaded.config.profiles["work"].mode, Some(RouteMode::Exact));
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), root);
-
-    std::fs::write(&agent, "[profiles.work]\nagent_id = 'codex-cli'\n").unwrap();
-    assert!(load_execution_input(&path).is_err());
-  }
-
-  #[test]
-  fn execution_input_owns_legacy_policy_and_inline_credentials_from_one_primary_read() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("config.toml");
-    std::fs::write(
-      &path,
-      "[defaults]\nmode = 'exact'\naccounts = ['inline']\n[[accounts]]\nid = 'inline'\nprovider = 'openai'\napi_key = 'inline-key'\nbase_url = 'https://upstream.example/v1'\n",
-    )
-    .unwrap();
-    let ExecutionConfigInput::Legacy {
-      loaded,
-      inline_accounts,
-    } = load_execution_input(&path).unwrap()
-    else {
-      panic!("expected legacy policy and inline credentials");
-    };
-    std::fs::remove_file(&path).unwrap();
-    assert_eq!(loaded.config.defaults.mode, RouteMode::Exact);
-    assert_eq!(loaded.config.defaults.accounts.as_deref().unwrap(), ["inline"]);
-    assert_eq!(inline_accounts.len(), 1);
-    assert_eq!(inline_accounts[0].id, "inline");
-    assert_eq!(inline_accounts[0].api_key.as_ref().unwrap().expose(), "inline-key");
-    assert_eq!(
-      inline_accounts[0].base_url.as_deref(),
-      Some("https://upstream.example/v1")
-    );
-
-    std::fs::write(&path, "accounts = 'not an account array'\n").unwrap();
-    assert!(matches!(
-      load_execution_input(&path),
-      Err(Error::Parse { path: rejected, .. }) if rejected == path
-    ));
-    // Gateway configuration loading still leaves legacy credential parsing to
-    // its explicit migration adapter.
-    assert!(Config::load_with_sources(Some(&path)).is_ok());
-  }
-
-  #[test]
-  fn execution_input_omits_legacy_gateway_admission_validation() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("config.toml");
-    for gateway_setting in [
-      "[server.cors]\nenabled = true\n",
-      "[proxy_mode]\nintercept_hosts = ['invalid host']\n",
-      "[profiles.'team/blue']\nmode = 'exact'\n",
-      "[agents.ignored]\nprovider = 'openai'\n",
-    ] {
-      let contents = format!("[server]\nhost = 'listener.invalid'\n{gateway_setting}");
-      std::fs::write(&path, contents).unwrap();
-      let ExecutionConfigInput::Legacy { loaded, .. } = load_execution_input(&path).unwrap() else {
-        panic!("expected a legacy execution input");
-      };
-      assert_eq!(loaded.config.server.host, "listener.invalid");
-      assert!(Config::load_with_sources(Some(&path)).is_err());
-    }
-  }
-
-  #[test]
-  fn execution_input_retains_legacy_policy_and_outbound_validation() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("config.toml");
-    for invalid_setting in [
-      "[proxy]\nurl = 'ftp://localhost'\n",
-      "[[model_families]]\nname = 'unused'\nmembers = []\n",
-      "[model_scores.'gpt*oops']\nopenai = 1\n",
-      "[defaults]\ndefault_provider_id = ' '\n",
-      "[defaults]\nproviders = [' ']\n",
-      "[defaults]\naccounts = [' ']\n",
-      "[[defaults.model_families]]\nname = 'unused'\nmembers = []\n",
-      "[profiles.unused]\ndefault_provider_id = ' ' \n",
-      "[profiles.unused]\nproviders = [' ']\n",
-      "[profiles.unused]\naccounts = [' ']\n",
-      "[[profiles.unused.model_families]]\nname = 'unused'\nmembers = []\n",
-    ] {
-      std::fs::write(&path, invalid_setting).unwrap();
-      assert!(load_execution_input(&path).is_err(), "accepted {invalid_setting:?}");
-    }
-  }
-
-  #[test]
-  fn common_loader_dispatches_legacy_and_v2_configs() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("config.toml");
-
-    std::fs::write(&path, "[server]\nport = 4242\n").unwrap();
-    let legacy = load_config(Some(&path)).unwrap();
-    assert_eq!(legacy.schema(), ConfigSchema::Legacy);
-    assert_eq!(legacy.path(), path);
-    assert_eq!(legacy.legacy().unwrap().server.port, 4242);
-    assert!(legacy.v2().is_none());
-
-    std::fs::write(
-      &path,
-      r#"schema_version = 2
-
-[listeners.local]
-kind = "llm_api"
-bind = "127.0.0.1:4141"
-client_auth = "none"
-"#,
-    )
-    .unwrap();
-    let v2 = load_config(Some(&path)).unwrap();
-    assert_eq!(v2.schema(), ConfigSchema::V2);
-    assert_eq!(v2.path(), path);
-    assert!(v2.legacy().is_none());
-    assert!(v2.v2().is_some());
-  }
-
-  #[test]
-  fn gateway_applies_overlays_to_defaults_but_rejects_invalid_primary_settings() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("config.toml");
-    let fragment = paths::agent_config_fragment_path(&path, "opencode");
-    std::fs::create_dir(fragment.parent().unwrap()).unwrap();
-    std::fs::write(
-      &fragment,
-      "[profiles.work]\nagent_id = 'opencode'\ndefault_provider_id = 'openai'\n",
-    )
-    .unwrap();
-
-    let loaded = load_config(Some(&path)).unwrap();
-    assert_eq!(
-      loaded.legacy().unwrap().profiles["work"].default_provider_id.as_deref(),
-      Some("openai")
-    );
-    assert!(!path.exists());
-
-    // Gateway validation runs before the overlay can replace this profile.
-    std::fs::write(
-      &path,
-      "[profiles.work]\nagent_id = 'opencode'\ndefault_provider_id = ' '\n",
-    )
-    .unwrap();
-    assert!(matches!(load_config(Some(&path)), Err(Error::InvalidAccount { .. })));
-  }
-
-  #[test]
-  fn common_persistence_view_uses_v2_retention_defaults_for_legacy() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("config.toml");
-    let requests_dir = directory.path().join("requests");
-    let serialized_requests_dir = serde_json::to_string(&requests_dir).unwrap();
-    std::fs::write(
-      &path,
-      format!("[db]\nrequests_dir = {serialized_requests_dir}\narchive_extension = \"db.zstd\"\n"),
-    )
-    .unwrap();
-
-    let config = load_config(Some(&path)).unwrap();
-    let persistence = config.persistence();
-    assert_eq!(persistence.resolve_paths().unwrap().requests_dir, requests_dir);
-    assert_eq!(persistence.archive_extension(), Some("db.zstd"));
-    assert_eq!(persistence.archive_after_days(), v2::DEFAULT_ARCHIVE_AFTER_DAYS as i64);
-    assert_eq!(persistence.prune_after_days(), v2::DEFAULT_PRUNE_AFTER_DAYS as i64);
-  }
-
-  #[test]
-  fn legacy_loader_rejects_v2_before_overlapping_profiles_can_default() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("config.toml");
-    std::fs::write(
-      &path,
-      r#"
-schema_version = 2
-
-[profiles.default]
-route = "managed"
-wire_identity = "managed"
-"#,
-    )
-    .unwrap();
-
-    let error = Config::load(Some(&path)).unwrap_err();
-    assert!(matches!(error, Error::V2ConfigRequiresV2Loader { path: rejected } if rejected == path));
-  }
-
-  #[test]
-  fn legacy_loader_rejects_invalid_and_unsupported_schema_markers() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("config.toml");
-
-    std::fs::write(&path, "schema_version = \"2\"\n").unwrap();
-    assert!(matches!(
-      Config::load(Some(&path)),
-      Err(Error::InvalidSchemaVersion { path: rejected }) if rejected == path
-    ));
-
-    std::fs::write(&path, "schema_version = 3\n").unwrap();
-    assert!(matches!(
-      Config::load(Some(&path)),
-      Err(Error::UnsupportedSchemaVersion { path: rejected, found: 3 }) if rejected == path
-    ));
-  }
-
-  #[test]
-  fn legacy_editor_does_not_invoke_edits_for_v2_files() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("config.toml");
-    let contents = "schema_version = 2\n";
-    std::fs::write(&path, contents).unwrap();
-    let invoked = std::cell::Cell::new(false);
-
-    let error = Config::edit_in_place_with_contents(&path, |_| {
-      invoked.set(true);
-      Ok(())
-    })
-    .unwrap_err();
-
-    assert!(matches!(error, Error::V2ConfigRequiresV2Loader { path: rejected } if rejected == path));
-    assert!(!invoked.get());
-    assert_eq!(std::fs::read_to_string(path).unwrap(), contents);
-  }
-
-  #[test]
-  fn legacy_editor_cannot_turn_an_unversioned_file_into_v2() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("config.toml");
-    let contents = "[server]\nport = 4141\n";
-    std::fs::write(&path, contents).unwrap();
-
-    let error = Config::edit_in_place_with_contents(&path, |document| {
-      document["schema_version"] = toml_edit::value(2);
-      Ok(())
-    })
-    .unwrap_err();
-
-    assert!(matches!(error, Error::V2ConfigRequiresV2Loader { path: rejected } if rejected == path));
-    assert_eq!(std::fs::read_to_string(path).unwrap(), contents);
   }
 
   #[test]
@@ -2151,7 +1313,7 @@ client_auth = "none"
     })
     .unwrap_err();
 
-    assert!(error.to_string().contains("explicit migration"));
+    assert!(error.to_string().contains("schema_version = 2"));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), contents);
   }
 
@@ -2160,680 +1322,17 @@ client_auth = "none"
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("config.toml");
 
-    std::fs::write(&path, "schema_version = \"2\"\n").unwrap();
-    let error = edit_primary_in_place(&path, |_| Ok(())).unwrap_err();
-    assert!(matches!(error, Error::InvalidSchemaVersion { path: rejected } if rejected == path));
-
-    std::fs::write(&path, "schema_version = 3\n").unwrap();
-    let error = edit_primary_in_place(&path, |_| Ok(())).unwrap_err();
-    assert!(matches!(
-      error,
-      Error::UnsupportedSchemaVersion { path: rejected, found: 3 } if rejected == path
-    ));
-  }
-
-  #[test]
-  fn schema_aware_editor_preserves_legacy_validation_sections() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("config.toml");
-    let cases = [
-      ("[proxy]\nurl = \"ftp://example.com\"\n", "[proxy]"),
-      (
-        "[proxy_mode]\nintercept_hosts = [\"not a valid host\"]\n",
-        "[proxy_mode]",
-      ),
-      ("[[model_families]]\nname = \"empty\"\n", "[[model_families]]"),
-      ("[defaults]\ndefault_provider_id = \"\"\n", "[defaults]/[profiles]"),
-    ];
-
-    for (contents, expected_section) in cases {
-      std::fs::write(&path, contents).unwrap();
-      let error = edit_primary_in_place(&path, |_| Ok(())).unwrap_err();
-      assert!(matches!(
-        error,
-        Error::EditValidateSection { section, .. } if section == expected_section
-      ));
-      assert_eq!(std::fs::read_to_string(&path).unwrap(), contents);
-    }
-  }
-
-  #[test]
-  fn proxy_mode_defaults_to_route_mode() {
-    assert_eq!(ProxyModeConfig::default().route_mode, RouteMode::Route);
-  }
-
-  #[test]
-  fn api_key_authentication_defaults_to_disabled() {
-    assert!(!Config::default().api_key.enabled);
-  }
-
-  #[test]
-  fn api_key_authentication_can_be_enabled() {
-    let cfg: Config = toml::from_str(
-      r#"
-        [api_key]
-        enabled = true
-      "#,
-    )
-    .expect("config should deserialize");
-
-    assert!(cfg.api_key.enabled);
-  }
-
-  #[test]
-  fn cors_defaults_to_disabled() {
-    let cors = &Config::default().server.cors;
-    assert!(!cors.enabled);
-    assert!(!cors.allow_localhost);
-    assert!(cors.allowed_origins.is_empty());
-  }
-
-  #[test]
-  fn enabled_cors_can_allow_localhost_without_exact_origins() {
-    let cfg: Config = toml::from_str(
-      r#"
-        [server.cors]
-        enabled = true
-        allow_localhost = true
-      "#,
-    )
-    .expect("config should deserialize");
-
-    cfg.validate().unwrap();
-  }
-
-  #[test]
-  fn cors_origins_are_validated_and_canonicalized() {
-    let cfg: Config = toml::from_str(
-      r#"
-        [server.cors]
-        enabled = true
-        allowed_origins = ["https://EXAMPLE.com:443", "http://localhost:3000"]
-      "#,
-    )
-    .expect("config should deserialize");
-
-    cfg.validate().unwrap();
-    assert_eq!(
-      cfg.server.cors.canonical_allowed_origins().unwrap(),
-      BTreeSet::from(["http://localhost:3000".into(), "https://example.com".into()])
-    );
-  }
-
-  #[test]
-  fn enabled_cors_requires_origins() {
-    let cfg: Config = toml::from_str(
-      r#"
-        [server.cors]
-        enabled = true
-      "#,
-    )
-    .expect("config should deserialize");
-
-    assert!(matches!(cfg.validate(), Err(Error::CorsOriginsEmpty)));
-  }
-
-  #[test]
-  fn cors_rejects_urls_instead_of_origins() {
-    let cfg: Config = toml::from_str(
-      r#"
-        [server.cors]
-        enabled = true
-        allowed_origins = ["https://example.com/app"]
-      "#,
-    )
-    .expect("config should deserialize");
-
-    assert!(matches!(cfg.validate(), Err(Error::InvalidCorsOrigin { .. })));
-  }
-
-  #[test]
-  fn proxy_mode_route_mode_deserializes() {
-    let cfg: Config = toml::from_str(
-      r#"
-        [proxy_mode]
-        route_mode = "exact"
-      "#,
-    )
-    .expect("config should deserialize");
-    assert_eq!(cfg.proxy_mode.route_mode, RouteMode::Exact);
-  }
-
-  #[test]
-  fn proxy_mode_provider_modes_deserialize() {
-    let cfg: Config = toml::from_str(
-      r#"
-        [proxy_mode]
-        route_mode = "route"
-
-        [proxy_mode.provider_modes]
-        github-copilot = "passthrough"
-        openai = "switch"
-      "#,
-    )
-    .expect("config should deserialize");
-    assert_eq!(
-      cfg.proxy_mode.provider_modes.get("github-copilot"),
-      Some(&ProxyProviderMode::Passthrough)
-    );
-    assert_eq!(
-      cfg.proxy_mode.provider_modes.get("openai"),
-      Some(&ProxyProviderMode::Switch)
-    );
-  }
-
-  #[test]
-  fn proxy_mode_provider_modes_reject_invalid_mode_value() {
-    let err = toml::from_str::<Config>(
-      r#"
-        [proxy_mode.provider_modes]
-        openai = "route"
-      "#,
-    )
-    .expect_err("invalid provider mode must fail deserialization");
-    assert!(err.to_string().contains("unknown variant"));
-    assert!(err.to_string().contains("route"));
-  }
-
-  #[test]
-  fn profiles_deserialize_request_policy_overrides() {
-    let cfg: Config = toml::from_str(
-      r#"
-        [defaults]
-        mode = "route"
-        default_provider_id = "github-copilot"
-        providers = ["github-copilot"]
-
-        [[defaults.model_families]]
-        name = "sonnet"
-        members = ["claude-sonnet-4"]
-
-        [profiles.work]
-        mode = "fuzzy"
-        agent_id = "codex-cli"
-        default_provider_id = "codex"
-        providers = ["codex"]
-
-        [[profiles.work.model_families]]
-        name = "glm"
-        members = ["glm-4.6"]
-      "#,
-    )
-    .expect("config should deserialize");
-
-    assert_eq!(cfg.defaults.mode, RouteMode::Route);
-    assert_eq!(cfg.defaults.default_provider_id.as_deref(), Some("github-copilot"));
-    assert_eq!(
-      cfg.defaults.providers.as_deref(),
-      Some(&["github-copilot".to_string()][..])
-    );
-    let work = cfg.profiles.get("work").expect("work profile");
-    assert_eq!(work.mode, Some(RouteMode::Fuzzy));
-    assert_eq!(work.agent_id, Some(AgentId::CodexCli));
-    assert_eq!(work.default_provider_id.as_deref(), Some("codex"));
-    assert_eq!(work.providers.as_deref(), Some(&["codex".to_string()][..]));
-    assert_eq!(work.model_families.as_ref().unwrap()[0].name, "glm");
-  }
-
-  #[test]
-  fn agents_deserialize_binding_policy() {
-    let cfg: Config = toml::from_str(
-      r#"
-        [agents.opencode]
-        mode = "switch"
-        profile = "opencode"
-        sync = true
-      "#,
-    )
-    .expect("config should deserialize");
-
-    let agent = cfg.agents.get("opencode").expect("opencode agent");
-    assert_eq!(agent.mode, Some(RouteMode::Switch));
-    assert_eq!(agent.profile.as_deref(), Some("opencode"));
-    assert!(agent.sync);
-    cfg.validate().expect("agent config should validate");
-  }
-
-  #[test]
-  fn agents_preserve_provider_filter_and_legacy_source_providers_separately() {
-    let cfg: Config = toml::from_str(
-      r#"
-        [agents.opencode]
-        account_source = "main"
-        provider_filter = ["openai"]
-        source_providers = ["openai", "deepseek"]
-      "#,
-    )
-    .expect("agent config should deserialize");
-
-    let agent = cfg.agents.get("opencode").expect("opencode agent");
-    assert_eq!(agent.provider_filter.as_deref(), Some(&["openai".to_string()][..]));
-    assert_eq!(
-      agent.source_providers.as_deref(),
-      Some(&["openai".to_string(), "deepseek".to_string()][..])
-    );
-    cfg.validate().expect("provider selections should validate");
-
-    let serialized = toml::to_string_pretty(&cfg).expect("config should serialize");
-    assert!(serialized.contains("provider_filter = ["));
-    assert!(serialized.contains("source_providers = ["));
-  }
-
-  #[test]
-  fn agents_preserve_a_raw_main_provider_as_binding_intent() {
-    let cfg: Config = toml::from_str(
-      r#"
-        [agents.opencode]
-        mode = "switch"
-        account_source = "main"
-        provider = "openai"
-      "#,
-    )
-    .expect("agent config should deserialize");
-
-    let agent = cfg.agents.get("opencode").expect("opencode agent");
-    assert_eq!(agent.provider.as_deref(), Some("openai"));
-    cfg.validate().expect("raw main provider should validate");
-
-    let serialized = toml::to_string_pretty(&cfg).expect("config should serialize");
-    assert!(serialized.contains("provider = \"openai\""));
-  }
-
-  #[test]
-  fn agent_provider_rejects_invalid_topologies_and_provider_filters() {
-    for (config, expected) in [
-      (
-        r#"
-          [agents.opencode]
-          mode = "route"
-          account_source = "main"
-          provider = "openai"
-        "#,
-        "only valid",
-      ),
-      (
-        r#"
-          [agents.opencode]
-          mode = "switch"
-          provider = "openai"
-        "#,
-        "only valid",
-      ),
-      (
-        r#"
-          [agents.opencode]
-          mode = "switch"
-          account_source = "main"
-          provider = "openai"
-          provider_filter = ["openai"]
-        "#,
-        "mutually exclusive",
-      ),
+    for original in [
+      "",
+      "[server]",
+      "schema_version = '2'",
+      "schema_version = 1",
+      "schema_version = 3",
     ] {
-      let cfg: Config = toml::from_str(config).expect("agent config should deserialize before validation");
-      let error = cfg.validate().expect_err("invalid provider topology must fail");
-      assert!(error.to_string().contains("agents.opencode.provider"));
-      assert!(error.to_string().contains(expected));
+      std::fs::write(&path, original).unwrap();
+      assert!(edit_primary_in_place(&path, |_| panic!("invalid input reached editor")).is_err());
+      assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
     }
-  }
-
-  #[test]
-  fn agent_provider_filter_rejects_invalid_topologies() {
-    for config in [
-      r#"
-        [agents.opencode]
-        provider_filter = ["openai"]
-      "#,
-      r#"
-        [agents.opencode]
-        mode = "switch"
-        account_source = "main"
-        provider_filter = ["openai"]
-      "#,
-    ] {
-      let cfg: Config = toml::from_str(config).expect("agent config should deserialize before validation");
-      let error = cfg.validate().expect_err("invalid provider filter topology must fail");
-      assert!(error.to_string().contains("agents.opencode.provider_filter"));
-      assert!(error.to_string().contains("only valid"));
-    }
-  }
-
-  #[test]
-  fn agent_provider_rejects_an_empty_id() {
-    let cfg: Config = toml::from_str(
-      r#"
-        [agents.opencode]
-        mode = "switch"
-        account_source = "main"
-        provider = " "
-      "#,
-    )
-    .expect("agent config should deserialize before validation");
-
-    let error = cfg.validate().expect_err("empty provider must fail");
-    assert!(error.to_string().contains("agents.opencode.provider"));
-    assert!(error.to_string().contains("provider id must be non-empty"));
-  }
-
-  #[test]
-  fn legacy_source_providers_do_not_populate_provider_filter() {
-    let cfg: Config = toml::from_str(
-      r#"
-        [agents.opencode]
-        source_providers = ["openai"]
-      "#,
-    )
-    .expect("legacy agent config should deserialize");
-
-    let agent = cfg.agents.get("opencode").expect("opencode agent");
-    assert_eq!(agent.provider_filter, None);
-    assert_eq!(agent.source_providers.as_deref(), Some(&["openai".to_string()][..]));
-
-    let serialized = toml::to_string_pretty(&cfg).expect("config should serialize");
-    assert!(!serialized.contains("provider_filter"));
-    assert!(serialized.contains("source_providers = ["));
-  }
-
-  #[test]
-  fn agents_validate_provider_filter_at_its_canonical_path() {
-    let cfg: Config = toml::from_str(
-      r#"
-        [agents.opencode]
-        account_source = "main"
-        provider_filter = ["openai", " "]
-      "#,
-    )
-    .expect("agent config should deserialize before validation");
-
-    let err = cfg
-      .validate()
-      .expect_err("provider filter with an empty id must fail validation");
-    let message = err.to_string();
-    assert!(message.contains("agents.opencode.provider_filter"));
-    assert!(message.contains("provider ids must be non-empty"));
-  }
-
-  #[test]
-  fn agents_validate_legacy_source_providers_at_the_legacy_path() {
-    let cfg: Config = toml::from_str(
-      r#"
-        [agents.opencode]
-        source_providers = ["openai", " "]
-      "#,
-    )
-    .expect("legacy agent config should deserialize before validation");
-
-    let err = cfg
-      .validate()
-      .expect_err("legacy source providers with an empty id must fail validation");
-    let message = err.to_string();
-    assert!(message.contains("agents.opencode.source_providers"));
-    assert!(message.contains("provider ids must be non-empty"));
-  }
-
-  #[test]
-  fn profiles_reject_invalid_names() {
-    let cfg: Config = toml::from_str(
-      r#"
-        [profiles."bad/name"]
-        mode = "route"
-      "#,
-    )
-    .expect("config should deserialize before validation");
-    let err = cfg
-      .validate()
-      .expect_err("profile names containing slash must fail validation");
-    assert!(err.to_string().contains("profile name"));
-  }
-
-  #[test]
-  fn provider_filters_reject_empty_ids() {
-    let cfg: Config = toml::from_str(
-      r#"
-        [defaults]
-        providers = ["openai", " "]
-      "#,
-    )
-    .expect("config should deserialize before validation");
-    let err = cfg.validate().expect_err("empty provider ids must fail validation");
-    assert!(err.to_string().contains("provider ids must be non-empty"));
-  }
-
-  #[test]
-  fn default_provider_id_rejects_empty_id() {
-    let cfg: Config = toml::from_str(
-      r#"
-        [defaults]
-        default_provider_id = " "
-      "#,
-    )
-    .expect("config should deserialize before validation");
-    let err = cfg.validate().expect_err("empty default provider id must fail");
-    assert!(err.to_string().contains("provider id must be non-empty"));
-  }
-
-  #[test]
-  fn loads_agent_fragment_without_rewriting_primary_config() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("config.toml");
-    let root_contents = r#"
-[server]
-port = 9911
-
-[agents.opencode]
-profile = "opencode"
-mode = "route"
-
-[profiles.opencode]
-agent_id = "opencode"
-mode = "route"
-providers = ["openai"]
-accounts = ["legacy-opencode"]
-
-[profiles.opencode-legacy]
-agent_id = "opencode"
-mode = "route"
-providers = ["codex"]
-accounts = ["legacy-opencode"]
-
-[profiles.opencode-coding]
-agent_id = "opencode"
-mode = "route"
-providers = ["openai"]
-
-[profiles.coding]
-agent_id = "opencode"
-mode = "route"
-providers = ["openai"]
-"#;
-    std::fs::write(&root, root_contents).unwrap();
-    let fragment = paths::agent_config_fragment_path(&root, "opencode");
-    std::fs::create_dir_all(fragment.parent().unwrap()).unwrap();
-    std::fs::write(
-      &fragment,
-      r#"
-[agents.opencode]
-profile = "opencode"
-mode = "switch"
-account_source = "main"
-sync = true
-
-[profiles.opencode]
-agent_id = "opencode"
-mode = "switch"
-default_provider_id = "openai"
-providers = ["openai"]
-"#,
-    )
-    .unwrap();
-
-    let loaded = Config::load_with_sources(Some(&root)).unwrap();
-    let agent = loaded.config.agents.get("opencode").unwrap();
-    let profile = loaded.config.profiles.get("opencode").unwrap();
-
-    assert_eq!(loaded.config.server.port, 9911);
-    assert_eq!(agent.mode, Some(RouteMode::Switch));
-    assert_eq!(agent.account_source, AgentAccountSource::Main);
-    assert!(agent.sync);
-    assert_eq!(profile.mode, Some(RouteMode::Switch));
-    assert_eq!(profile.default_provider_id.as_deref(), Some("openai"));
-    assert_eq!(profile.accounts, None);
-    assert!(!loaded.config.profiles.contains_key("opencode-legacy"));
-    assert!(loaded.config.profiles.contains_key("opencode-coding"));
-    assert!(loaded.config.profiles.contains_key("coding"));
-    assert_eq!(loaded.sources.fragments, vec![fragment]);
-    assert_eq!(std::fs::read_to_string(&root).unwrap(), root_contents);
-  }
-
-  #[test]
-  fn loads_profile_only_agent_fragment_without_integration_metadata() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("config.toml");
-    std::fs::write(
-      &root,
-      r#"[server]
-port = 9911
-
-[agents.opencode]
-profile = "legacy-opencode"
-sync = true
-
-[profiles.legacy-opencode]
-agent_id = "opencode"
-mode = "route"
-providers = ["openai"]
-"#,
-    )
-    .unwrap();
-    let fragment = paths::agent_config_fragment_path(&root, "opencode");
-    std::fs::create_dir_all(fragment.parent().unwrap()).unwrap();
-    std::fs::write(
-      &fragment,
-      r#"[profiles.opencode]
-agent_id = "opencode"
-mode = "route"
-providers = ["openai"]
-"#,
-    )
-    .unwrap();
-
-    let loaded = Config::load_with_sources(Some(&root)).unwrap();
-
-    assert!(loaded.config.agents.is_empty());
-    assert!(!loaded.config.profiles.contains_key("legacy-opencode"));
-    assert_eq!(loaded.config.profiles["opencode"].agent_id, Some(AgentId::Opencode));
-    assert_eq!(loaded.sources.fragments, vec![fragment]);
-  }
-
-  #[test]
-  fn loads_and_merges_model_score_fragments() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("config.toml");
-    std::fs::write(
-      &root,
-      r#"[model_scores."gpt-5.6-luna"]
-openai = 10
-"#,
-    )
-    .unwrap();
-    let fragment = paths::config_fragment_dir(&root).join("model_scores.toml");
-    std::fs::create_dir_all(fragment.parent().unwrap()).unwrap();
-    std::fs::write(
-      &fragment,
-      r#"[model_scores."gpt-5.6-luna"]
-opencode-go = 100
-
-[model_scores."deepseek-v3.2"]
-deepseek = 50
-"#,
-    )
-    .unwrap();
-
-    let loaded = Config::load_with_sources(Some(&root)).unwrap();
-
-    assert_eq!(loaded.config.model_scores["gpt-5.6-luna"]["openai"], 10);
-    assert_eq!(loaded.config.model_scores["gpt-5.6-luna"]["opencode-go"], 100);
-    assert_eq!(loaded.config.model_scores["deepseek-v3.2"]["deepseek"], 50);
-    assert_eq!(loaded.sources.fragments, vec![fragment]);
-  }
-
-  #[test]
-  fn legacy_model_scores_reject_non_trailing_or_multiple_wildcards() {
-    for pattern in ["*gpt", "gpt-*-mini", "gpt-**"] {
-      let config = format!("[model_scores.\"{pattern}\"]\nopenai = 1\n");
-      let cfg: Config = toml::from_str(&config).unwrap();
-      let error = cfg.validate().unwrap_err();
-      assert!(
-        error.to_string().contains("only one wildcard"),
-        "pattern {pattern} was accepted"
-      );
-    }
-  }
-
-  #[test]
-  fn rejects_fragment_profile_owned_by_another_agent() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("config.toml");
-    std::fs::write(
-      &root,
-      r#"
-[profiles.shared]
-agent_id = "codex-cli"
-mode = "route"
-"#,
-    )
-    .unwrap();
-    let fragment = paths::agent_config_fragment_path(&root, "opencode");
-    std::fs::create_dir_all(fragment.parent().unwrap()).unwrap();
-    std::fs::write(
-      &fragment,
-      r#"
-[agents.opencode]
-profile = "shared"
-
-[profiles.shared]
-agent_id = "opencode"
-mode = "route"
-"#,
-    )
-    .unwrap();
-
-    let err = Config::load(Some(&root)).unwrap_err();
-    assert!(err.to_string().contains("not owned by opencode"));
-  }
-
-  #[test]
-  fn rejects_non_agent_settings_in_a_fragment() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("config.toml");
-    let fragment = paths::agent_config_fragment_path(&root, "opencode");
-    std::fs::create_dir_all(fragment.parent().unwrap()).unwrap();
-    std::fs::write(
-      &fragment,
-      r#"
-[server]
-port = 9000
-
-[agents.opencode]
-profile = "opencode"
-"#,
-    )
-    .unwrap();
-
-    let err = Config::load(Some(&root)).unwrap_err();
-    assert!(err.to_string().contains("parse config"));
-  }
-
-  #[test]
-  fn explicit_config_uses_an_isolated_fragment_directory() {
-    let dir = tempfile::tempdir().unwrap();
-    let primary = dir.path().join("work.toml");
-
-    assert_eq!(paths::config_fragment_dir(&primary), dir.path().join("work.d"));
-    assert_eq!(
-      paths::agent_config_fragment_path(&primary, "opencode"),
-      dir.path().join("work.d/opencode.toml")
-    );
   }
 
   #[test]
@@ -2931,14 +1430,12 @@ profile = "opencode"
     let path = dir.path().join("config.toml");
     let lock = lock_config_file(&path).unwrap();
 
-    let save_error = Config::default().save(&path).unwrap_err();
-    let edit_error = Config::edit_in_place(&path, |_| Ok(())).unwrap_err();
-
-    assert!(matches!(save_error, Error::ConfigLocked { path: locked, .. } if locked == path));
+    let edit_error = edit_primary_in_place(&path, |_| Ok(())).unwrap_err();
     assert!(matches!(edit_error, Error::ConfigLocked { path: locked, .. } if locked == path));
 
     drop(lock);
-    Config::default().save(&path).unwrap();
+    std::fs::write(&path, V2_DOC).unwrap();
+    edit_primary_in_place(&path, |_| Ok(())).unwrap();
   }
 
   #[cfg(unix)]
@@ -2995,7 +1492,7 @@ profile = "opencode"
     std::fs::write(&path, current).unwrap();
     let invoked = std::cell::Cell::new(false);
 
-    let error = Config::edit_in_place_with_contents_if_unchanged(&path, Some(b"[server]\nport = 4141\n"), |_| {
+    let error = edit_primary_if_unchanged(&path, Some(b"[server]\nport = 4141\n"), |_| {
       invoked.set(true);
       Ok(())
     })
@@ -3014,7 +1511,7 @@ profile = "opencode"
     std::fs::write(&path, created).unwrap();
     let invoked = std::cell::Cell::new(false);
 
-    let error = Config::edit_in_place_with_contents_if_unchanged(&path, None, |_| {
+    let error = edit_primary_if_unchanged(&path, None, |_| {
       invoked.set(true);
       Ok(())
     })
@@ -3029,12 +1526,12 @@ profile = "opencode"
   fn guarded_edit_rechecks_the_preimage_after_invoking_edit() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
-    let initial = b"[server]\nport = 4141\n";
+    let initial = V2_DOC.as_bytes();
     let concurrent = b"[server]\nport = 6262\n";
     std::fs::write(&path, initial).unwrap();
 
-    let error = Config::edit_in_place_with_contents_if_unchanged(&path, Some(initial), |doc| {
-      doc["server"]["port"] = toml_edit::value(5151);
+    let error = edit_primary_if_unchanged(&path, Some(initial), |doc| {
+      set_bind(doc);
       std::fs::write(&path, concurrent).unwrap();
       Ok(())
     })
@@ -3048,7 +1545,7 @@ profile = "opencode"
   fn guarded_commit_rechecks_after_staging_without_overwriting_the_target() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
-    let initial = b"[server]\nport = 4141\n";
+    let initial = V2_DOC.as_bytes();
     let concurrent = b"[server]\nport = 6262\n";
     std::fs::write(&path, initial).unwrap();
     let staged = stage_atomic_write(&path, "[server]\nport = 5151\n").unwrap();
@@ -3067,7 +1564,7 @@ profile = "opencode"
   fn guarded_staged_writes_use_distinct_paths_and_reject_stale_preimages() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
-    let initial = b"[server]\nport = 4141\n";
+    let initial = V2_DOC.as_bytes();
     let first = b"[server]\nport = 5151\n";
     let second = b"[server]\nport = 6262\n";
     std::fs::write(&path, initial).unwrap();
@@ -3110,14 +1607,14 @@ profile = "opencode"
     let legacy_staging_path = path.with_extension("toml.tmp");
     std::fs::write(&legacy_staging_path, "sentinel").unwrap();
 
-    Config::edit_in_place_with_contents_if_unchanged(&path, None, |doc| {
-      doc["server"]["port"] = toml_edit::value(5151);
+    edit_primary_if_unchanged(&path, None, |doc| {
+      set_bind(doc);
       Ok(())
     })
     .unwrap();
 
     assert_eq!(std::fs::read_to_string(&legacy_staging_path).unwrap(), "sentinel");
-    assert!(std::fs::read_to_string(&path).unwrap().contains("port = 5151"));
+    assert!(std::fs::read_to_string(&path).unwrap().contains("127.0.0.1:5151"));
   }
 
   #[cfg(unix)]
@@ -3132,8 +1629,8 @@ profile = "opencode"
     std::fs::write(&victim, "do not modify").unwrap();
     symlink(&victim, &legacy_staging_path).unwrap();
 
-    Config::edit_in_place_with_contents_if_unchanged(&path, None, |doc| {
-      doc["server"]["port"] = toml_edit::value(5151);
+    edit_primary_if_unchanged(&path, None, |doc| {
+      set_bind(doc);
       Ok(())
     })
     .unwrap();
@@ -3149,18 +1646,18 @@ profile = "opencode"
   fn guarded_edit_writes_and_returns_exact_contents_when_preimage_matches() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
-    let initial = b"# preserved comment\n[server]\nport = 4141\n";
+    let initial = V2_DOC.as_bytes();
     std::fs::write(&path, initial).unwrap();
 
-    let written = Config::edit_in_place_with_contents_if_unchanged(&path, Some(initial), |doc| {
-      doc["server"]["port"] = toml_edit::value(5151);
+    let written = edit_primary_if_unchanged(&path, Some(initial), |doc| {
+      set_bind(doc);
       Ok(())
     })
     .unwrap();
 
     assert_eq!(std::fs::read_to_string(&path).unwrap(), written);
     assert!(written.contains("# preserved comment"));
-    assert!(written.contains("port = 5151"));
+    assert!(written.contains("127.0.0.1:5151"));
   }
 
   #[test]
@@ -3168,13 +1665,13 @@ profile = "opencode"
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("nested/config.toml");
 
-    let written = Config::edit_in_place_with_contents_if_unchanged(&path, None, |doc| {
-      doc["server"]["port"] = toml_edit::value(5151);
+    let written = edit_primary_if_unchanged(&path, None, |doc| {
+      set_bind(doc);
       Ok(())
     })
     .unwrap();
 
     assert_eq!(std::fs::read_to_string(&path).unwrap(), written);
-    assert!(written.contains("port = 5151"));
+    assert!(written.contains("127.0.0.1:5151"));
   }
 }

@@ -1,16 +1,12 @@
-use crate::cli::config_cmd::RouteModeArg;
-use crate::cli::lan_bootstrap;
-use crate::config::{Config, ProxyConfig};
 use anyhow::{Context, Result};
 use clap::{Args, Subcommand, ValueEnum};
 use std::collections::HashSet;
-use std::net::SocketAddr;
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
-use tokn_config::RouteMode;
+use tokn_policy::{ForwardProxyListenerPlan, ListenerPlan};
 
 const DEFAULT_CLIENT_NO_PROXY: &[&str] = &["localhost", "127.0.0.1", "::1"];
 
@@ -22,8 +18,6 @@ pub struct ProxyArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum ProxyCmd {
-  /// Run the local MITM forward proxy
-  Start(StartArgs),
   /// Print shell environment exports for proxy + CA trust
   Env(EnvArgs),
   /// Enter a shell with proxy + CA env vars set
@@ -40,28 +34,6 @@ pub enum ProxyCmd {
   Pi(AgentProxyArgs),
   /// Inspect or regenerate the local proxy CA
   Ca(CaArgs),
-}
-
-#[derive(Args, Debug, Default)]
-pub struct StartArgs {
-  #[arg(long)]
-  pub host: Option<String>,
-  #[arg(long)]
-  pub port: Option<u16>,
-  #[arg(long, value_enum)]
-  pub route_mode: Option<RouteModeArg>,
-  /// Route intercepted requests directly to the original upstream with the
-  /// client's own credentials.
-  #[arg(long)]
-  pub passthrough: bool,
-  #[arg(long)]
-  pub ca_dir: Option<PathBuf>,
-  /// Allow non-loopback binding (insecure: tunnels and passthrough traffic are unauthenticated).
-  #[arg(long)]
-  pub insecure_allow_remote: bool,
-  /// Skip outbound proxy for this run.
-  #[arg(long)]
-  pub no_proxy: bool,
 }
 
 #[derive(Args, Debug)]
@@ -133,7 +105,6 @@ pub enum Shell {
 
 pub async fn run(cfg_path: Option<PathBuf>, args: ProxyArgs) -> Result<()> {
   match args.cmd {
-    ProxyCmd::Start(args) => start(cfg_path, args).await,
     ProxyCmd::Env(args) => env(cfg_path, args).await,
     ProxyCmd::Shell(args) => shell(cfg_path, args).await,
     ProxyCmd::Run(args) => {
@@ -153,90 +124,6 @@ pub async fn run(cfg_path: Option<PathBuf>, args: ProxyArgs) -> Result<()> {
     ProxyCmd::Pi(args) => agent(cfg_path, AgentKind::Pi, args).await,
     ProxyCmd::Ca(args) => ca(cfg_path, args).await,
   }
-}
-
-#[allow(clippy::result_large_err)]
-async fn start(cfg_path: Option<PathBuf>, args: StartArgs) -> Result<()> {
-  if args.passthrough && args.route_mode.is_some() {
-    anyhow::bail!("--passthrough and --route-mode cannot be used together");
-  }
-  let shutdown = tokn_core::util::shutdown::ShutdownSignal::new().context("install shutdown signal handlers")?;
-  let (mut cfg, resolved_cfg_path) = Config::load(cfg_path.as_deref())?;
-  if args.no_proxy {
-    cfg.proxy = ProxyConfig::default();
-  }
-  let accounts = crate::server_runtime::load_accounts(Some(&resolved_cfg_path))?;
-
-  let host = args.host.unwrap_or_else(|| cfg.proxy_mode.host.clone());
-  let port = args.port.unwrap_or(cfg.proxy_mode.port);
-  let route_mode = args
-    .route_mode
-    .map(Into::into)
-    .or_else(|| args.passthrough.then_some(RouteMode::Passthrough))
-    .unwrap_or(cfg.proxy_mode.route_mode);
-  let ca_dir = args
-    .ca_dir
-    .clone()
-    .map(Ok)
-    .unwrap_or_else(|| cfg.proxy_mode.resolved_ca_dir())?;
-
-  let (events, receiver, handlers, archive_runtime) = crate::server_runtime::build_event_bus(&cfg)?;
-  let _event_thread = tokn_core::event::spawn_event_loop(receiver, handlers);
-  let result = async {
-    let mut state =
-      crate::server_runtime::build_proxy_state_for_route_mode(&cfg, &accounts, events.clone(), route_mode)?;
-    state.access = crate::server_runtime::load_access_store(cfg.api_key.enabled)?;
-    let n = state.pool.len();
-    let addr: SocketAddr = crate::server_runtime::resolve_bind_addr(&host, port, args.insecure_allow_remote)
-      .with_context(|| format!("parse bind addr {host}:{port}"))?;
-
-    let ca = tokn_router::proxy::load_or_generate_ca(&ca_dir, false)?;
-    let ca_fingerprint = ca.fingerprint_sha256();
-    let plain_http_handler = if args.insecure_allow_remote {
-      let bootstrap = lan_bootstrap::BootstrapState::proxy_only(&ca, port)?;
-      Some(lan_bootstrap::proxy_plain_http_handler(bootstrap))
-    } else {
-      None
-    };
-    println!("tokn-router proxy listening on http://{addr}");
-    println!("CA: {} (sha256:{ca_fingerprint})", ca.cert_path().display());
-    println!("Trust this CA, then run: eval \"$(tokn-gateway proxy env)\"");
-    if args.insecure_allow_remote {
-      println!(
-        "LAN proxy bootstrap: {}",
-        lan_bootstrap::display_bootstrap_url(&host, port)
-      );
-    }
-    println!("Route mode: {}", route_mode_name(route_mode));
-    if let Some(url) = &cfg.proxy.url {
-      println!("Outbound proxy: {url}");
-      if !cfg.proxy.no_proxy.is_empty() {
-        println!("Outbound no_proxy: {}", cfg.proxy.no_proxy.join(","));
-      }
-    } else if cfg.proxy.system {
-      println!("Outbound proxy: system");
-    }
-    println!("Accounts: {n}");
-
-    let options = tokn_router::proxy::ProxyOptions {
-      addr,
-      ca_dir,
-      intercept_hosts: cfg.proxy_mode.intercept_hosts.clone(),
-      passthrough_hosts: cfg.proxy_mode.passthrough_hosts.clone(),
-      outbound_proxy: cfg.proxy.to_http_options(),
-      plain_http_handler,
-    };
-
-    tokn_router::proxy::serve(state, options, async {
-      if let Err(error) = shutdown.wait().await {
-        tracing::error!(%error, "shutdown signal handler failed");
-      }
-    })
-    .await
-  }
-  .await;
-  let cleanup = tokn_gateway::finish_events(&events, archive_runtime).await;
-  result.and(cleanup)
 }
 
 async fn env(cfg_path: Option<PathBuf>, args: EnvArgs) -> Result<()> {
@@ -296,22 +183,25 @@ fn run_with_proxy_env(label: &str, env: &ProxyEnv, spec: CommandSpec) -> Result<
 }
 
 async fn ca(cfg_path: Option<PathBuf>, args: CaArgs) -> Result<()> {
-  let (cfg, _) = Config::load(cfg_path.as_deref())?;
-  let ca_dir = cfg.proxy_mode.resolved_ca_dir()?;
+  let config = tokn_config::load_config(cfg_path.as_deref())?;
+  let ca_dir = proxy_listener(&config)?
+    .tls()
+    .context("forward_proxy listener does not configure TLS interception")?
+    .ca_dir();
   match args.cmd {
     CaCmd::Path => {
-      let ca = tokn_router::proxy::load_or_generate_ca(&ca_dir, false)?;
+      let ca = tokn_router::proxy::load_or_generate_ca(ca_dir, false)?;
       println!("{}", ca.cert_path().display());
     }
     CaCmd::Show => {
-      let ca = tokn_router::proxy::load_or_generate_ca(&ca_dir, false)?;
+      let ca = tokn_router::proxy::load_or_generate_ca(ca_dir, false)?;
       println!("cert: {}", ca.cert_path().display());
       println!("bundle: {}", ca.ensure_bundle()?.display());
       println!("key: {}", ca.key_path().display());
       println!("sha256: {}", ca.fingerprint_sha256());
     }
     CaCmd::Regenerate => {
-      let ca = tokn_router::proxy::load_or_generate_ca(&ca_dir, true)?;
+      let ca = tokn_router::proxy::load_or_generate_ca(ca_dir, true)?;
       println!("regenerated CA at {}", ca.cert_path().display());
       println!("sha256: {}", ca.fingerprint_sha256());
     }
@@ -337,27 +227,49 @@ fn print_pwsh(env: &ProxyEnv) {
   }
 }
 
+fn proxy_listener(config: &tokn_config::v2::CompiledConfig) -> Result<&ForwardProxyListenerPlan> {
+  let mut listeners = config
+    .gateway()
+    .listeners()
+    .values()
+    .filter_map(|listener| match listener {
+      ListenerPlan::ForwardProxy(plan) => Some(plan),
+      ListenerPlan::LlmApi(_) => None,
+    });
+  let listener = listeners
+    .next()
+    .context("configure a forward_proxy listener before using this command")?;
+  anyhow::ensure!(
+    listeners.next().is_none(),
+    "multiple forward_proxy listeners configured, expected one"
+  );
+  Ok(listener)
+}
+
 fn resolved_proxy_env(cfg_path: Option<&Path>) -> Result<ProxyEnv> {
-  let (cfg, _) = Config::load(cfg_path)?;
-  let ca_dir = cfg.proxy_mode.resolved_ca_dir()?;
-  let ca = tokn_router::proxy::load_or_generate_ca(&ca_dir, false)?;
-  let proxy_url = format!("http://{}:{}", cfg.proxy_mode.host, cfg.proxy_mode.port);
-  let cert = ca.cert_path().display().to_string();
-  let bundle = ca.ensure_bundle()?.display().to_string();
-  let no_proxy = client_no_proxy_value(&cfg.proxy.no_proxy);
-  Ok(ProxyEnv {
-    vars: vec![
-      ("HTTPS_PROXY".into(), proxy_url.clone()),
-      ("HTTP_PROXY".into(), proxy_url),
-      ("NO_PROXY".into(), no_proxy),
+  let config = tokn_config::load_config(cfg_path)?;
+  let listener = proxy_listener(&config)?;
+  let proxy_url = format!("http://{}", listener.bind());
+  let no_proxy = client_no_proxy_value(config.service().outbound().no_proxy());
+  let mut vars = vec![
+    ("HTTPS_PROXY".into(), proxy_url.clone()),
+    ("HTTP_PROXY".into(), proxy_url),
+    ("NO_PROXY".into(), no_proxy),
+  ];
+  if let Some(tls) = listener.tls() {
+    let ca = tokn_router::proxy::load_or_generate_ca(tls.ca_dir(), false)?;
+    let cert = ca.cert_path().display().to_string();
+    let bundle = ca.ensure_bundle()?.display().to_string();
+    vars.extend([
       ("SSL_CERT_FILE".into(), bundle.clone()),
       ("NODE_EXTRA_CA_CERTS".into(), cert),
       ("CODEX_CA_CERTIFICATE".into(), bundle.clone()),
       ("REQUESTS_CA_BUNDLE".into(), bundle.clone()),
       ("CURL_CA_BUNDLE".into(), bundle.clone()),
       ("GIT_SSL_CAINFO".into(), bundle),
-    ],
-  })
+    ]);
+  }
+  Ok(ProxyEnv { vars })
 }
 
 fn client_no_proxy_value(configured: &[String]) -> String {
@@ -504,16 +416,6 @@ fn apply_shell_arg0(cmd: &mut Command, arg0: Option<&str>) {
 #[cfg(not(unix))]
 fn apply_shell_arg0(_cmd: &mut Command, _arg0: Option<&str>) {}
 
-fn route_mode_name(mode: RouteMode) -> &'static str {
-  match mode {
-    RouteMode::Passthrough => "passthrough",
-    RouteMode::Switch => "switch",
-    RouteMode::Exact => "exact",
-    RouteMode::Route => "route",
-    RouteMode::Fuzzy => "fuzzy",
-  }
-}
-
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -636,17 +538,28 @@ mod tests {
   }
 
   #[test]
-  fn proxy_passthrough_is_start_only() {
-    assert!(Cli::try_parse_from(["tokn-router", "proxy", "--passthrough", "env"]).is_err());
-
-    let cli = Cli::try_parse_from(["tokn-router", "proxy", "start", "--passthrough"]).unwrap();
-    let Cmd::Proxy(proxy) = cli.cmd else {
-      panic!("expected proxy command");
-    };
-    let ProxyCmd::Start(args) = proxy.cmd else {
-      panic!("expected proxy start command");
-    };
-    assert!(args.passthrough);
+  fn proxy_helpers_use_the_configured_listener_without_creating_a_ca_for_tunnels() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("config.toml");
+    std::fs::write(
+      &path,
+      r#"
+schema_version = 2
+[listeners.forward]
+kind = "forward_proxy"
+bind = "[::1]:4188"
+client_auth = "none"
+default_http_action = { kind = "reject" }
+default_connect = "tunnel"
+"#,
+    )
+    .unwrap();
+    let env = resolved_proxy_env(Some(&path)).unwrap();
+    assert!(env.vars.contains(&("HTTP_PROXY".into(), "http://[::1]:4188".into())));
+    assert!(!env.vars.iter().any(|(name, _)| name == "SSL_CERT_FILE"));
+    std::fs::write(&path, "[proxy_mode]").unwrap();
+    assert!(resolved_proxy_env(Some(&path)).is_err());
+    assert!(Cli::try_parse_from(["tokn-gateway", "proxy", "start"]).is_err());
   }
 
   #[test]

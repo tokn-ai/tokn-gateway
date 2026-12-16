@@ -15,7 +15,7 @@ export interface GatewayListener {
   id: string;
   kind: "llm_api" | "forward_proxy";
   address: string;
-  client_auth: "none" | "local_keys" | null;
+  client_auth: "none" | "local_keys";
 }
 export interface GatewayRuntime {
   frontend_pid: number;
@@ -97,9 +97,6 @@ export interface RoutingOverview {
 export interface ConfigDocument {
   config_path: string;
   revision: string;
-  fragment_revision: string;
-  schema: "v2" | "legacy";
-  overlay_paths: string[];
   sections: ConfigSection[];
   overview: RoutingOverview | null;
   overview_error: string | null;
@@ -133,7 +130,7 @@ export interface RoutingSummaryField {
 }
 export interface RoutingProfileSummary {
   id: string;
-  route_id: string | null;
+  route_id: string;
   route_kind: string;
   api_path: string | null;
   source: RoutingSource;

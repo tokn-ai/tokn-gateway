@@ -11,17 +11,10 @@ use tokn_requests::session::{self, ErrorKind};
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
   #[cfg(feature = "std")]
-  #[error("failed to load configuration")]
+  #[error("failed to load configuration: {source}")]
   LoadConfig {
     #[source]
     source: tokn_config::Error,
-  },
-  #[cfg(feature = "std")]
-  #[error("failed to project legacy configuration from {path}")]
-  ProjectConfig {
-    path: PathBuf,
-    #[source]
-    source: Box<tokn_router_legacy_config::v2::V2ProjectionError>,
   },
   #[cfg(feature = "std")]
   #[error("failed to load credentials from {path}")]

@@ -578,39 +578,23 @@ base_url = "http://{upstream_address}/v1"
 }
 
 #[tokio::test]
-async fn projected_v1_also_shuts_down_cleanly_on_sigterm() {
+async fn unversioned_config_is_rejected_before_binding_or_reading_credentials() {
   let home = tempfile::tempdir().unwrap();
   let path = home.path().join("config.toml");
   let address = free_address();
-  let source = format!(
-    r#"
-[server]
-host = "127.0.0.1"
-port = {}
-[logging]
-target = "stderr"
-[db]
-enabled = false
-"#,
-    address.port()
-  );
-  fs::write(&path, source).unwrap();
-  let auth_path = home.path().join(".tokn/router/auth.yaml");
-  let mut auth = tokn_auth::AuthStore::load(Some(&auth_path), None).unwrap();
-  auth.upsert(toml::from_str("id = 'fixture'\nprovider = 'openai'\napi_key = 'not-a-real-key'").unwrap());
-  auth.save().unwrap();
-  let mut frontend = frontend(home.path(), &path);
-  ready_frontend(&mut frontend, address, home.path()).await;
-  let mut child = start(home.path(), &path);
-  ready(&mut child, address, home.path()).await;
-  signal(&child, "-TERM");
-  assert_clean_exit(&mut child, home.path()).await;
-  signal(&frontend, "-TERM");
-  assert!(tokio::time::timeout(WAIT, frontend.wait())
+  let original = format!("[server]\nport = {}\n", address.port());
+  fs::write(&path, &original).unwrap();
+  fs::write(home.path().join("auth.yaml"), "malformed: [").unwrap();
+  let mut child = start_command(home.path(), &path, &["serve"], "stderr.log");
+  assert!(!tokio::time::timeout(WAIT, child.wait())
     .await
     .unwrap()
     .unwrap()
     .success());
+  let report = fs::read_to_string(home.path().join("stderr.log")).unwrap();
+  assert!(report.contains("schema_version = 2"), "{report}");
+  assert_eq!(fs::read_to_string(&path).unwrap(), original);
+  assert!(TcpStream::connect(address).await.is_err());
 }
 
 #[tokio::test]
@@ -919,47 +903,50 @@ impl Drop for IndependentFrontend {
 }
 
 #[tokio::test]
-async fn serve_starts_and_reloads_with_no_primary_config() {
+async fn serve_requires_a_primary_v2_file_and_does_not_bootstrap_one() {
   let home = tempfile::tempdir().unwrap();
   let path = home.path().join(".tokn/router/config.toml");
-  let auth_path = path.with_file_name("auth.yaml");
-  let mut auth = tokn_auth::AuthStore::load(Some(&auth_path), None).unwrap();
-  auth.upsert(toml::from_str("id = 'fixture'\nprovider = 'openai'\napi_key = 'not-a-real-key'").unwrap());
-  auth.save().unwrap();
-  let address = free_address();
-  let command = || {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_tokn-gateway"));
-    command
+  let output = tokio::time::timeout(
+    WAIT,
+    Command::new(env!("CARGO_BIN_EXE_tokn-gateway"))
       .env("HOME", home.path())
       .env("XDG_CONFIG_HOME", home.path())
-      .env_remove("RUST_LOG")
-      .kill_on_drop(true);
-    command
-  };
-
-  let mut gateway = command();
-  gateway
-    .args(["serve", "--port", &address.port().to_string(), "--no-proxy"])
-    .stderr(fs::File::create(home.path().join("stderr.log")).unwrap());
-  tokn_gateway::supervision::supervise(&mut gateway);
-  let mut child = gateway.spawn().unwrap();
-  ready(&mut child, address, home.path()).await;
-
-  let reload = || async {
-    let output = tokio::time::timeout(WAIT, command().arg("reload").output())
-      .await
-      .unwrap()
-      .unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-  };
-  reload().await;
+      .env_remove("TOKN_ROUTER_HOME")
+      .arg("serve")
+      .kill_on_drop(true)
+      .output(),
+  )
+  .await
+  .unwrap()
+  .unwrap();
+  assert!(!output.status.success());
+  assert!(String::from_utf8_lossy(&output.stderr).contains("config.toml"));
   assert!(!path.exists());
-  fs::write(&path, "").unwrap();
-  reload().await;
+}
 
-  drop(child.stdin.take());
-  assert_clean_exit(&mut child, home.path()).await;
-  wait_for_closed_listener(address).await;
+fn proxy_config(address: SocketAddr, proxy: SocketAddr) -> String {
+  format!(
+    r#"schema_version = 2
+[defaults]
+[listeners.api]
+kind = "llm_api"
+bind = "{address}"
+client_auth = "none"
+[listeners.proxy]
+kind = "forward_proxy"
+bind = "{proxy}"
+client_auth = "none"
+default_http_action = {{kind = "reject"}}
+default_connect = "reject"
+[service.logging]
+target = "stderr"
+ansi = false
+[service.models]
+enabled = false
+[service.persistence]
+enabled = false
+"#
+  )
 }
 
 #[tokio::test]
@@ -968,32 +955,12 @@ async fn serve_bootstraps_proxy_frontend_and_worker_start_inherits_proxy_setting
   let path = home.path().join("config.toml");
   let address = free_address();
   let proxy = free_address();
-  fs::write(
-    &path,
-    format!(
-      r#"
-[server]
-host = "127.0.0.1"
-port = {}
-[proxy_mode]
-host = "127.0.0.1"
-port = {}
-[logging]
-target = "stderr"
-ansi = false
-[db]
-enabled = false
-"#,
-      address.port(),
-      proxy.port()
-    ),
-  )
-  .unwrap();
+  fs::write(&path, proxy_config(address, proxy)).unwrap();
   let auth_path = home.path().join(".tokn/router/auth.yaml");
   let mut auth = tokn_auth::AuthStore::load(Some(&auth_path), None).unwrap();
   auth.upsert(toml::from_str("id = 'fixture'\nprovider = 'openai'\napi_key = 'not-a-real-key'").unwrap());
   auth.save().unwrap();
-  let mut old = start_command(home.path(), &path, &["serve", "--with-proxy"], "stderr.log");
+  let mut old = start_command(home.path(), &path, &["serve"], "stderr.log");
   let frontend_pid = tokio::time::timeout(WAIT, async {
     loop {
       let log = fs::read_to_string(home.path().join("stderr.log")).unwrap();
@@ -1233,34 +1200,18 @@ target = "stderr"
 }
 
 #[tokio::test]
-async fn frontend_restart_preflights_config_and_preserves_legacy_proxy_listener() {
+async fn frontend_restart_preflights_config_and_preserves_the_configured_proxy_listener() {
   let home = tempfile::tempdir().unwrap();
   let path = home.path().join("config.toml");
   let address = free_address();
   let proxy = free_address();
-  let source = format!(
-    r#"
-[server]
-host = "127.0.0.1"
-port = {}
-[proxy_mode]
-host = "127.0.0.1"
-port = {}
-[logging]
-target = "stderr"
-ansi = false
-[db]
-enabled = false
-"#,
-    address.port(),
-    proxy.port()
-  );
+  let source = proxy_config(address, proxy);
   fs::write(&path, &source).unwrap();
   let auth_path = home.path().join(".tokn/router/auth.yaml");
   let mut auth = tokn_auth::AuthStore::load(Some(&auth_path), None).unwrap();
   auth.upsert(toml::from_str("id = 'fixture'\nprovider = 'openai'\napi_key = 'not-a-real-key'").unwrap());
   auth.save().unwrap();
-  let mut frontend = start_command(home.path(), &path, &["frontend", "--with-proxy"], "frontend-stderr.log");
+  let mut frontend = start_command(home.path(), &path, &["frontend"], "frontend-stderr.log");
   ready_frontend(&mut frontend, address, home.path()).await;
   let mut worker = start(home.path(), &path);
   ready(&mut worker, address, home.path()).await;
@@ -1310,7 +1261,7 @@ enabled = false
   assert_ne!(report["main_worker_id"], old_worker_id);
   assert!(
     TcpStream::connect(proxy).await.is_ok(),
-    "restart must preserve --with-proxy"
+    "restart must preserve the configured proxy listener"
   );
 
   drop(replacement_frontend);

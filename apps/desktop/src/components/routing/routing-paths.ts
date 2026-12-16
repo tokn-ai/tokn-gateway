@@ -56,29 +56,20 @@ function pathFor(
   route?: RoutingRouteSummary,
 ): RoutingPath {
   const fields = profile?.fields ?? [];
-  const accounts =
-    field(fields, "Account selection") ?? field(fields, "Account");
-  const provider = field(fields, "Default provider");
-  const target =
-    route?.target ??
-    (profile?.route_id
-      ? "Route unavailable"
-      : provider && provider !== "Not set"
-        ? provider
-        : "No default provider");
+  const accounts = field(fields, "Account selection");
+  const target = route?.target ?? "Route unavailable";
   const key = JSON.stringify([profile?.source.section, profile?.id, route?.id]);
   return { key, profile, route, accounts, target };
 }
 
-// Group only on actual route references. Legacy profiles have a mode rather
-// than a named route. Credentials belong to each profile, even on shared routes.
+// Profiles keep separate account pools even on shared routes.
 export function routingGroups(overview: RoutingOverview, search: string) {
   const query = search.trim().toLowerCase();
   const groups = new Map<string, RouteGroup>();
   const routes = new Map(overview.routes.map((route) => [route.id, route]));
   const attached = new Set<string>();
   for (const profile of overview.profiles) {
-    const route = profile.route_id ? routes.get(profile.route_id) : undefined;
+    const route = routes.get(profile.route_id);
     if (route) attached.add(route.id);
     if (query && !matches(profile, query) && !(route && matches(route, query)))
       continue;

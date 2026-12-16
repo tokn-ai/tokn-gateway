@@ -21,7 +21,7 @@ use tokn_auth::{CredentialResult, ProviderAuth};
 pub use tokn_auth::CredentialSource;
 
 pub fn validate_provider(provider: &str) -> Result<()> {
-  ResolvedProviderAuth::legacy(provider).map(|_| ()).map_err(|_| {
+  ResolvedProviderAuth::preset(provider).map(|_| ()).map_err(|_| {
     anyhow!(
       "unknown provider '{provider}'. Try one of: {}",
       known_providers().join(" | ")
@@ -584,7 +584,7 @@ base_url = "{base_url}"
     assert!(validate_provider("openai").is_ok());
     assert!(validate_provider("missing").is_err());
 
-    let provider = ResolvedProviderAuth::legacy("openai").unwrap();
+    let provider = ResolvedProviderAuth::preset("openai").unwrap();
     let source = CredentialSource::String {
       value: "refresh-token".into(),
       flavor: CredentialFlavor::RefreshToken,

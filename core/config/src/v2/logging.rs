@@ -25,10 +25,7 @@ pub enum LogTarget {
   Both,
 }
 
-/// Strict v2 logging syntax with the same defaults as legacy logging.
-///
-/// Keep this boundary separate from `LoggingConfig` so v2 rejects unknown
-/// fields without tightening the legacy configuration parser.
+/// Strict service logging settings for both standard and portable builds.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RawLogging {

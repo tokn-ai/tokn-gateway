@@ -52,42 +52,6 @@ const ARCHIVE: &[Definition] = &[
 pub(super) fn section_fields(section: &str, item: Option<&Item>) -> Vec<ConfigField> {
   let mut fields = Vec::new();
   match section {
-    "server" => append(
-      &mut fields,
-      item,
-      &[],
-      &[
-        ("host", "Listen host", Text),
-        ("port", "Listen port", Integer),
-        ("cors.enabled", "Enable CORS", Boolean),
-        ("cors.allow_localhost", "Allow localhost origins", Boolean),
-      ],
-    ),
-    "proxy_mode" => append(
-      &mut fields,
-      item,
-      &[],
-      &[
-        ("host", "Proxy host", Text),
-        ("port", "Proxy port", Integer),
-        ("route_mode", "Route mode", Text),
-        ("ca_dir", "CA directory", Text),
-      ],
-    ),
-    "api_key" => append(
-      &mut fields,
-      item,
-      &[],
-      &[("enabled", "Require client API keys", Boolean)],
-    ),
-    "proxy" => append(
-      &mut fields,
-      item,
-      &[],
-      &[("url", "Proxy URL", Text), ("system", "Use system proxy", Boolean)],
-    ),
-    "logging" => append(&mut fields, item, &[], LOGGING),
-    "db" | "usage" => append(&mut fields, item, &[], PERSISTENCE),
     "service" => {
       append(&mut fields, item, &["logging"], LOGGING);
       append(&mut fields, item, &["persistence"], PERSISTENCE);

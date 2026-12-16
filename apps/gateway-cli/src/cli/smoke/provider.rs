@@ -23,7 +23,7 @@ pub struct ProviderArgs {
 }
 
 pub async fn run(cfg_path: Option<PathBuf>, args: ProviderArgs) -> Result<()> {
-  let runtime = super::load_effective_v2_config(cfg_path.as_deref())?;
+  let runtime = super::load_runtime(cfg_path.as_deref())?;
   let compiled = runtime.compiled;
   let plan = compiled.gateway();
   let registry = Registry::builtin();

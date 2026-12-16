@@ -2,19 +2,16 @@
 //! preserving edits via `toml_edit`.
 
 use crate::cli::config_context::{ConfigContext, ResolvedProviderAuth};
-use crate::config::{paths, Config, ConfigSchema, DEFAULT_HOST, DEFAULT_PORT};
+use crate::config::{DEFAULT_HOST, DEFAULT_PORT};
 use anyhow::{anyhow, bail, Context, Result};
 use clap::{Args, Subcommand};
 use inquire::{Confirm, Text};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use tokn_auth::AuthStore;
-use tokn_config::files::{fragment_paths, ConfigFragments};
-use tokn_config::RouteMode;
 use toml_edit::{value, Array, DocumentMut, Item, Value as EditValue};
 
 mod document;
-mod migrate_v2;
 
 use document::{insert, lookup, remove};
 
@@ -27,17 +24,11 @@ pub struct ConfigArgs {
   pub cmd: ConfigCmd,
 }
 
-impl ConfigArgs {
-  pub(super) fn requires_pristine_startup(&self) -> bool {
-    matches!(self.cmd, ConfigCmd::MigrateV2(_))
-  }
-}
-
 #[derive(Subcommand, Debug)]
 pub enum ConfigCmd {
-  /// Print the value of a primary-config key (e.g. `copilot.user_agent`)
+  /// Print the value of a primary-config key (e.g. `service.logging.target`)
   Get(GetArgs),
-  /// Set a primary-config key (e.g. `copilot.user_agent "vscode/<version>"`)
+  /// Set a primary-config key (e.g. `service.logging.target "stderr"`)
   Set(SetArgs),
   /// Remove a primary-config key
   Unset(UnsetArgs),
@@ -49,50 +40,6 @@ pub enum ConfigCmd {
   Path,
   /// Initialize a new version 2 config with the onboarding wizard
   Init(InitArgs),
-  /// Render a validated version 2 config without modifying any files
-  #[command(name = "migrate-v2")]
-  MigrateV2(MigrateV2Args),
-}
-
-#[derive(Args, Debug, Default)]
-pub struct MigrateV2Args {
-  /// Include all default values and expanded policy tables instead of compact output
-  #[arg(long)]
-  pub expanded: bool,
-  /// Include a forward-proxy listener projected from legacy [proxy_mode]
-  #[arg(long)]
-  pub with_proxy: bool,
-  /// Override the projected forward-proxy listener's static route mode
-  #[arg(long, value_enum, requires = "with_proxy")]
-  pub proxy_route_mode: Option<RouteModeArg>,
-  /// Permit reviewed non-loopback listener binds
-  #[arg(long)]
-  pub insecure_allow_remote: bool,
-  /// Permit account credentials to use reviewed non-loopback cleartext HTTP providers
-  #[arg(long)]
-  pub allow_insecure_http: bool,
-}
-
-#[derive(Copy, Clone, Debug, clap::ValueEnum, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RouteModeArg {
-  Passthrough,
-  Switch,
-  Exact,
-  Route,
-  Fuzzy,
-}
-
-impl From<RouteModeArg> for RouteMode {
-  fn from(value: RouteModeArg) -> Self {
-    match value {
-      RouteModeArg::Passthrough => RouteMode::Passthrough,
-      RouteModeArg::Switch => RouteMode::Switch,
-      RouteModeArg::Exact => RouteMode::Exact,
-      RouteModeArg::Route => RouteMode::Route,
-      RouteModeArg::Fuzzy => RouteMode::Fuzzy,
-    }
-  }
 }
 
 #[derive(Args, Debug, Default)]
@@ -100,24 +47,12 @@ pub struct InitArgs {
   /// Non-interactive mode.
   #[arg(long)]
   pub yes: bool,
-  /// Legacy-only option; unsupported by version 2 initialization.
-  #[arg(long, value_enum, hide = true)]
-  pub route_mode: Option<RouteModeArg>,
   /// Numeric loopback IP for the llm_api listener.
   #[arg(long)]
   pub host: Option<String>,
   /// Port for the llm_api listener.
   #[arg(long)]
   pub port: Option<u16>,
-  /// Legacy-only option; unsupported by version 2 initialization.
-  #[arg(long, hide = true)]
-  pub proxy_host: Option<String>,
-  /// Legacy-only option; unsupported by version 2 initialization.
-  #[arg(long, hide = true)]
-  pub proxy_port: Option<u16>,
-  /// Legacy-only option; unsupported by version 2 initialization.
-  #[arg(long, value_enum, hide = true)]
-  pub proxy_route_mode: Option<RouteModeArg>,
   /// Non-interactive repeatable account specs:
   /// id=...,provider=...,from=...[,env_var=...]
   #[arg(long = "account", requires = "yes")]
@@ -127,9 +62,6 @@ pub struct InitArgs {
 #[derive(Args, Debug)]
 pub struct GetArgs {
   pub key: String,
-  /// Operate inside a legacy [[accounts]] entry
-  #[arg(long)]
-  pub account: Option<String>,
 }
 
 #[derive(Args, Debug)]
@@ -139,24 +71,15 @@ pub struct SetArgs {
   /// Append to an array instead of replacing
   #[arg(long)]
   pub add: bool,
-  /// Operate inside a legacy [[accounts]] entry
-  #[arg(long)]
-  pub account: Option<String>,
 }
 
 #[derive(Args, Debug)]
 pub struct UnsetArgs {
   pub key: String,
-  /// Operate inside a legacy [[accounts]] entry
-  #[arg(long)]
-  pub account: Option<String>,
 }
 
 pub async fn run(cfg_path: Option<PathBuf>, args: ConfigArgs) -> Result<()> {
-  let path = match cfg_path {
-    Some(p) => p,
-    None => paths::config_path()?,
-  };
+  let path = tokn_config::resolve_config_path(cfg_path.as_deref())?;
 
   match args.cmd {
     ConfigCmd::Get(a) => cmd_get(&path, a),
@@ -166,7 +89,6 @@ pub async fn run(cfg_path: Option<PathBuf>, args: ConfigArgs) -> Result<()> {
     ConfigCmd::Edit => cmd_edit(&path),
     ConfigCmd::Path => cmd_path(&path),
     ConfigCmd::Init(a) => cmd_init(&path, a).await,
-    ConfigCmd::MigrateV2(a) => migrate_v2::run(&path, &a),
   }
 }
 
@@ -174,7 +96,7 @@ pub async fn run(cfg_path: Option<PathBuf>, args: ConfigArgs) -> Result<()> {
 
 fn cmd_get(path: &std::path::Path, args: GetArgs) -> Result<()> {
   let doc = load_doc(path)?;
-  let segments = primary_key_segments(path, &doc, args.account.as_deref(), &args.key)?;
+  let segments = key_segments(&args.key);
   match lookup(&doc, &segments) {
     Some(item) => {
       print!("{}", render_item(item));
@@ -209,7 +131,7 @@ fn render_item(item: &Item) -> String {
 fn cmd_set(path: &std::path::Path, args: SetArgs) -> Result<()> {
   #[allow(clippy::result_large_err)]
   crate::config::edit_primary_in_place(path, |doc| {
-    let segments = primary_key_segments(path, doc, args.account.as_deref(), &args.key)?;
+    let segments = key_segments(&args.key);
     if args.add {
       append_array(doc, &segments, &args.value)?;
     } else {
@@ -219,7 +141,7 @@ fn cmd_set(path: &std::path::Path, args: SetArgs) -> Result<()> {
     }
     Ok(())
   })?;
-  tracing::info!(key = %args.key, account = ?args.account, add = args.add, "config set");
+  tracing::info!(key = %args.key, add = args.add, "config set");
   println!("set {}", args.key);
   Ok(())
 }
@@ -276,13 +198,13 @@ fn append_array(doc: &mut DocumentMut, segments: &[String], raw: &str) -> Result
 fn cmd_unset(path: &std::path::Path, args: UnsetArgs) -> Result<()> {
   #[allow(clippy::result_large_err)]
   crate::config::edit_primary_in_place(path, |doc| {
-    let segments = primary_key_segments(path, doc, args.account.as_deref(), &args.key)?;
+    let segments = key_segments(&args.key);
     if !remove(doc, &segments) {
       return Err(anyhow::anyhow!("key not found: {}", args.key).into());
     }
     Ok(())
   })?;
-  tracing::info!(key = %args.key, account = ?args.account, "config unset");
+  tracing::info!(key = %args.key, "config unset");
   println!("unset {}", args.key);
   Ok(())
 }
@@ -290,68 +212,18 @@ fn cmd_unset(path: &std::path::Path, args: UnsetArgs) -> Result<()> {
 // --- list / edit / path ------------------------------------------------
 
 fn cmd_list(path: &std::path::Path) -> Result<()> {
-  let s = match crate::config::detect_config_schema(path)? {
-    ConfigSchema::Legacy => {
-      let (cfg, _) = Config::load(Some(path))?;
-      toml::to_string_pretty(&cfg)?
-    }
-    ConfigSchema::V2 => {
-      let raw = crate::config::v2::load_raw(path)?;
-      crate::config::v2::compile_config(&raw, path)?;
-      toml::to_string_pretty(&raw)?
-    }
-  };
-  print!("{s}");
+  let raw = tokn_config::v2::load_raw(path)?;
+  tokn_config::v2::compile_config(&raw, path)?;
+  print!("{}", toml::to_string_pretty(&raw)?);
   Ok(())
 }
 
-fn cmd_edit(path: &std::path::Path) -> Result<()> {
-  let schema = crate::config::detect_config_schema(path)?;
-  if schema == ConfigSchema::Legacy {
-    print_fragment_editor_note(path);
-  }
-  if let Some(parent) = path.parent() {
-    std::fs::create_dir_all(parent).ok();
-  }
+fn cmd_edit(path: &Path) -> Result<()> {
+  load_doc(path)?;
   open_in_editor(path)?;
-  validate_config_path(path, schema).context("validation failed after edit")?;
+  tokn_config::v2::load_config(path).context("validation failed after edit")?;
   println!("ok");
   Ok(())
-}
-
-fn print_fragment_editor_note(path: &std::path::Path) {
-  let has_fragments = fragment_paths(path).is_ok_and(|paths| !paths.is_empty());
-  let agent_config = tokn_agent_migration::agent_config_path(path);
-  if has_fragments || agent_config.is_file() {
-    eprintln!(
-      "note: agent integration intent is managed in {}; runtime overlays are under {}; this editor changes only {}",
-      agent_config.display(),
-      paths::config_fragment_dir(path).display(),
-      path.display()
-    );
-  }
-}
-
-fn validate_config_path(path: &std::path::Path, expected_schema: ConfigSchema) -> Result<()> {
-  let actual_schema = crate::config::detect_config_schema(path)?;
-  if actual_schema != expected_schema {
-    bail!(
-      "config editing cannot change schemas; use an explicit migration instead (expected {}, found {})",
-      schema_name(expected_schema),
-      schema_name(actual_schema)
-    );
-  }
-  match actual_schema {
-    ConfigSchema::Legacy => Config::load_primary(Some(path)).map(drop).map_err(Into::into),
-    ConfigSchema::V2 => crate::config::v2::load_config(path).map(drop).map_err(Into::into),
-  }
-}
-
-fn schema_name(schema: ConfigSchema) -> &'static str {
-  match schema {
-    ConfigSchema::Legacy => "legacy",
-    ConfigSchema::V2 => "version 2",
-  }
 }
 
 fn cmd_path(path: &std::path::Path) -> Result<()> {
@@ -381,7 +253,6 @@ struct AccountSpec {
 async fn cmd_init(path: &std::path::Path, args: InitArgs) -> Result<()> {
   println!("Config path: {}", path.display());
   ensure_init_target_missing(path)?;
-  reject_legacy_init_options(&args)?;
 
   let bind = if args.yes {
     init_listener_bind(args.host.as_deref(), args.port)?
@@ -446,29 +317,6 @@ fn ensure_init_target_missing(path: &Path) -> Result<()> {
     bail!(
       "config already exists at {}; `config init` only creates new version 2 configs and never overwrites or migrates existing files",
       path.display()
-    );
-  }
-  Ok(())
-}
-
-fn reject_legacy_init_options(args: &InitArgs) -> Result<()> {
-  let mut options = Vec::new();
-  if args.route_mode.is_some() {
-    options.push("--route-mode");
-  }
-  if args.proxy_host.is_some() {
-    options.push("--proxy-host");
-  }
-  if args.proxy_port.is_some() {
-    options.push("--proxy-port");
-  }
-  if args.proxy_route_mode.is_some() {
-    options.push("--proxy-route-mode");
-  }
-  if !options.is_empty() {
-    bail!(
-      "{} are legacy-only and unsupported by version 2 config initialization; configure routes or a forward_proxy listener explicitly after initialization",
-      options.join(", ")
     );
   }
   Ok(())
@@ -653,84 +501,17 @@ fn open_in_editor(path: &std::path::Path) -> Result<()> {
 
 // --- key plumbing ------------------------------------------------------
 
-fn key_segments(account: Option<&str>, key: &str) -> Vec<String> {
-  let mut out = Vec::new();
-  if let Some(id) = account {
-    out.push("accounts".into());
-    out.push(id.into());
-  }
-  for s in key.split('.') {
-    out.push(s.to_string());
-  }
-  out
+fn key_segments(key: &str) -> Vec<String> {
+  key.split('.').map(str::to_owned).collect()
 }
 
-fn primary_key_segments(path: &Path, doc: &DocumentMut, account: Option<&str>, key: &str) -> Result<Vec<String>> {
-  let schema = tokn_config::detect_edit_config_schema(doc, path)?;
-  if schema == ConfigSchema::V2 && account.is_some() {
-    bail!("`--account` addresses legacy inline accounts; v2 accounts are managed by `tokn-router account`");
-  }
-  let segments = key_segments(account, key);
-  ensure_root_key_is_not_fragment_managed(path, doc, schema, &segments)?;
-  Ok(segments)
-}
-
-/// The generic config editor operates on the primary TOML source. Runtime
-/// overlays are deliberately separate; silently editing their shadowed root
-/// keys would report a change that has no runtime effect.
-fn ensure_root_key_is_not_fragment_managed(
-  path: &std::path::Path,
-  doc: &DocumentMut,
-  schema: ConfigSchema,
-  segments: &[String],
-) -> Result<()> {
-  if schema == ConfigSchema::V2 {
-    return Ok(());
-  }
-  let [section, name, ..] = segments else {
-    return Ok(());
-  };
-  if section != "agents" && section != "profiles" && section != "model_scores" {
-    return Ok(());
-  }
-  if section == "agents" {
-    let agent_config_path = tokn_agent_migration::agent_config_path(path);
-    if agent_config_path.is_file() && tokn_agent_migration::load_agent_config(path)?.agents.contains_key(name) {
-      bail!(
-        "{} is managed by {}; edit that file or use `agent link`, `agent sync`, or `agent unlink` instead",
-        segments.join("."),
-        agent_config_path.display()
-      );
-    }
-  }
-  let fragments = ConfigFragments::read(path, schema)?;
-  let loaded = fragments.parse_legacy(&doc.to_string())?;
-  if let Some(fragment_path) = loaded.fragment_source(section, name) {
-    if section == "model_scores" {
-      bail!(
-        "{} is managed by {}; edit that fragment instead",
-        segments.join("."),
-        fragment_path.display()
-      );
-    }
-    bail!(
-      "{} is managed by {}; use `agent link`, `agent sync`, or `agent unlink` instead",
-      segments.join("."),
-      fragment_path.display()
-    );
-  }
-  Ok(())
-}
-
-fn load_doc(path: &std::path::Path) -> Result<DocumentMut> {
-  let raw = match std::fs::read_to_string(path) {
-    Ok(raw) => raw,
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(DocumentMut::new()),
-    Err(error) => return Err(error).with_context(|| format!("read config `{}`", path.display())),
-  };
-  raw
+fn load_doc(path: &Path) -> Result<DocumentMut> {
+  let raw = std::fs::read_to_string(path).with_context(|| format!("read config {}", path.display()))?;
+  let doc: DocumentMut = raw
     .parse()
-    .with_context(|| format!("parse config `{}`", path.display()))
+    .with_context(|| format!("parse config {}", path.display()))?;
+  tokn_config::validate_edit_schema(&doc, path)?;
+  Ok(doc)
 }
 
 #[cfg(test)]
@@ -772,19 +553,6 @@ client_auth = "none"
   }
 
   #[test]
-  fn insert_account_field() {
-    let mut d = doc("[[accounts]]\nid = \"work\"\n");
-    insert(
-      &mut d,
-      &["accounts".into(), "work".into(), "label".into()],
-      value("Work"),
-    )
-    .unwrap();
-    let s = d.to_string();
-    assert!(s.contains("label = \"Work\""));
-  }
-
-  #[test]
   fn remove_top_level() {
     let mut d = doc("[copilot]\nuser_agent = \"x\"\n");
     assert!(remove(&mut d, &["copilot".into(), "user_agent".into()]));
@@ -801,7 +569,6 @@ client_auth = "none"
       &path,
       GetArgs {
         key: "schema_version".into(),
-        account: None,
       },
     )
     .unwrap();
@@ -811,7 +578,6 @@ client_auth = "none"
         key: "service.request_limits.max_wire_bytes".into(),
         value: "4096".into(),
         add: false,
-        account: None,
       },
     )
     .unwrap();
@@ -819,7 +585,6 @@ client_auth = "none"
       &path,
       UnsetArgs {
         key: "service.outbound.use_system_proxy".into(),
-        account: None,
       },
     )
     .unwrap();
@@ -830,33 +595,42 @@ client_auth = "none"
     assert!(!updated.contains("use_system_proxy"));
     let compiled = crate::config::v2::load_config(&path).unwrap();
     assert_eq!(compiled.service().request_limits().max_wire_bytes(), 4096);
-    validate_config_path(&path, ConfigSchema::V2).unwrap();
-    assert_eq!(schema_name(ConfigSchema::V2), "version 2");
   }
 
   #[test]
-  fn set_continues_to_edit_legacy_documents() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("config.toml");
-    std::fs::write(&path, "[server]\nport = 4141\n").unwrap();
-
-    cmd_set(
-      &path,
-      SetArgs {
-        key: "server.port".into(),
-        value: "5151".into(),
-        add: false,
-        account: None,
-      },
-    )
-    .unwrap();
-
-    let (config, _) = Config::load_primary(Some(&path)).unwrap();
-    assert_eq!(config.server.port, 5151);
-    cmd_list(&path).unwrap();
-    validate_config_path(&path, ConfigSchema::Legacy).unwrap();
-    assert_eq!(schema_name(ConfigSchema::Legacy), "legacy");
-    print_fragment_editor_note(&path);
+  fn unversioned_config_is_rejected_before_any_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let original = "[server]\nport = 4141\n";
+    std::fs::write(&path, original).unwrap();
+    for result in [
+      cmd_get(
+        &path,
+        GetArgs {
+          key: "server.port".into(),
+        },
+      ),
+      cmd_list(&path),
+      cmd_edit(&path),
+      cmd_set(
+        &path,
+        SetArgs {
+          key: "schema_version".into(),
+          value: "2".into(),
+          add: false,
+        },
+      ),
+      cmd_unset(
+        &path,
+        UnsetArgs {
+          key: "server.port".into(),
+        },
+      ),
+    ] {
+      let msg = result.unwrap_err().to_string();
+      assert!(msg.contains("schema_version = 2"), "{msg}");
+      assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+    }
   }
 
   #[test]
@@ -872,7 +646,6 @@ client_auth = "none"
         key: "service.request_limits.max_wire_bytes".into(),
         value: "0".into(),
         add: false,
-        account: None,
       },
     )
     .unwrap_err()
@@ -889,33 +662,23 @@ client_auth = "none"
     write_v2_config(&path);
     let original = std::fs::read_to_string(&path).unwrap();
 
-    let account_error = cmd_get(
-      &path,
-      GetArgs {
-        key: "provider".into(),
-        account: Some("work".into()),
-      },
-    )
-    .unwrap_err()
-    .to_string();
-    assert!(account_error.contains("v2 accounts are managed"));
-
+    use clap::Parser;
+    for args in [
+      vec!["tokn-gateway", "config", "get", "--account", "work", "provider"],
+      vec!["tokn-gateway", "config", "migrate-v2"],
+    ] {
+      assert!(crate::cli::Cli::try_parse_from(args).is_err());
+    }
     let schema_error = cmd_unset(
       &path,
       UnsetArgs {
         key: "schema_version".into(),
-        account: None,
       },
     )
     .unwrap_err()
     .to_string();
-    assert!(schema_error.contains("explicit migration"));
+    assert!(schema_error.contains("schema_version = 2"));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
-
-    let edit_error = validate_config_path(&path, ConfigSchema::Legacy)
-      .unwrap_err()
-      .to_string();
-    assert!(edit_error.contains("expected legacy, found version 2"));
   }
 
   #[test]
@@ -924,11 +687,18 @@ client_auth = "none"
     let path = directory.path().join("config.toml");
     write_v2_config(&path);
 
-    let fragment_dir = paths::config_fragment_dir(&path);
+    let fragment_dir = directory.path().join("config.d");
     std::fs::create_dir(&fragment_dir).unwrap();
     std::fs::write(fragment_dir.join("ignored.toml"), "invalid TOML").unwrap();
-    assert!(primary_key_segments(&path, &load_doc(&path).unwrap(), None, "profiles.default.route").is_ok());
-    print_fragment_editor_note(&path);
+    cmd_set(
+      &path,
+      SetArgs {
+        key: "service.request_limits.max_wire_bytes".into(),
+        value: "8192".into(),
+        add: false,
+      },
+    )
+    .unwrap();
   }
 
   #[test]
@@ -951,7 +721,7 @@ client_auth = "none"
     assert_eq!(compiled.gateway().routes().len(), 1);
     assert_eq!(compiled.gateway().account_pools().len(), 1);
     // Exercise both checkout styles on every OS. Keep the expected graph in
-    // native form instead of rewriting the legacy fixture with line matches.
+    // native form for an exact comparison of compiled settings.
     let fixture = include_str!("config_cmd/fixtures/profile_owned_v2.toml").replace("\r\n", "\n");
     for explicit in [fixture.clone(), fixture.replace('\n', "\r\n")] {
       let explicit = explicit.replace("127.0.0.1:4141", "[::1]:5151");
@@ -983,24 +753,6 @@ client_auth = "none"
       .unwrap_err()
       .to_string()
       .contains("unauthenticated loopback"));
-  }
-
-  #[test]
-  fn v2_init_rejects_legacy_only_options() {
-    let args = InitArgs {
-      route_mode: Some(RouteModeArg::Route),
-      proxy_host: Some("127.0.0.1".into()),
-      proxy_port: Some(4142),
-      proxy_route_mode: Some(RouteModeArg::Exact),
-      ..InitArgs::default()
-    };
-    let error = reject_legacy_init_options(&args).unwrap_err().to_string();
-
-    assert!(error.contains("--route-mode"));
-    assert!(error.contains("--proxy-host"));
-    assert!(error.contains("--proxy-port"));
-    assert!(error.contains("--proxy-route-mode"));
-    assert!(error.contains("forward_proxy listener"));
   }
 
   #[test]
@@ -1058,73 +810,6 @@ client_auth = "none"
   }
 
   #[test]
-  fn rejects_edits_to_fragment_managed_keys() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("config.toml");
-    std::fs::write(&root, "[server]\nport = 9911\n").unwrap();
-    let fragment = paths::agent_config_fragment_path(&root, "opencode");
-    std::fs::create_dir_all(fragment.parent().unwrap()).unwrap();
-    std::fs::write(
-      &fragment,
-      r#"
-[profiles.opencode]
-agent_id = "opencode"
-"#,
-    )
-    .unwrap();
-    std::fs::write(
-      tokn_agent_migration::agent_config_path(&root),
-      r#"schema_version: 1
-agents:
-  opencode:
-    mode: route
-    profile: opencode
-    account_source: agent
-    sync: true
-"#,
-    )
-    .unwrap();
-
-    let doc = load_doc(&root).unwrap();
-    let err = ensure_root_key_is_not_fragment_managed(
-      &root,
-      &doc,
-      ConfigSchema::Legacy,
-      &["agents".into(), "opencode".into(), "mode".into()],
-    )
-    .unwrap_err()
-    .to_string();
-    assert!(err.contains("managed by"));
-    assert!(err.contains("agent link"));
-    assert!(ensure_root_key_is_not_fragment_managed(
-      &root,
-      &doc,
-      ConfigSchema::Legacy,
-      &["profiles".into(), "other".into(), "mode".into()],
-    )
-    .is_ok());
-    let scores_fragment = paths::config_fragment_dir(&root).join("model_scores.toml");
-    std::fs::write(
-      &scores_fragment,
-      r#"[model_scores."gpt-5.6-luna"]
-opencode-go = 100
-"#,
-    )
-    .unwrap();
-    let err = ensure_root_key_is_not_fragment_managed(
-      &root,
-      &doc,
-      ConfigSchema::Legacy,
-      &["model_scores".into(), "gpt-5.6-luna".into(), "opencode-go".into()],
-    )
-    .unwrap_err()
-    .to_string();
-    assert!(err.contains("managed by"));
-    assert!(err.contains("edit that fragment instead"));
-    print_fragment_editor_note(&root);
-  }
-
-  #[test]
   fn coerce_keeps_existing_type() {
     let prior = value(true);
     let new = coerce("false", Some(&prior));
@@ -1132,17 +817,17 @@ opencode-go = 100
   }
 
   #[test]
-  fn insert_nested_hyphenated_proxy_provider_mode_key() {
+  fn insert_nested_hyphenated_provider_key() {
     let mut d = doc("");
     insert(
       &mut d,
-      &["proxy_mode".into(), "provider_modes".into(), "github-copilot".into()],
-      value("passthrough"),
+      &["providers".into(), "github-copilot".into(), "enable".into()],
+      value(false),
     )
     .unwrap();
     let s = d.to_string();
-    assert!(s.contains("[proxy_mode.provider_modes]"));
-    assert!(s.contains("github-copilot = \"passthrough\""));
+    assert!(s.contains("[providers.github-copilot]"));
+    assert!(s.contains("enable = false"));
   }
 
   #[test]
@@ -1195,7 +880,7 @@ opencode-go = 100
       refresh_token: false,
       api_key: false,
     };
-    let provider = ResolvedProviderAuth::legacy(&spec.provider).unwrap();
+    let provider = ResolvedProviderAuth::preset(&spec.provider).unwrap();
     let err = account_source_from_spec(&spec, &provider, false)
       .unwrap_err()
       .to_string();
@@ -1215,7 +900,7 @@ opencode-go = 100
       refresh_token: false,
       api_key: false,
     };
-    let provider = ResolvedProviderAuth::legacy(&spec.provider).unwrap();
+    let provider = ResolvedProviderAuth::preset(&spec.provider).unwrap();
     let err = account_source_from_spec(&spec, &provider, false)
       .unwrap_err()
       .to_string();
@@ -1234,7 +919,7 @@ opencode-go = 100
       refresh_token: true,
       api_key: false,
     };
-    let provider = ResolvedProviderAuth::legacy(&spec.provider).unwrap();
+    let provider = ResolvedProviderAuth::preset(&spec.provider).unwrap();
     let source = account_source_from_spec(&spec, &provider, false).unwrap();
     assert!(matches!(
       source,

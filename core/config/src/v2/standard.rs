@@ -1,50 +1,42 @@
 use super::*;
-use crate::schema::{ConfigSchema, SchemaMarkerError};
 use std::path::Path;
 use tokn_policy::GatewayPlan;
 
 /// Decode a version 2 document without compiling references.
-///
-/// Migration code uses this boundary to validate emitted syntax before the
-/// semantic compiler links it into a runtime plan.
 pub fn decode(contents: &str, source: &Path) -> Result<RawConfig> {
   let document: toml::Value = toml::from_str(contents).map_err(|source_error| Error::Parse {
     path: source.to_path_buf(),
     source: source_error,
   })?;
-  decode_document(document, source)
-}
-
-pub(crate) fn decode_document(document: toml::Value, source: &Path) -> Result<RawConfig> {
-  match crate::schema::detect_toml(&document) {
-    Ok(ConfigSchema::V2) => {}
-    Ok(ConfigSchema::Legacy) => {
-      return Err(Error::MissingSchemaVersion {
-        path: source.to_path_buf(),
-      });
-    }
-    Err(SchemaMarkerError::NonInteger) => {
-      return Err(Error::InvalidSchemaVersion {
-        path: source.to_path_buf(),
-      });
-    }
-    Err(SchemaMarkerError::Unsupported(found)) => {
-      return Err(Error::UnsupportedSchemaVersion {
-        path: source.to_path_buf(),
-        found,
-      });
-    }
-  }
-
+  validate_marker(document.get("schema_version"), toml::Value::as_integer, source)?;
   document.try_into().map_err(|source_error| Error::Parse {
     path: source.to_path_buf(),
     source: source_error,
   })
 }
 
+/// Require the same integer marker when decoding a file or editing its TOML.
+pub(crate) fn validate_marker<T>(
+  marker: Option<&T>,
+  integer: impl FnOnce(&T) -> Option<i64>,
+  source: &Path,
+) -> Result<()> {
+  let marker = marker.ok_or_else(|| Error::MissingSchemaVersion {
+    path: source.to_owned(),
+  })?;
+  let found = integer(marker).ok_or_else(|| Error::InvalidSchemaVersion {
+    path: source.to_owned(),
+  })?;
+  if found != i64::from(SCHEMA_VERSION) {
+    return Err(Error::UnsupportedSchemaVersion {
+      path: source.to_owned(),
+      found,
+    });
+  }
+  Ok(())
+}
+
 /// Read and strictly decode a version 2 document.
-///
-/// Unlike the legacy loader, a missing file is always an error.
 pub fn load_raw(path: &Path) -> Result<RawConfig> {
   let contents = std::fs::read_to_string(path).map_err(|source| Error::Read {
     path: path.to_path_buf(),
@@ -110,8 +102,6 @@ pub fn parse_config(contents: &str, source: &Path) -> Result<CompiledConfig> {
 }
 
 /// Read, strictly decode, and semantically compile a version 2 document.
-///
-/// Unlike the legacy loader, a missing file is always an error.
 pub fn load(path: &Path) -> Result<GatewayPlan> {
   load_config(path).map(|config| config.into_parts().0)
 }

@@ -43,21 +43,9 @@ const section_details: Record<string, { label: string; description: string }> =
       label: "CONNECT rules",
       description: "Control how the forward proxy handles CONNECT requests.",
     },
-    pool: {
-      label: "Account pool",
-      description: "Configure account rotation and session affinity.",
-    },
-    agents: {
-      label: "Agent bindings",
-      description: "Choose a routing profile for each agent.",
-    },
-    model_families: {
-      label: "Model families",
-      description: "Group interchangeable models used in legacy routing.",
-    },
   };
 
-const array_sections = new Set(["bindings", "connect_rules", "model_families"]);
+const array_sections = new Set(["bindings", "connect_rules"]);
 
 function sectionLabel(section: string) {
   return array_sections.has(section) ? `[[${section}]]` : `[${section}]`;
@@ -183,8 +171,6 @@ export function Routing({
             <RoutingBrowser
               overview={overview}
               query={map_query}
-              config_path={document.config_path}
-              legacy={document.schema === "legacy"}
               disabled={disabled}
               selection={selection}
               onSelect={setSelection}
@@ -197,7 +183,6 @@ export function Routing({
             <ModelScores
               rules={overview.model_scores}
               query={score_query}
-              config_path={document.config_path}
               disabled={disabled}
               onEdit={editSection}
               onClear={() => setScoreQuery("")}
