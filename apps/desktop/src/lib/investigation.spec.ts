@@ -104,6 +104,10 @@ assert.equal(
   undefined,
 );
 
+assert.equal(
+  recordedPolicy(detail(JSON.stringify({ profile_id: "coding" }))).profile_id,
+  "coding",
+);
 const recorded = detail({ profile_id: "coding", route_id: "code" });
 assert.equal(match("/v1/messages", recorded).profile, coding);
 assert.equal(match(null, detail({ route: "main" })).route, overview.routes[0]);

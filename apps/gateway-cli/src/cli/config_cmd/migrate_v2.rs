@@ -3,7 +3,7 @@ use anyhow::{bail, Context, Result};
 use std::io::Write;
 use std::path::Path;
 use tokn_auth::AuthStore;
-use tokn_config::{Config, ConfigSchema};
+use tokn_config::{LegacyMigrationInput, LoadedConfig};
 use tokn_core::account::AccountConfig;
 use tokn_router_legacy_config::v2::{project_v2_config, V2ProjectionOptions, V2ProjectionWarning};
 
@@ -32,16 +32,7 @@ fn execute(
 }
 
 fn prepare(config_path: &Path, args: &MigrateV2Args, auth_path: Option<&Path>) -> Result<PreparedMigration> {
-  if tokn_config::detect_config_schema(config_path)? == ConfigSchema::V2 {
-    bail!(
-      "config at {} already uses schema_version = 2; migrate-v2 accepts only legacy configs",
-      config_path.display()
-    );
-  }
-
-  let loaded = Config::load_with_sources(Some(config_path))
-    .with_context(|| format!("load effective legacy config at {}", config_path.display()))?;
-  let accounts = load_authoritative_accounts(config_path, auth_path)?;
+  let (loaded, accounts) = load_migration_input(config_path, auth_path)?;
   let forward_proxy = args.with_proxy.then(|| {
     let route_mode = args
       .proxy_route_mode
@@ -69,17 +60,18 @@ fn prepare(config_path: &Path, args: &MigrateV2Args, auth_path: Option<&Path>) -
   })
 }
 
-fn load_authoritative_accounts(config_path: &Path, auth_path: Option<&Path>) -> Result<Vec<AccountConfig>> {
-  let store = AuthStore::load(auth_path, Some(config_path)).context("load current auth store")?;
-  if store.has_persisted_sources() {
-    return Ok(store.accounts);
-  }
-
-  Ok(
-    tokn_router_legacy_config::schema::load_legacy_accounts(config_path)
-      .with_context(|| format!("load embedded accounts from legacy config at {}", config_path.display()))?
-      .unwrap_or_default(),
-  )
+fn load_migration_input(config_path: &Path, auth_path: Option<&Path>) -> Result<(LoadedConfig, Vec<AccountConfig>)> {
+  let input = match LegacyMigrationInput::read(config_path) {
+    Err(tokn_config::Error::V2ConfigRequiresV2Loader { .. }) => bail!(
+      "config at {} already uses schema_version = 2. migrate-v2 accepts only legacy configs",
+      config_path.display()
+    ),
+    result => result.with_context(|| format!("load effective legacy config at {}", config_path.display()))?,
+  };
+  let store = AuthStore::load(auth_path, None).context("load current auth store")?;
+  input
+    .into_parts(store.has_persisted_sources().then_some(store.accounts))
+    .with_context(|| format!("load embedded accounts from legacy config at {}", config_path.display()))
 }
 
 fn validate_rendered(config_path: &Path, rendered: &str, accounts: &[AccountConfig]) -> Result<()> {
@@ -113,6 +105,7 @@ mod tests {
   use std::collections::BTreeMap;
   use std::fs;
   use std::path::{Path, PathBuf};
+  use tokn_config::Config;
 
   fn args() -> MigrateV2Args {
     MigrateV2Args::default()
@@ -365,16 +358,38 @@ api_key = "embedded-secret"
     )
     .unwrap();
 
-    let accounts = load_authoritative_accounts(&config_path, Some(&auth_path)).unwrap();
+    let (_, accounts) = load_migration_input(&config_path, Some(&auth_path)).unwrap();
     assert_eq!(
       accounts.iter().map(|account| account.id.as_str()).collect::<Vec<_>>(),
       ["embedded"]
     );
 
     fs::write(&auth_path, "version: 1\naccounts: []\n").unwrap();
-    assert!(load_authoritative_accounts(&config_path, Some(&auth_path))
-      .unwrap()
-      .is_empty());
+    let (_, accounts) = load_migration_input(&config_path, Some(&auth_path)).unwrap();
+    assert!(accounts.is_empty());
+    fs::write(&config_path, "accounts = 'obsolete'\n").unwrap();
+    let (_, accounts) = load_migration_input(&config_path, Some(&auth_path)).unwrap();
+    assert!(
+      accounts.is_empty(),
+      "a persisted auth store supersedes malformed inline data"
+    );
+  }
+
+  #[test]
+  fn preview_captures_accounts_and_policy_from_the_same_primary_document() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("config.toml");
+    let config =
+      |port: u16, id: &str| format!("[server]\nport = {port}\n[[accounts]]\nid = '{id}'\nprovider = 'openai'\n");
+    fs::write(&path, config(4141, "first")).unwrap();
+    let input = LegacyMigrationInput::read(&path).unwrap();
+    fs::write(&path, config(4242, "second")).unwrap();
+    let (loaded, accounts) = input.into_parts(None).unwrap();
+    assert_eq!(loaded.config.server.port, 4141);
+    assert_eq!(accounts[0].id, "first");
+    let (loaded, accounts) = LegacyMigrationInput::read(&path).unwrap().into_parts(None).unwrap();
+    assert_eq!(loaded.config.server.port, 4242);
+    assert_eq!(accounts[0].id, "second");
   }
 
   #[test]

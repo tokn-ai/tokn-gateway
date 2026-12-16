@@ -5,6 +5,7 @@ use std::sync::Arc;
 use tokn_accounts::link::{AccountPoolRuntimes, PoolAcquire};
 use tokn_accounts::selection::provider_allowed;
 use tokn_core::provider::ProviderRequestKind;
+use tokn_core::request_event::{RecordEvent, RoutingOutcome, RoutingRecord};
 use tokn_policy::{AccountPoolId, ProviderId, RelayDestination, RelayRoute};
 use tokn_requests::event::Stage;
 use tokn_requests::pipeline::ctx::PipelineCtx;
@@ -18,14 +19,45 @@ use tokn_requests::v2::selection::{allowed_provider_ids, invalid_route_request, 
 
 pub(super) const V2_PROXY_ORIGIN_KEY: &str = "v2.proxy.origin";
 
+pub(super) struct ProxyRouting {
+  pub profile_id: SmolStr,
+  pub route_id: SmolStr,
+  pub mode: &'static str,
+}
+
+impl ProxyRouting {
+  fn record(&self, ctx: &PipelineCtx, routing: RoutingOutcome) {
+    ctx.emit_record(RecordEvent::Routing(RoutingRecord {
+      profile_id: self.profile_id.clone(),
+      route_id: self.route_id.clone(),
+      mode: SmolStr::new_static(self.mode),
+      routing,
+    }));
+  }
+
+  fn rejected(&self, ctx: &PipelineCtx, error: PipelineError) -> PipelineError {
+    self.record(
+      ctx,
+      match error.inner() {
+        RequestsError::ProviderAccessDenied => RoutingOutcome::AccessDenied,
+        RequestsError::NoProviderAccount { .. } => RoutingOutcome::NoEligibleAccount,
+        _ => RoutingOutcome::InvalidRoute,
+      },
+    );
+    error
+  }
+}
+
 pub(super) struct V2ClientResolve {
+  history: ProxyRouting,
   fixed_provider: Option<ProviderId>,
   allowed_origins: Option<BTreeMap<String, ProviderId>>,
 }
 
 impl V2ClientResolve {
-  pub(super) fn new(fixed_provider: Option<ProviderId>) -> Self {
+  pub(super) fn new(history: ProxyRouting, fixed_provider: Option<ProviderId>) -> Self {
     Self {
+      history,
       fixed_provider,
       allowed_origins: None,
     }
@@ -40,12 +72,35 @@ impl V2ClientResolve {
 #[async_trait]
 impl ResolveStage for V2ClientResolve {
   async fn resolve(&self, ctx: &PipelineCtx, extracted: &Extracted) -> Result<Resolved, PipelineError> {
-    if let Some(origins) = &self.allowed_origins {
+    let provider = self.fixed_provider.as_ref().or_else(|| {
+      self
+        .allowed_origins
+        .as_ref()?
+        .get(ctx.config.get_str(V2_PROXY_ORIGIN_KEY)?)
+    });
+    let result = self
+      .resolve_client(ctx, extracted, provider)
+      .await
+      .map_err(|error| self.history.rejected(ctx, error))?;
+    self.history.record(
+      ctx,
+      RoutingOutcome::Selected {
+        provider_id: provider.map(|id| SmolStr::new(id.as_str())),
+      },
+    );
+    Ok(result)
+  }
+}
+
+impl V2ClientResolve {
+  async fn resolve_client(
+    &self,
+    ctx: &PipelineCtx,
+    extracted: &Extracted,
+    provider: Option<&ProviderId>,
+  ) -> Result<Resolved, PipelineError> {
+    if self.allowed_origins.is_some() {
       let allowed = allowed_provider_ids(ctx)?;
-      let provider = ctx
-        .config
-        .get_str(V2_PROXY_ORIGIN_KEY)
-        .and_then(|origin| origins.get(origin));
       if !provider.is_some_and(|id| provider_allowed(id.as_str(), allowed.as_ref())) {
         return Err(PipelineError::permanent(
           Stage::Resolve,
@@ -61,6 +116,7 @@ impl ResolveStage for V2ClientResolve {
 }
 
 pub(super) struct V2ProxyResolve {
+  history: ProxyRouting,
   target: ProxyRelayTarget,
   state: Arc<SelectionState>,
 }
@@ -72,6 +128,7 @@ enum ProxyRelayTarget {
 
 impl V2ProxyResolve {
   pub(super) fn new(
+    history: ProxyRouting,
     route: &RelayRoute,
     pool_id: &AccountPoolId,
     pools: &AccountPoolRuntimes,
@@ -88,6 +145,7 @@ impl V2ProxyResolve {
     };
     Ok((
       Self {
+        history,
         target,
         state: state.clone(),
       },
@@ -114,33 +172,41 @@ impl V2ProxyResolve {
 #[async_trait]
 impl ResolveStage for V2ProxyResolve {
   async fn resolve(&self, ctx: &PipelineCtx, extracted: &Extracted) -> Result<Resolved, PipelineError> {
-    let provider = self.provider(ctx)?;
-    let allowed = allowed_provider_ids(ctx)?;
+    let reject = |error| self.history.rejected(ctx, error);
+    let provider = self.provider(ctx).map_err(reject)?;
+    let allowed = allowed_provider_ids(ctx).map_err(reject)?;
     if !provider_allowed(provider.as_str(), allowed.as_ref()) {
-      return Err(PipelineError::permanent(
+      return Err(reject(PipelineError::permanent(
         Stage::Resolve,
         RequestsError::ProviderAccessDenied,
-      ));
+      )));
     }
     let binding = match self.state.pool().acquire(extracted.session_id.as_deref(), |binding| {
       binding.provider_id() == provider
     }) {
       PoolAcquire::Selected(binding) => binding,
-      PoolAcquire::CoolingDown { .. } => {
-        return Err(PipelineError::recoverable(
-          Stage::Resolve,
-          RequestsError::AccountsUnavailable,
-        ));
+      PoolAcquire::CoolingDown { retry_at, cause } => {
+        let remaining = retry_at.saturating_duration_since(std::time::Instant::now());
+        self
+          .history
+          .record(ctx, RoutingOutcome::unavailable(Some(remaining), cause));
+        return Err(PipelineError::accounts_unavailable(Some(remaining)));
       }
       PoolAcquire::NoEligible => {
-        return Err(PipelineError::permanent(
+        return Err(reject(PipelineError::permanent(
           Stage::Resolve,
           RequestsError::NoProviderAccount {
             provider_id: SmolStr::new(provider.as_str()),
           },
-        ));
+        )));
       }
     };
+    self.history.record(
+      ctx,
+      RoutingOutcome::Selected {
+        provider_id: Some(SmolStr::new(provider.as_str())),
+      },
+    );
     let request_kind = ctx
       .request_endpoint
       .resolved()

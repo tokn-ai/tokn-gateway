@@ -14,8 +14,12 @@ use tokn_maintenance::{
   MigrationPayloadSize, MigrationProgressEvent, PruneEntry, PruneOutcome, PruneProgressEvent, PruneReport,
 };
 
+mod routing;
+
 #[derive(Subcommand, Debug)]
 pub enum RequestsCmd {
+  /// Inspect recorded routing decisions and cooldowns for individual attempts.
+  Routing(routing::RoutingArgs),
   /// Convert existing request archives to the configured format.
   Migrate(MigrateArgs),
   /// Remove archived request databases and redundant archive copies after verification.
@@ -38,6 +42,7 @@ pub struct PruneArgs {
 
 pub async fn run(cfg_path: Option<PathBuf>, cmd: RequestsCmd) -> Result<()> {
   match cmd {
+    RequestsCmd::Routing(args) => routing::run(cfg_path.as_deref(), args),
     RequestsCmd::Migrate(args) => migrate(cfg_path.as_deref(), args),
     RequestsCmd::Prune(args) => prune(cfg_path.as_deref(), args),
   }

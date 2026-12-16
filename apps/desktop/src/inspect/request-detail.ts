@@ -6,6 +6,7 @@ import {
   displayPath,
   formatMilliseconds,
   formatTimestamp,
+  jsonRecord,
   numberField,
   requestOutcome,
   stringField,
@@ -18,6 +19,7 @@ import type {
   TimezoneMode,
 } from "./types";
 import { isCodexWebSearchEndpoint } from "./web-search";
+import { routingSummary } from "./routing-summary";
 import { isLlmRequest } from "./llm-request";
 import {
   classificationSourceLabel,
@@ -53,25 +55,6 @@ function displayValue(value: unknown): string {
     return value ? "Yes" : "No";
   }
   return String(value);
-}
-
-function jsonRecord(value: unknown): Record<string, unknown> | undefined {
-  if (value !== null && typeof value === "object" && !Array.isArray(value)) {
-    return value as Record<string, unknown>;
-  }
-  if (typeof value === "string") {
-    try {
-      const parsed = JSON.parse(value) as unknown;
-      return parsed !== null &&
-        typeof parsed === "object" &&
-        !Array.isArray(parsed)
-        ? (parsed as Record<string, unknown>)
-        : undefined;
-    } catch {
-      return undefined;
-    }
-  }
-  return undefined;
 }
 
 function nestedValue(
@@ -552,6 +535,7 @@ export class RequestDetailView extends LitElement {
     const provider_status =
       numberField(request, "outbound_resp_status") ??
       this.summary?.outbound_resp_status;
+    const routing = routingSummary(request.ctx_json);
     const failed = outcome.tone === "error";
     const provider_failed = provider_status != null && provider_status >= 400;
     const title = failed
@@ -654,6 +638,18 @@ export class RequestDetailView extends LitElement {
                   <span aria-hidden="true">→</span>
                 </button>
               </div>`
+            : nothing
+        }
+        ${
+          routing
+            ? html`<section
+                class="request-routing"
+                aria-label="Recorded routing decision"
+              >
+                <strong>Routing</strong>
+                ${routing.policy ? html`<span>${routing.policy}</span>` : nothing}
+                ${routing.decision ? html`<span>${routing.decision}</span>` : nothing}
+              </section>`
             : nothing
         }
         ${this.renderSummary(request)}

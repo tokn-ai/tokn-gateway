@@ -290,19 +290,16 @@ impl Drop for StandardEvents {
 pub(super) fn request_service(
   state: Arc<crate::session::ExecutionState>,
   profile: tokn_policy::ProfileId,
-  providers: &tokn_accounts::link::ProviderGraph,
   http: &super::HttpClients,
   events: Arc<EventBus>,
   mode: super::BuildMode,
 ) -> crate::RequestService {
-  let bindings: Arc<[_]> = providers.bindings().cloned().collect();
   let managed = http.managed.clone();
   let opaque = http.opaque.clone();
   let clock = TokioRuntime::new();
   crate::RequestService::new(tower::service_fn(move |request: crate::ExecutionRequest| {
     let state = state.clone();
     let profile = profile.clone();
-    let bindings = bindings.clone();
     let transport = ReqwestExchange::with_clients(managed.clone(), opaque.clone());
     let clock = clock.clone();
     let events = StandardEvents::new(events.clone());
@@ -316,7 +313,6 @@ pub(super) fn request_service(
           },
         )
       })?;
-      refresh_models(&state, &bindings);
       // Opaque gateway admission can retain only the decoded bytes. Parse the
       // inspection copy here while leaving the original wire payload intact.
       let body = if inbound.body_json.is_null() {
@@ -402,71 +398,6 @@ fn allowed_providers(
     })
 }
 
-pub(super) fn refresh_models(
-  state: &crate::session::ExecutionState,
-  bindings: &[Arc<tokn_accounts::link::ProviderBinding>],
-) {
-  use crate::session::{ModelCapabilities, ModelInventory};
-  use std::collections::BTreeSet;
-  for binding in bindings {
-    let provider = binding.driver();
-    let info = provider.info();
-    let catalogue = info
-      .model_cache
-      .catalogue_models()
-      .unwrap_or_else(|| info.default_models.clone());
-    let mut ids = catalogue.iter().map(|model| model.id.clone()).collect::<BTreeSet<_>>();
-    ids.extend(info.model_cache.snapshot().unwrap_or_default());
-    let mut inventory = ModelInventory::new();
-    for id in ids {
-      let model_info = provider.model_info(&id);
-      let reasoning_efforts = provider.reasoning_efforts(&id);
-      let reasoning_supported = if reasoning_efforts.as_ref().is_some_and(|values| !values.is_empty()) {
-        Some(true)
-      } else {
-        model_info.as_ref().map(|model| model.capabilities.reasoning)
-      };
-      let endpoints = [
-        tokn_core::Endpoint::ChatCompletions,
-        tokn_core::Endpoint::Responses,
-        tokn_core::Endpoint::Messages,
-      ]
-      .into_iter()
-      .filter(|endpoint| provider.has_endpoint(&id, *endpoint))
-      .collect();
-      inventory.insert(
-        id.into(),
-        ModelCapabilities {
-          endpoints: Some(endpoints),
-          reasoning_efforts,
-          reasoning_supported,
-          input_modalities: model_info
-            .as_ref()
-            .map(|model| media_modalities(&model.capabilities.input)),
-          output_modalities: model_info
-            .as_ref()
-            .map(|model| media_modalities(&model.capabilities.output)),
-        },
-      );
-    }
-    state.set_binding_models(binding.provider_id(), binding.account_id(), inventory);
-  }
-}
-
-fn media_modalities(modalities: &tokn_core::provider::Modalities) -> Vec<tokn_core::content::MediaKind> {
-  use tokn_core::content::MediaKind;
-  [
-    (modalities.text, MediaKind::Text),
-    (modalities.image, MediaKind::Image),
-    (modalities.audio, MediaKind::Audio),
-    (modalities.video, MediaKind::Video),
-    (modalities.pdf, MediaKind::Document),
-  ]
-  .into_iter()
-  .filter_map(|(supported, kind)| supported.then_some(kind))
-  .collect()
-}
-
 /// Preserve the standard request error taxonomy when presenting session errors.
 pub fn pipeline_error(error: crate::session::Error, endpoint: tokn_core::Endpoint) -> crate::PipelineError {
   use crate::pipeline::error::RequestsError;
@@ -489,7 +420,7 @@ pub fn pipeline_error(error: crate::session::Error, endpoint: tokn_core::Endpoin
     },
     ErrorKind::ProviderAccessDenied => RequestsError::ProviderAccessDenied,
     ErrorKind::NoAccount { model } => RequestsError::NoAccount { endpoint, model },
-    ErrorKind::AccountsUnavailable => RequestsError::AccountsUnavailable,
+    ErrorKind::AccountsUnavailable { retry_after, .. } => RequestsError::AccountsUnavailable { retry_after },
     ErrorKind::InvalidRoute | ErrorKind::Continuation(_) => {
       RequestsError::InvalidRouteRequest { message: error.message }
     }

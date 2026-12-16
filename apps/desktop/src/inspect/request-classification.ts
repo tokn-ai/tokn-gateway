@@ -1,3 +1,4 @@
+import { jsonRecord } from "./format.js";
 import type { RequestClassification } from "./types.js";
 
 const SOURCE_LABELS: Record<RequestClassification["source"], string> = {
@@ -7,19 +8,6 @@ const SOURCE_LABELS: Record<RequestClassification["source"], string> = {
   claude_code_prompt: "Claude Code prompt",
   opencode_prompt: "OpenCode prompt",
 };
-
-function jsonRecord(value: unknown): Record<string, unknown> | undefined {
-  if (typeof value === "string") {
-    try {
-      value = JSON.parse(value) as unknown;
-    } catch {
-      return undefined;
-    }
-  }
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
-}
 
 export function readRequestClassification(
   request: Record<string, unknown>,

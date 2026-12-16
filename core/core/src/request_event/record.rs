@@ -25,7 +25,68 @@
 use crate::headers::HeaderMap;
 use crate::types::{Bytes, SmolStr};
 use crate::usage::Usage;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+
+/// The response that started a binding's current cooldown. Only the configured
+/// provider and response status are retained, never a URL, account or body.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct CooldownCause {
+  pub provider_id: SmolStr,
+  pub source: CooldownSource,
+  pub status: u16,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CooldownSource {
+  Upstream,
+  CredentialRefresh,
+}
+
+/// What happened at resolution, independently of the later send result.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum RoutingOutcome {
+  Selected {
+    /// Configured provider, absent for an unmapped original destination.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    provider_id: Option<SmolStr>,
+  },
+  CoolingDown {
+    /// Snapshot at resolution time for the earliest permitted binding.
+    retry_after_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cause: Option<CooldownCause>,
+  },
+  Unavailable,
+  NoEligibleAccount,
+  AccessDenied,
+  InvalidRoute,
+  ContinuationRejected,
+  Rejected,
+}
+
+impl RoutingOutcome {
+  pub fn unavailable(retry_after: Option<core::time::Duration>, cause: Option<CooldownCause>) -> Self {
+    match retry_after {
+      Some(remaining) => Self::CoolingDown {
+        retry_after_ms: remaining.as_millis().try_into().unwrap_or(u64::MAX),
+        cause,
+      },
+      None => Self::Unavailable,
+    }
+  }
+}
+
+/// Compiled policy and selection result for a single attempt. Client-supplied
+/// route hints are deliberately separate from these fields.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct RoutingRecord {
+  pub mode: SmolStr,
+  pub profile_id: SmolStr,
+  pub route_id: SmolStr,
+  pub routing: RoutingOutcome,
+}
 
 /// A local rejection returned before the request pipeline takes ownership.
 ///
@@ -62,6 +123,8 @@ pub struct IngressRejection {
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum RecordEvent {
+  /// Emitted once per resolution, including blocked attempts and retries.
+  Routing(RoutingRecord),
   /// Complete record for a request rejected before pipeline dispatch.
   IngressRejected(IngressRejection),
   /// Inbound client->router connection facts captured by the transport

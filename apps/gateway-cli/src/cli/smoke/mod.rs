@@ -1,8 +1,9 @@
+use super::OutputFormat;
 use crate::cli::config_context::{compile_effective_v2_config, EffectiveV2Config};
 use anyhow::Result;
-use clap::{Subcommand, ValueEnum};
+use clap::Subcommand;
 use std::path::{Path, PathBuf};
-use tokn_router_legacy_config::v2::{V2ProjectionOptions, V2ProjectionWarning};
+use tokn_router_legacy_config::v2::V2ProjectionOptions;
 
 mod model;
 mod provider;
@@ -11,12 +12,6 @@ mod send;
 pub use model::ModelArgs;
 pub use provider::ProviderArgs;
 pub use send::SendArgs;
-
-#[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
-pub enum OutputFormat {
-  Text,
-  Json,
-}
 
 #[derive(Subcommand, Debug)]
 pub enum SmokeCmd {
@@ -38,30 +33,61 @@ pub async fn run_cmd(cfg_path: Option<PathBuf>, cmd: SmokeCmd) -> Result<()> {
 
 fn load_effective_v2_config(explicit: Option<&Path>) -> Result<EffectiveV2Config> {
   let config = tokn_config::load_config(explicit)?;
-  let projected_legacy = config.schema() == tokn_config::ConfigSchema::Legacy;
-  let config_path = config.path().to_path_buf();
-  let accounts = crate::server_runtime::load_accounts(Some(&config_path))?;
+  let accounts = crate::server_runtime::load_accounts(Some(config.path()))?;
   let effective = compile_effective_v2_config(config, accounts, V2ProjectionOptions::default())?;
-  if projected_legacy {
-    log_projection_warnings(&effective.config_path, &effective.warnings);
-  }
+  effective.log_warnings();
   Ok(effective)
-}
-
-fn log_projection_warnings(config_path: &Path, warnings: &[V2ProjectionWarning]) {
-  tracing::warn!(
-    config = %config_path.display(),
-    warning_count = warnings.len(),
-    "legacy config is running through the in-memory v2 smoke runtime"
-  );
-  for warning in warnings {
-    tracing::warn!(config = %config_path.display(), warning = %warning, "legacy-to-v2 projection warning");
-  }
 }
 
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn native_config_warns_only_about_ignored_destinations_of_enabled_providers() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("config.toml");
+    std::fs::write(
+      &path,
+      r#"
+schema_version = 2
+[providers.deepseek]
+enable = false
+[providers.custom]
+driver = "openai"
+base_url = "https://backend.invalid/v1/"
+[listeners.api]
+kind = "llm_api"
+bind = "127.0.0.1:4141"
+client_auth = "none"
+"#,
+    )
+    .unwrap();
+    let config = tokn_config::load_config(Some(&path)).unwrap();
+    let accounts = [
+      ("openai", "http://127.0.0.1:8080/v1"),
+      ("deepseek", "https://other.invalid"),
+      ("custom", "https://backend.invalid/v1"),
+    ]
+    .map(|(provider, url)| {
+      toml::from_str(&format!("id='{provider}'\nprovider='{provider}'\nbase_url='{url}'\n")).unwrap()
+    });
+    let effective = compile_effective_v2_config(config, accounts.into(), V2ProjectionOptions::default()).unwrap();
+    assert_eq!(
+      effective.warnings,
+      [
+        tokn_router_legacy_config::v2::V2ProjectionWarning::AccountBaseUrlIgnored {
+          provider: "openai".into(),
+          count: 1,
+        }
+      ]
+    );
+    assert_eq!(
+      effective.accounts[0].base_url.as_deref(),
+      Some("http://127.0.0.1:8080/v1")
+    );
+    assert_eq!(effective.compiled.gateway().providers()["openai"].base_url(), None);
+  }
 
   #[test]
   fn legacy_config_is_projected_instead_of_entering_the_strict_v2_loader() {

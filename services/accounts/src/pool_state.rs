@@ -8,7 +8,7 @@
 use alloc::{collections::BTreeMap, vec::Vec};
 use core::{fmt, time::Duration};
 
-use tokn_core::{time::Moment, types::SmolStr};
+use tokn_core::{request_event::CooldownCause, time::Moment, types::SmolStr};
 
 const MAX_COOLDOWN_EXPONENT: u32 = 5;
 const AFFINITY_GC_INTERVAL: usize = 1024;
@@ -43,8 +43,19 @@ impl AffinityPolicy {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Selection<K, M> {
   Selected(K),
-  CoolingDown { retry_at: M },
+  CoolingDown { retry_at: M, cause: Option<CooldownCause> },
   NoEligible,
+}
+
+impl<K, M> Selection<K, M> {
+  /// Adapt the selected key without losing a cooldown or an empty result.
+  pub fn map<T>(self, f: impl FnOnce(K) -> T) -> Selection<T, M> {
+    match self {
+      Self::Selected(key) => Selection::Selected(f(key)),
+      Self::CoolingDown { retry_at, cause } => Selection::CoolingDown { retry_at, cause },
+      Self::NoEligible => Selection::NoEligible,
+    }
+  }
 }
 
 /// Invalid pool construction or a mutation for a key outside this pool.
@@ -65,10 +76,11 @@ impl<K: fmt::Debug> fmt::Display for PoolError<K> {
 
 impl<K: fmt::Debug> core::error::Error for PoolError<K> {}
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct Cooldown<M> {
   consecutive_failures: u32,
   retry_at: Option<M>,
+  cause: Option<CooldownCause>,
 }
 
 impl<M> Default for Cooldown<M> {
@@ -76,6 +88,7 @@ impl<M> Default for Cooldown<M> {
     Self {
       consecutive_failures: 0,
       retry_at: None,
+      cause: None,
     }
   }
 }
@@ -185,7 +198,10 @@ impl<K: Ord + Clone, M: Moment> PoolState<K, M> {
       return Selection::Selected(key);
     }
     match earliest_retry {
-      Some(retry_at) => Selection::CoolingDown { retry_at },
+      Some((retry_at, cause)) => Selection::CoolingDown {
+        retry_at,
+        cause: cause.cloned(),
+      },
       None => Selection::NoEligible,
     }
   }
@@ -219,6 +235,16 @@ impl<K: Ord + Clone, M: Moment> PoolState<K, M> {
   /// deadline. A new failure after expiry doubles the delay up to 32 times
   /// the base. Only success resets the failure history.
   pub fn record_failure(&mut self, now: M, key: &K) -> Result<M, PoolError<K>> {
+    self.record_failure_with_cause(now, key, None)
+  }
+
+  /// Overlapping failures preserve both the first deadline and its cause.
+  pub fn record_failure_with_cause(
+    &mut self,
+    now: M,
+    key: &K,
+    cause: Option<CooldownCause>,
+  ) -> Result<M, PoolError<K>> {
     let cooldown = self
       .cooldowns
       .get_mut(key)
@@ -230,6 +256,7 @@ impl<K: Ord + Clone, M: Moment> PoolState<K, M> {
     let duration = cooldown_duration(self.failure_cooldown, cooldown.consecutive_failures);
     let retry_at = now.saturating_add(duration);
     cooldown.retry_at = Some(retry_at);
+    cooldown.cause = cause;
     Ok(retry_at)
   }
 
@@ -268,13 +295,13 @@ fn is_cooling<M: Moment>(cooldown: &Cooldown<M>, now: M) -> bool {
   cooldown.retry_at.is_some_and(|retry_at| retry_at > now)
 }
 
-fn select_tier<K: Ord + Clone, M: Moment>(
+fn select_tier<'a, K: Ord + Clone, M: Moment>(
   accounts: &[K],
   cursor: &mut usize,
-  cooldowns: &BTreeMap<K, Cooldown<M>>,
+  cooldowns: &'a BTreeMap<K, Cooldown<M>>,
   now: M,
   eligible_ranks: &BTreeMap<K, i32>,
-  earliest_retry: &mut Option<M>,
+  earliest_retry: &mut Option<(M, Option<&'a CooldownCause>)>,
 ) -> Option<K> {
   let mut candidates = Vec::new();
   let mut best_rank = None;
@@ -284,8 +311,8 @@ fn select_tier<K: Ord + Clone, M: Moment>(
     };
     let cooldown = &cooldowns[key];
     if let Some(retry_at) = cooldown.retry_at.filter(|retry_at| *retry_at > now) {
-      if earliest_retry.is_none_or(|current| retry_at < current) {
-        *earliest_retry = Some(retry_at);
+      if earliest_retry.is_none_or(|(current, _)| retry_at < current) {
+        *earliest_retry = Some((retry_at, cooldown.cause.as_ref()));
       }
       continue;
     }
@@ -350,7 +377,10 @@ mod tests {
     assert_eq!(state.record_failure(time(12), &"fallback").unwrap(), time(15));
     assert_eq!(
       state.select(time(12), None, &eligible),
-      Selection::CoolingDown { retry_at: time(13) }
+      Selection::CoolingDown {
+        retry_at: time(13),
+        cause: None
+      }
     );
     assert_eq!(state.select(time(13), None, &eligible), Selection::Selected("a"));
   }
@@ -367,7 +397,10 @@ mod tests {
     let eligible = ranks([("a", 0)]);
     assert_eq!(
       state.select(time(59), None, &eligible),
-      Selection::CoolingDown { retry_at: time(60) }
+      Selection::CoolingDown {
+        retry_at: time(60),
+        cause: None
+      }
     );
     assert_eq!(state.select(time(60), None, &eligible), Selection::Selected("a"));
     assert_eq!(state.record_failure(time(60), &"a").unwrap(), time(180));
@@ -385,12 +418,18 @@ mod tests {
     // The fallback deadline is earlier than either eligible active binding.
     assert_eq!(
       state.select(time(2), None, &ranks([("a", 0), ("b", 100), ("fallback", -1)])),
-      Selection::CoolingDown { retry_at: time(3) }
+      Selection::CoolingDown {
+        retry_at: time(3),
+        cause: None
+      }
     );
     // Removing that binding from request eligibility also removes its deadline.
     assert_eq!(
       state.select(time(2), None, &ranks([("a", 0), ("b", 100)])),
-      Selection::CoolingDown { retry_at: time(4) }
+      Selection::CoolingDown {
+        retry_at: time(4),
+        cause: None
+      }
     );
     assert_eq!(
       state.select(time(2), None, &ranks([("unknown", 0)])),
@@ -524,7 +563,7 @@ mod tests {
     assert_eq!(state.cooldowns[&"a"].retry_at, Some(retry_at));
     assert_eq!(
       state.select(time(1), None, &ranks([("a", 0)])),
-      Selection::CoolingDown { retry_at }
+      Selection::CoolingDown { retry_at, cause: None }
     );
     assert!(!state.affinity.contains_key("new-session"));
   }

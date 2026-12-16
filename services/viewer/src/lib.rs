@@ -20,7 +20,7 @@ pub use requests::{
   list_latest_requests, list_request_url_paths, list_requests, recent_requests, InvalidRequestCursor,
   InvalidRequestPayloadField, LatestRequests, LlmItemDetail, LlmMessageSummary, LlmRequestContentSummary,
   LlmToolDefinitionSummary, RecentRequest, RequestCursor, RequestDetail, RequestListOptions, RequestPage,
-  RequestPayload, RequestPayloadField, RequestSummary, RequestUrlPath,
+  RequestPayload, RequestPayloadField, RequestSummary, RequestUrlPath, RoutingSummary,
 };
 pub use sessions::{
   get_session, get_session_from_db, get_session_node_from_db, list_sessions, list_sessions_from_db, SessionDetail,

@@ -920,6 +920,9 @@ pub fn retry_schedule_and_exhaustion() {
       assert_eq!(error.stage, "resolve");
       assert!(error.recoverable);
       assert!(error.message.contains("temporarily unavailable"));
+      // The first HTTP failure started a 60-second cooldown before the
+      // request spent 2 + 4 milliseconds backing off on other accounts.
+      assert_eq!(error.account_retry_after(), Some(Duration::from_millis(59_994)));
     }
   }
 }

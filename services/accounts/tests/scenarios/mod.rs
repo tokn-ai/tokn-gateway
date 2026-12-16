@@ -51,7 +51,10 @@ pub fn pool_selection_transcript() {
   pool.record_failure(at(1), &fallback).unwrap();
   assert_eq!(
     pool.select(at(1), Some(session), &ranks),
-    Selection::CoolingDown { retry_at: at(3) }
+    Selection::CoolingDown {
+      retry_at: at(3),
+      cause: None
+    }
   );
 
   pool.record_success(at(1), Some(session), &a).unwrap();
@@ -97,7 +100,10 @@ pub fn pool_selection_transcript() {
   independent.record_failure(at(0), &fallback).unwrap();
   assert_eq!(
     independent.select(at(1), None, &ranks),
-    Selection::CoolingDown { retry_at: at(2) }
+    Selection::CoolingDown {
+      retry_at: at(2),
+      cause: None
+    }
   );
   assert_eq!(selected(pool.select(at(9), None, &ranks)), b);
 
@@ -139,7 +145,7 @@ pub fn configured_routing_transcript() {
   use tokn_accounts::link::portable::{
     link_pool_metadata, link_provider_metadata, BindingMetadata, DestinationMetadata,
   };
-  use tokn_accounts::selection::{select_route, CandidateBinding, RouteSelection, SelectionRequest};
+  use tokn_accounts::selection::{select_route, CandidateBinding, RouteDecision, RouteSelection, SelectionRequest};
   use tokn_core::{account::AccountConfig, Endpoint};
   use tokn_policy::{DriverId, ProfileId, ProviderId};
 
@@ -262,19 +268,18 @@ pub fn configured_routing_transcript() {
           .iter()
           .chain(metadata.fallback())
           .map(|&index| (index, &candidates[index])),
-        |ranks| match state.select(now, None, ranks) {
-          Selection::Selected(index) => Some(index),
-          Selection::CoolingDown { .. } | Selection::NoEligible => None,
-        },
+        || now,
+        |ranks| state.select(now, None, &ranks),
       )
       .unwrap()
     };
-  let record = |selection: RouteSelection<usize>| {
+  let record = |decision: RouteDecision<usize>| {
+    assert_eq!(decision.retry_after, None);
     let RouteSelection::Selected {
       binding,
       model,
       endpoint,
-    } = selection
+    } = decision.selection
     else {
       panic!("expected a configured route selection");
     };
@@ -289,8 +294,12 @@ pub fn configured_routing_transcript() {
   transcript.push(record(decide(main_pool, &mut state, at(0), "primary/unlisted")));
   state.record_failure(at(0), &main_pool.fallback()[0]).unwrap();
   assert_eq!(
-    decide(main_pool, &mut state, at(0), "primary/unlisted"),
-    RouteSelection::Unavailable
+    decide(main_pool, &mut state, at(1), "primary/unlisted"),
+    RouteDecision {
+      selection: RouteSelection::Unavailable,
+      retry_after: Some(at(1)),
+      cooldown_cause: None,
+    }
   );
   transcript.push(record(decide(
     independent_pool,
@@ -299,8 +308,12 @@ pub fn configured_routing_transcript() {
     "primary/unlisted",
   )));
   assert_eq!(
-    decide(main_pool, &mut state, at(0), "outside/unlisted"),
-    RouteSelection::NoAccount
+    decide(main_pool, &mut state, at(1), "outside/unlisted"),
+    RouteDecision {
+      selection: RouteSelection::NoAccount,
+      retry_after: None,
+      cooldown_cause: None,
+    }
   );
   transcript.push(record(decide(outside_pool, &mut outside, at(0), "outside/unlisted")));
   transcript.push(record(decide(main_pool, &mut state, at(2), "primary/unlisted")));

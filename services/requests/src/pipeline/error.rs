@@ -38,7 +38,7 @@ pub enum RequestsError {
   NoAccount { endpoint: Endpoint, model: SmolStr },
 
   #[snafu(display("all eligible accounts are temporarily unavailable"))]
-  AccountsUnavailable,
+  AccountsUnavailable { retry_after: Option<std::time::Duration> },
 
   #[snafu(display("no account configured for provider {provider_id}"))]
   NoProviderAccount { provider_id: SmolStr },
@@ -181,6 +181,18 @@ impl PipelineError {
       inner,
       recoverable: true,
       stop: false,
+    }
+  }
+
+  pub fn accounts_unavailable(retry_after: Option<std::time::Duration>) -> Self {
+    Self::recoverable(Stage::Resolve, RequestsError::AccountsUnavailable { retry_after })
+  }
+
+  /// Time remaining on the earliest eligible account cooldown at resolution.
+  pub fn account_retry_after(&self) -> Option<std::time::Duration> {
+    match self.inner {
+      RequestsError::AccountsUnavailable { retry_after } => retry_after,
+      _ => None,
     }
   }
 

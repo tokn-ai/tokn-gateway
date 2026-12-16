@@ -1,15 +1,17 @@
 //! Shared v2 provider/model routing decisions used by gateway and injected execution.
 //!
-//! These rules are independent of account ownership, synchronization, transport,
-//! and time. Pool mutation belongs to [`crate::pool_state::PoolState`].
+//! Eligibility and ranking are independent of account health. The caller
+//! supplies pool transactions and a monotonic clock for cooldown decisions.
+//! Pool mutation belongs to [`crate::pool_state::PoolState`].
 
+use crate::pool_state::Selection;
 use alloc::{
   collections::{BTreeMap, BTreeSet},
   string::{String, ToString},
   vec::Vec,
 };
-use core::fmt;
-use tokn_core::{provider::Endpoint, types::SmolStr};
+use core::{fmt, time::Duration};
+use tokn_core::{provider::Endpoint, request_event::CooldownCause, time::Moment, types::SmolStr};
 use tokn_policy::{
   DriverId, ManagedRoute, ModelSelector, OperationPolicy, ProviderId, ProviderSelector, QualificationNamespace,
   RelayDestination, RoutePlan,
@@ -54,18 +56,73 @@ pub enum RouteSelection<T> {
   ProviderAccessDenied,
 }
 
+/// A routing result with timing information from the selected pool's clock.
+///
+/// A request-local filter can temporarily exclude all ranked bindings without
+/// putting any of them on cooldown. Only a real cooldown supplies a deadline.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RouteDecision<T> {
+  pub selection: RouteSelection<T>,
+  /// Time until the earliest permitted alternative can be retried.
+  /// This is a snapshot at resolution time, absent on success.
+  pub retry_after: Option<Duration>,
+  /// The response responsible for that exact deadline, when known.
+  pub cooldown_cause: Option<CooldownCause>,
+}
+
 /// Select an account for a managed route or a fixed-provider relay.
 ///
-/// `bindings` must contain only members of the selected pool. In particular,
-/// bindings in other pools must not contribute to access-denial diagnostics.
-/// Eligibility and ranking finish before each call to `acquire`, allowing the
-/// platform to lock or borrow pool state only for the selection transaction.
-/// The callback receives nonempty ranks and returns `None` when all those
-/// accounts are temporarily unavailable. Cooldown deadlines stay with the pool.
+/// Supply only the selected pool's bindings so other pools cannot affect
+/// discovery or access checks. The caller handles client credentials and
+/// resolves any origin-based relay destination before account selection.
 ///
-/// Relay destination admission and client-owned credentials are handled by the
-/// caller. An origin-based relay must be resolved before using account routing.
-pub fn select_route<'a, K, B, I, T, F>(
+/// `acquire` receives nonempty ranks after eligibility checks. It owns the
+/// ranks so request-local exclusions leave model discovery intact. Borrow
+/// or lock the pool only for the acquisition itself.
+///
+/// Use the same monotonic clock for `now` and pool deadlines. If all eligible
+/// alternatives are unavailable, the decision retains the earliest cooldown
+/// and its cause. A successful selection always omits both fields.
+pub fn select_route<'a, K, B, I, T, M, F>(
+  route: &RoutePlan,
+  request: SelectionRequest<'_>,
+  bindings: I,
+  now: impl FnOnce() -> M,
+  mut acquire: F,
+) -> Result<RouteDecision<T>, SelectionError>
+where
+  K: Ord,
+  M: Moment,
+  B: CandidateBinding + ?Sized + 'a,
+  I: Iterator<Item = (K, &'a B)> + Clone,
+  F: FnMut(BTreeMap<K, i32>) -> Selection<T, M>,
+{
+  let mut retry_at = None;
+  let selection = select_ranked(route, request, bindings, |ranks| match acquire(ranks) {
+    Selection::Selected(binding) => Some(binding),
+    Selection::CoolingDown {
+      retry_at: deadline,
+      cause,
+    } => {
+      if retry_at.as_ref().is_none_or(|(earliest, _)| deadline < *earliest) {
+        retry_at = Some((deadline, cause));
+      }
+      None
+    }
+    Selection::NoEligible => None,
+  })?;
+  let (retry_after, cooldown_cause) = match (&selection, retry_at) {
+    (RouteSelection::Unavailable, Some((deadline, cause))) => (Some(deadline.elapsed_since(now())), cause),
+    _ => (None, None),
+  };
+  Ok(RouteDecision {
+    selection,
+    retry_after,
+    cooldown_cause,
+  })
+}
+
+fn select_ranked<'a, K, B, I, T, F>(
   route: &RoutePlan,
   request: SelectionRequest<'_>,
   bindings: I,
@@ -75,7 +132,7 @@ where
   K: Ord,
   B: CandidateBinding + ?Sized + 'a,
   I: Iterator<Item = (K, &'a B)> + Clone,
-  F: FnMut(&BTreeMap<K, i32>) -> Option<T>,
+  F: FnMut(BTreeMap<K, i32>) -> Option<T>,
 {
   let managed = match route {
     RoutePlan::Managed(managed) => managed,
@@ -93,7 +150,7 @@ where
       if ranks.is_empty() {
         return Ok(RouteSelection::NoAccount);
       }
-      return Ok(match acquire(&ranks) {
+      return Ok(match acquire(ranks) {
         Some(binding) => RouteSelection::Selected {
           binding,
           model: SmolStr::new(request.model),
@@ -140,7 +197,7 @@ where
       if ranks.is_empty() {
         continue;
       }
-      if let Some(binding) = acquire(&ranks) {
+      if let Some(binding) = acquire(ranks) {
         return Ok(RouteSelection::Selected {
           binding,
           model: candidate.model,
@@ -426,13 +483,15 @@ mod tests {
     state: &mut PoolState<usize>,
     session: Option<&str>,
   ) -> RouteSelection<usize> {
-    select_route(route, request, bindings.iter().enumerate(), |ranks| {
-      match state.select(Duration::ZERO, session, ranks) {
-        Selection::Selected(key) => Some(key),
-        Selection::CoolingDown { .. } | Selection::NoEligible => None,
-      }
-    })
+    select_route(
+      route,
+      request,
+      bindings.iter().enumerate(),
+      || Duration::ZERO,
+      |ranks| state.select(Duration::ZERO, session, &ranks),
+    )
     .unwrap()
+    .selection
   }
 
   fn pool(active: Vec<usize>, fallback: Vec<usize>) -> PoolState<usize> {
@@ -576,6 +635,127 @@ mod tests {
   }
 
   #[test]
+  fn decision_uses_earliest_allowed_deadline_across_models_and_operations() {
+    let bindings = [
+      binding("first", &["a"], &[Endpoint::Responses]),
+      binding("second", &["a"], &[Endpoint::Messages]),
+      binding("third", &["b"], &[Endpoint::ChatCompletions]),
+      binding("denied", &["a"], &[Endpoint::Responses]),
+      binding("unrelated", &["other"], &[Endpoint::Responses]),
+    ];
+    let route = managed(ModelSelector::Family(
+      vec![ModelFamily::new("family", ["a", "b"])].into_boxed_slice(),
+    ));
+    let allowed = BTreeSet::from(["first".into(), "second".into(), "third".into(), "unrelated".into()]);
+    let mut state = pool(vec![0, 1, 3, 4], vec![2]);
+    // Deadlines and causes for denied and unrelated providers must stay invisible.
+    let cause = |key: usize, status| CooldownCause {
+      provider_id: SmolStr::new(bindings[key].provider_id().as_str()),
+      status,
+      source: tokn_core::request_event::CooldownSource::Upstream,
+    };
+    for (second, key) in [(0, 3), (1, 4), (2, 1), (3, 2), (4, 0)] {
+      state
+        .record_failure_with_cause(Duration::from_secs(second), &key, Some(cause(key, 502)))
+        .unwrap();
+    }
+    // A concurrent failure must not overwrite the first response.
+    state
+      .record_failure_with_cause(Duration::from_secs(5), &1, Some(cause(1, 503)))
+      .unwrap();
+    let now = Duration::from_millis(10_250);
+    let mut decide = |now, allowed: &BTreeSet<String>| {
+      select_route(
+        &route,
+        SelectionRequest {
+          allowed_providers: Some(allowed),
+          ..request("family")
+        },
+        bindings.iter().enumerate(),
+        || now,
+        |ranks| state.select(now, None, &ranks),
+      )
+      .unwrap()
+    };
+    assert_eq!(
+      decide(now, &allowed),
+      RouteDecision {
+        selection: RouteSelection::Unavailable,
+        retry_after: Some(Duration::from_millis(51_750)),
+        cooldown_cause: Some(cause(1, 502)),
+      }
+    );
+    // With the second provider excluded, member "b" can recover first.
+    let limited = BTreeSet::from(["first".into(), "third".into()]);
+    assert_eq!(decide(now, &limited).cooldown_cause, Some(cause(2, 502)));
+    assert_eq!(decide(now, &limited).retry_after, Some(Duration::from_millis(52_750)));
+    assert_eq!(
+      decide(now, &BTreeSet::new()),
+      RouteDecision {
+        selection: RouteSelection::ProviderAccessDenied,
+        retry_after: None,
+        cooldown_cause: None,
+      }
+    );
+    // The preferred operation is still cooling. Its deadline must not
+    // accompany the later selection on a compatible operation.
+    assert_eq!(
+      decide(Duration::from_secs(62), &allowed),
+      RouteDecision {
+        selection: RouteSelection::Selected {
+          binding: 1,
+          model: "a".into(),
+          endpoint: Endpoint::Messages,
+        },
+        retry_after: None,
+        cooldown_cause: None,
+      }
+    );
+  }
+
+  #[test]
+  fn request_local_exclusions_do_not_invent_a_cooldown() {
+    let bindings = [binding("local", &["model"], &[Endpoint::Responses])];
+    let route = managed(ModelSelector::Capability);
+    let decision = select_route(
+      &route,
+      request("model"),
+      bindings.iter().enumerate(),
+      || -> Duration { panic!("no cooldown to measure") },
+      |ranks| {
+        assert_eq!(ranks.len(), 1);
+        Selection::<usize, _>::NoEligible
+      },
+    )
+    .unwrap();
+    assert_eq!(decision.selection, RouteSelection::Unavailable);
+    assert_eq!(decision.retry_after, None);
+  }
+
+  #[test]
+  fn fixed_relay_deadline_can_expire_during_selection() {
+    let bindings = [binding("local", &[], &[])];
+    let route = RoutePlan::Relay(RelayRoute::new(
+      RelayDestination::FixedProvider(ProviderId::new("local").unwrap()),
+      RelayCredentials::AccountPool,
+      None,
+      RelayRetry::Never,
+    ));
+    let mut state = pool(vec![0], vec![]);
+    state.record_failure(Duration::ZERO, &0).unwrap();
+    let decision = select_route(
+      &route,
+      request("opaque"),
+      bindings.iter().enumerate(),
+      || Duration::from_secs(61),
+      |ranks| state.select(Duration::from_secs(59), None, &ranks),
+    )
+    .unwrap();
+    assert_eq!(decision.selection, RouteSelection::Unavailable);
+    assert_eq!(decision.retry_after, Some(Duration::ZERO));
+  }
+
+  #[test]
   fn provider_qualification_preserves_custom_binding_and_strips_qualifier() {
     let bindings = [
       binding("other", &[], &[Endpoint::Responses]),
@@ -593,10 +773,13 @@ mod tests {
         endpoint: Endpoint::Responses,
       }
     );
-    let error: Result<RouteSelection<usize>, _> =
-      select_route(&route, request("unqualified"), bindings.iter().enumerate(), |_| {
-        panic!("invalid request must not acquire a binding")
-      });
+    let error: Result<RouteDecision<usize>, _> = select_route(
+      &route,
+      request("unqualified"),
+      bindings.iter().enumerate(),
+      || Duration::ZERO,
+      |_| panic!("invalid request must not acquire a binding"),
+    );
     assert!(error.is_err());
   }
 
@@ -688,16 +871,24 @@ mod tests {
       }
     );
     let denied = BTreeSet::new();
-    let result: RouteSelection<usize> = select_route(
+    let result: RouteDecision<usize> = select_route(
       &route,
       SelectionRequest {
         allowed_providers: Some(&denied),
         ..request("opaque-model")
       },
       bindings.iter().enumerate(),
+      || Duration::ZERO,
       |_| panic!("denied relay must not acquire a binding"),
     )
     .unwrap();
-    assert_eq!(result, RouteSelection::ProviderAccessDenied);
+    assert_eq!(
+      result,
+      RouteDecision {
+        selection: RouteSelection::ProviderAccessDenied,
+        retry_after: None,
+        cooldown_cause: None,
+      }
+    );
   }
 }

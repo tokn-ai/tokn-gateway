@@ -217,6 +217,24 @@ impl RequestEventHandler {
     };
     match record {
       RecordEvent::IngressRejected(_) => unreachable!("ingress rejections have their own bootstrap timestamp"),
+      RecordEvent::Routing(record) => {
+        let json = serde_json::to_string(&record.routing).map_err(std::io::Error::other)?;
+        writer.conn.connection.execute(
+          "UPDATE request_connection
+           SET ctx_json = json_set(COALESCE(ctx_json, '{}'),
+             '$.mode', ?2, '$.profile_id', ?3, '$.route_id', ?4, '$.attempt', ?5, '$.routing', json(?6))
+           WHERE request_id = ?1",
+          params![
+            writer.id,
+            record.mode.as_str(),
+            record.profile_id.as_str(),
+            record.route_id.as_str(),
+            attempt,
+            json
+          ],
+        )?;
+        Ok(())
+      }
       RecordEvent::InboundConnection {
         user,
         api_key_id,

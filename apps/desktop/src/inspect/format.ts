@@ -213,6 +213,21 @@ export function eventDetail<T>(event: Event): T {
   return (event as CustomEvent<T>).detail;
 }
 
+export function jsonRecord(
+  value: unknown,
+): Record<string, unknown> | undefined {
+  if (typeof value === "string") {
+    try {
+      value = JSON.parse(value) as unknown;
+    } catch {
+      return undefined;
+    }
+  }
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
 export function stringField(
   record: Record<string, unknown>,
   field: string,

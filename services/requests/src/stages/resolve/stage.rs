@@ -36,7 +36,7 @@ pub enum SelectorOutcome {
   /// No account supports this endpoint+model combination.
   NoAccount,
   /// All accounts eligible for this request are temporarily unavailable.
-  Unavailable,
+  Unavailable { retry_after: Option<std::time::Duration> },
   /// A matching provider exists but is outside the caller's allowlist.
   ProviderAccessDenied,
 }
@@ -107,10 +107,7 @@ impl<S: AccountSelector + 'static> ResolveStage for PoolResolve<S> {
           model: extracted.model.clone(),
         },
       )),
-      SelectorOutcome::Unavailable => Err(PipelineError::recoverable(
-        Stage::Resolve,
-        RequestsError::AccountsUnavailable,
-      )),
+      SelectorOutcome::Unavailable { retry_after } => Err(PipelineError::accounts_unavailable(retry_after)),
       SelectorOutcome::ProviderAccessDenied => Err(PipelineError::permanent(
         Stage::Resolve,
         RequestsError::ProviderAccessDenied,

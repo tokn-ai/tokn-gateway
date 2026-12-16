@@ -60,8 +60,11 @@ loads accounts from `auth.yaml` and `auth.d`, then adds inline legacy accounts
 whose IDs are absent from that store. Store accounts take precedence when an
 inline account has the same ID. Account-level destinations are promoted to v2
 provider destinations; conflicting destinations within a provider are rejected.
-Native v2 input uses `[providers.<id>].base_url`, while account files supply
-credentials and do not override that destination.
+Native v2 takes the destination from `[providers.<id>].base_url` or the
+provider default. An enabled account with a conflicting URL produces a
+`ConfigWarning::AccountBaseUrlIgnored` warning with the affected provider
+and account count. The warning omits both URLs. To use distinct destinations
+for the same driver, configure separate provider IDs.
 
 Projection follows v2 routing and selection semantics. Unsupported legacy
 recipes fail during loading. Inspect `client.config_warnings()` for behavior
@@ -70,9 +73,8 @@ and request profile options accept original legacy names. Generated resource
 IDs are also accepted unless an original name shadows them; original names
 take precedence in a projected legacy snapshot. Legacy API/proxy listener
 settings are outside SDK execution; the client neither compiles nor starts those
-listeners. A successful reload
-replaces warnings with the new snapshot, including an empty list for native
-v2 input; a failed reload preserves the previous warnings and runtime.
+listeners. A successful reload replaces the warning list along with the
+active snapshot. A failed reload preserves the previous warnings and runtime.
 
 The client-bound builder is the shortest path for a one-off request:
 
@@ -391,6 +393,24 @@ acquired for a request. `Services` bundles that exchange, clock, and event sink.
 std response or local borrowed response. It performs no request orchestration.
 The SDK does not depend on the HTTP gateway crate.
 
+The file-backed SDK and the gateway both build a
+`tokn_requests::v2::PreparedExecution` for each configuration generation.
+It links each provider and account pool once. API profiles and proxy relays
+using the same pool share round-robin order, session affinity and cooldowns.
+Reload creates a new generation while existing requests keep their original
+pool handles. Embedded clients can still use `ExecutionState::with_models`
+with their own transport and clock.
+
+For low-level Rust integrations, call `PreparedExecution::new` and then
+`prepared.api_profile(...)` in place of `ExecutionState::use_standard_pools`
+and the standalone `build_api_profile`. This keeps profiles and bindings
+from the same generation together. Use `prepared.into_execution()` to obtain
+the linked session state. It owns the model sources and observes changes
+without a separate `StandardMetadata::refresh` call. Each attempt uses a
+shared, immutable inventory per configured provider. A model list or
+capability update takes effect on the next attempt. Injected clients can
+still replace the inventory for one binding with `set_binding_models`.
+
 ```text
 Client<P>
   ├─ active snapshot → ExecutionState
@@ -510,6 +530,24 @@ provider/account linking and route selection in `tokn-accounts`:
 - `PoolState` owns round-robin, cooldown, fallback tiers, and session affinity.
   The shared state locks each transaction under std and borrows it locally under
   `no_std`, using the selected adapter's monotonic clock.
+
+If you used the four-argument `select_route`, pass the pool's monotonic clock
+before the acquisition callback. The callback now takes the rank map by value
+and returns `pool_state::Selection`. Read `decision.selection` for the outcome
+and `decision.retry_after` and `decision.cooldown_cause` for cooldown details.
+
+```rust
+let decision = select_route(route, request, bindings, || clock.now(), |ranks| {
+  pool.select(clock.now(), session, &ranks)
+})?;
+```
+
+When all eligible accounts are cooling down, `error.account_retry_after()`
+returns the time remaining until the earliest permitted account can be tried
+again. The duration is measured at resolution time across compatible operations
+and model family members. Access denials, unsupported requests and transport
+errors return `None`. This information is advisory. The gateway keeps its
+existing HTTP 503 response and the SDK keeps its configured retry budget.
 
 Native provider transformations and credential policy are shared. Model
 discovery and cache refresh happen outside request execution; routing parity

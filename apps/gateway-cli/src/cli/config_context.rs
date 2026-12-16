@@ -1,15 +1,33 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use std::path::PathBuf;
 pub use tokn_accounts::context::{AccountView, ConfigContext, ResolvedProviderAuth};
 use tokn_config::SchemaConfig;
 use tokn_core::account::AccountConfig;
-use tokn_router_legacy_config::v2::{project_v2_config, V2ProjectionOptions, V2ProjectionWarning};
+use tokn_router_legacy_config::v2::{
+  account_destination_warnings, project_v2_config, V2ProjectionOptions, V2ProjectionWarning,
+};
+
 /// A native or projected configuration ready for the v2 runtime pipeline.
 pub(crate) struct EffectiveV2Config {
   pub compiled: tokn_config::v2::CompiledConfig,
   pub accounts: Vec<AccountConfig>,
   pub config_path: PathBuf,
   pub warnings: Vec<V2ProjectionWarning>,
+}
+
+impl EffectiveV2Config {
+  pub(super) fn log_warnings(&self) {
+    for warning in &self.warnings {
+      tracing::warn!(config = %self.config_path.display(), warning = %warning, "gateway configuration warning");
+    }
+  }
+
+  pub(super) fn into_runtime(self) -> tokn_gateway::runtime::RuntimeConfig {
+    tokn_gateway::runtime::RuntimeConfig {
+      compiled: self.compiled,
+      accounts: self.accounts,
+    }
+  }
 }
 
 /// Convert the result of the common schema loader into one effective v2
@@ -23,7 +41,8 @@ pub(crate) fn compile_effective_v2_config(
   let config_path = config.path().to_path_buf();
   match config {
     SchemaConfig::Legacy(loaded) => {
-      let projection = project_v2_config(&loaded.config, &accounts, projection_options)?;
+      let projection = project_v2_config(&loaded.config, &accounts, projection_options)
+        .context("project legacy config into the in-memory v2 runtime")?;
       let (_, compiled, accounts, warnings) = projection.into_parts();
       Ok(EffectiveV2Config {
         compiled,
@@ -32,11 +51,19 @@ pub(crate) fn compile_effective_v2_config(
         warnings,
       })
     }
-    SchemaConfig::V2 { config, .. } => Ok(EffectiveV2Config {
-      compiled: *config,
-      accounts,
-      config_path,
-      warnings: Vec::new(),
-    }),
+    SchemaConfig::V2 { config, .. } => {
+      let warnings = account_destination_warnings(&accounts, |name| {
+        let (id, provider) = config.gateway().providers().get_key_value(name)?;
+        provider
+          .base_url()
+          .or_else(|| tokn_accounts::native::provider_default_base_url(id, provider.driver()))
+      });
+      Ok(EffectiveV2Config {
+        compiled: *config,
+        accounts,
+        config_path,
+        warnings,
+      })
+    }
   }
 }

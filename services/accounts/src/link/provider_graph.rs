@@ -44,6 +44,10 @@ impl ProviderDestination {
     &self.target
   }
 
+  pub fn descriptor(&self) -> &'static ProviderDescriptor {
+    self.descriptor
+  }
+
   pub fn operation_url(&self, endpoint: Endpoint) -> tokn_core::provider::Result<reqwest::Url> {
     self.descriptor.operation_url(&self.target, endpoint)
   }
@@ -62,6 +66,7 @@ impl std::fmt::Debug for ProviderDestination {
 
 /// A credential-bearing driver instance bound to one configured provider.
 pub struct ProviderBinding {
+  binding_index: usize,
   key: ProviderBindingKey,
   driver_id: DriverId,
   account: Arc<AccountConfig>,
@@ -70,6 +75,12 @@ pub struct ProviderBinding {
 }
 
 impl ProviderBinding {
+  /// Position in this graph's enabled bindings, independent of account input
+  /// order, pool membership and the sorted provider lookup map.
+  pub fn binding_index(&self) -> usize {
+    self.binding_index
+  }
+
   pub fn key(&self) -> &ProviderBindingKey {
     &self.key
   }
@@ -167,6 +178,11 @@ pub struct ProviderGraph {
 }
 
 impl ProviderGraph {
+  /// The portable link result used to construct these exact runtime bindings.
+  pub fn metadata(&self) -> &ProviderMetadataGraph {
+    &self.metadata
+  }
+
   pub fn target(&self, provider: &ProviderId) -> Option<&ProviderTarget> {
     self.destination(provider).map(ProviderDestination::target)
   }
@@ -321,7 +337,7 @@ pub fn link_execution_provider_graph(
     })
     .collect();
   let mut bindings = BTreeMap::new();
-  for binding_metadata in metadata.bindings() {
+  for (binding_index, binding_metadata) in metadata.bindings().iter().enumerate() {
     let account = &mut linked_accounts[binding_metadata.account_order()];
     let provider_id = binding_metadata.provider_id();
     let driver_id = binding_metadata.driver_id();
@@ -343,6 +359,7 @@ pub fn link_execution_provider_graph(
       })?;
     let key = binding_metadata.key().clone();
     let binding = Arc::new(ProviderBinding {
+      binding_index,
       key: key.clone(),
       driver_id: driver_id.clone(),
       account: account.config.clone(),

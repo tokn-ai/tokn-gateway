@@ -8,8 +8,8 @@ use http::Method;
 use std::{collections::BTreeMap, sync::Arc};
 use tokn_accounts::{
   link::{
-    build_account_pool_runtimes, link_execution_account_pools, link_execution_provider_graph, ProviderDestination,
-    ProviderGraph,
+    build_account_pool_runtimes, link_execution_account_pools, link_execution_provider_graph, AccountPoolRuntimes,
+    ProviderDestination, ProviderGraph,
   },
   registry::Registry,
 };
@@ -18,7 +18,7 @@ use tokn_policy::{
   CredentialPolicy, ExecutionRules, ProfileId, RelayCredentials, RelayDestination, RouteKind, RoutePlan, WireIdentity,
 };
 
-use crate::{session::ExecutionState, RequestService, RetryPolicy, RunConfig, RunConfigBuilder};
+use crate::{session::ExecutionState, RequestService, RunConfig, RunConfigBuilder};
 
 /// Whether profile assembly includes the upstream send and response stages.
 #[derive(Clone, Copy)]
@@ -34,57 +34,50 @@ pub struct HttpClients {
   pub opaque: reqwest::Client,
 }
 
-/// Provider model caches belonging to one immutable execution configuration.
-///
-/// This is runtime metadata, separate from the HTTP, clock, and event adapters.
-/// Refreshing it only copies current model capabilities into the shared state;
-/// no lock is retained while a request is executing.
-pub struct StandardMetadata {
-  bindings: Arc<[Arc<tokn_accounts::link::ProviderBinding>]>,
-}
-
-impl StandardMetadata {
-  fn new(providers: &ProviderGraph) -> Self {
-    Self {
-      bindings: providers.bindings().cloned().collect(),
-    }
-  }
-
-  pub fn refresh(&self, execution: &ExecutionState) {
-    adapters::refresh_models(execution, &self.bindings);
-  }
-}
-
 /// Standard provider linking and mutable account state for a shared session.
 /// HTTP clients and per-request exchanges are deliberately constructed separately.
 pub struct PreparedExecution {
   execution: Arc<ExecutionState>,
-  metadata: StandardMetadata,
   providers: ProviderGraph,
+  pools: AccountPoolRuntimes,
 }
 
 impl PreparedExecution {
-  pub fn into_parts(self) -> (Arc<ExecutionState>, StandardMetadata) {
-    (self.execution, self.metadata)
+  /// Link every provider and pool once for this generation. Profiles, SDK
+  /// sessions and gateway proxies all use bindings from this single graph.
+  pub fn new(plan: ExecutionRules, accounts: &[AccountConfig]) -> anyhow::Result<Self> {
+    let providers = link_execution_provider_graph(&plan, accounts, &Registry::builtin())?;
+    let linked = link_execution_account_pools(&plan, &providers)?;
+    let pools = build_account_pool_runtimes(&linked);
+    let execution = Arc::new(ExecutionState::from_standard(plan, &providers, &pools)?);
+    Ok(Self {
+      execution,
+      providers,
+      pools,
+    })
+  }
+
+  pub fn rules(&self) -> &ExecutionRules {
+    self.execution.rules()
+  }
+
+  pub fn providers(&self) -> &ProviderGraph {
+    &self.providers
+  }
+
+  pub fn pools(&self) -> &AccountPoolRuntimes {
+    &self.pools
+  }
+
+  pub fn into_execution(self) -> Arc<ExecutionState> {
+    self.execution
   }
 }
 
 /// Prepare the same account and model state used by standard gateway sessions.
 /// The caller owns the resulting snapshot and starts sessions with its adapters.
 pub fn prepare_execution(plan: &ExecutionRules, accounts: &[AccountConfig]) -> anyhow::Result<PreparedExecution> {
-  let providers = link_execution_provider_graph(plan, accounts, &Registry::builtin())?;
-  let linked_pools = link_execution_account_pools(plan, &providers)?;
-  let pools = build_account_pool_runtimes(&linked_pools);
-  let execution = ExecutionState::new(plan.clone(), accounts.to_vec())?;
-  execution.use_standard_pools(&pools);
-  let execution = Arc::new(execution);
-  let metadata = StandardMetadata::new(&providers);
-  metadata.refresh(&execution);
-  Ok(PreparedExecution {
-    execution,
-    metadata,
-    providers,
-  })
+  PreparedExecution::new(plan.clone(), accounts)
 }
 
 impl HttpClients {
@@ -113,15 +106,7 @@ impl ConfiguredRuntime {
     let http = HttpClients::build(outbound)?;
     let mut profiles = BTreeMap::new();
     for id in plan.profiles().keys() {
-      if let Some(profile) = build_api_profile(
-        plan,
-        id,
-        &prepared.providers,
-        &http,
-        prepared.execution.clone(),
-        events.clone(),
-        BuildMode::Full,
-      )? {
+      if let Some(profile) = prepared.api_profile(id, &http, events.clone(), BuildMode::Full)? {
         profiles.insert(id.clone(), profile);
       }
     }
@@ -204,58 +189,56 @@ impl ApiProfileRuntime {
   }
 }
 
-/// Assemble the same generic API execution for SDK and gateway callers. Original-origin
-/// relay profiles require gateway proxy context and therefore return `None`.
-#[allow(clippy::too_many_arguments)]
-pub fn build_api_profile(
-  plan: &ExecutionRules,
-  id: &ProfileId,
-  providers: &ProviderGraph,
-  http: &HttpClients,
-  execution: Arc<ExecutionState>,
-  events: Arc<EventBus>,
-  mode: BuildMode,
-) -> anyhow::Result<Option<ApiProfileRuntime>> {
-  let profile = plan
-    .profile(id)
-    .ok_or_else(|| anyhow::anyhow!("missing profile '{id}'"))?;
-  let route = plan
-    .route(profile.route())
-    .ok_or_else(|| anyhow::anyhow!("profile '{id}' references missing route '{}'", profile.route()))?;
-  if route.header_patches().is_some() {
-    anyhow::bail!("profile '{id}' uses unsupported header patches");
-  }
-  if matches!(route, RoutePlan::Relay(relay) if matches!(relay.destination(), RelayDestination::Original)) {
-    return Ok(None);
-  }
-  RetryPolicy::from_route(plan, route)?;
-  let destination = match route {
-    RoutePlan::Relay(relay) if *relay.credentials() == RelayCredentials::Client => {
-      let RelayDestination::FixedProvider(provider) = relay.destination() else {
-        unreachable!("original-origin relay returned above")
-      };
-      Some(
-        providers
-          .destination(provider)
-          .cloned()
-          .ok_or_else(|| anyhow::anyhow!("profile '{id}' references missing provider '{provider}'"))?,
-      )
+impl PreparedExecution {
+  /// Assemble a validated API profile with the exact providers, metadata
+  /// and account pools of this generation. Original-origin relays require
+  /// gateway proxy context and return `None`.
+  pub fn api_profile(
+    &self,
+    id: &ProfileId,
+    http: &HttpClients,
+    events: Arc<EventBus>,
+    mode: BuildMode,
+  ) -> anyhow::Result<Option<ApiProfileRuntime>> {
+    let plan = self.rules();
+    let profile = plan
+      .profile(id)
+      .ok_or_else(|| anyhow::anyhow!("missing profile '{id}'"))?;
+    let route = plan
+      .route(profile.route())
+      .ok_or_else(|| anyhow::anyhow!("profile '{id}' references missing route '{}'", profile.route()))?;
+    if matches!(route, RoutePlan::Relay(relay) if matches!(relay.destination(), RelayDestination::Original)) {
+      return Ok(None);
     }
-    _ => None,
-  };
-  let service = adapters::request_service(execution, id.clone(), providers, http, events, mode);
-  let http = service.http_service();
-  Ok(Some(ApiProfileRuntime {
-    service,
-    http,
-    kind: route.kind(),
-    credentials: route.credential_policy(),
-    agent_id: wire_agent(profile.wire_identity()),
-    destination,
-    operations: profile
-      .api_binding()
-      .map(|binding| binding.endpoints().iter().map(ToString::to_string).collect()),
-  }))
+    let destination = match route {
+      RoutePlan::Relay(relay) if *relay.credentials() == RelayCredentials::Client => {
+        let RelayDestination::FixedProvider(provider) = relay.destination() else {
+          unreachable!("original-origin relay returned above")
+        };
+        Some(
+          self
+            .providers
+            .destination(provider)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("profile '{id}' references missing provider '{provider}'"))?,
+        )
+      }
+      _ => None,
+    };
+    let service = adapters::request_service(self.execution.clone(), id.clone(), http, events, mode);
+    let http = service.http_service();
+    Ok(Some(ApiProfileRuntime {
+      service,
+      http,
+      kind: route.kind(),
+      credentials: route.credential_policy(),
+      agent_id: wire_agent(profile.wire_identity()),
+      destination,
+      operations: profile
+        .api_binding()
+        .map(|binding| binding.endpoints().iter().map(ToString::to_string).collect()),
+    }))
+  }
 }
 
 pub fn wire_agent(identity: &WireIdentity) -> Option<AgentId> {

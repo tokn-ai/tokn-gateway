@@ -1,3 +1,4 @@
+import { jsonRecord } from "../inspect/format.js";
 import type {
   RequestDetail,
   RequestSummary,
@@ -13,10 +14,7 @@ export interface PolicyMatch {
 }
 
 function context(detail?: RequestDetail): Record<string, unknown> {
-  const value = detail?.request.ctx_json;
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
+  return jsonRecord(detail?.request.ctx_json) ?? {};
 }
 
 function identifier(value: unknown) {

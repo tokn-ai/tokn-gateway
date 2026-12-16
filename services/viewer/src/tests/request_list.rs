@@ -7,6 +7,51 @@ use super::super::{
 use super::support::{request_ids, tempdir, write_request};
 
 #[test]
+fn request_summary_decodes_only_recorded_routing_fields() {
+  use tokn_core::request_event::RoutingOutcome;
+  let dir = tempfile::tempdir().unwrap();
+  let day = "2026-07-14";
+  for (id, ctx) in [
+    ("legacy", r#"{"mode":"switch","route":"old"}"#),
+    ("unknown", r#"{"mode":"exact","routing":{"outcome":"future"}}"#),
+    ("invalid", "broken"),
+    (
+      "retry",
+      r#"{"mode":"route","profile_id":"p","route_id":"r","attempt":1,"routing":{"outcome":"cooling_down","retry_after_ms":12},"peer_addr":"private"}"#,
+    ),
+  ] {
+    write_request(dir.path(), day, id, 1_784_444_800_000, None, None);
+    let conn = open_day_db(&dir.path().join(format!("{day}.db"))).unwrap();
+    conn
+      .execute(
+        "UPDATE request_connection SET ctx_json = ?2 WHERE request_id = ?1",
+        [id, ctx],
+      )
+      .unwrap();
+  }
+  let page = list_requests(dir.path(), &RequestListOptions::default()).unwrap();
+  let history = |id| &page.requests.iter().find(|r| r.request_id == id).unwrap().routing;
+  assert_eq!(history("legacy").route_id.as_deref(), Some("old"));
+  assert_eq!(history("unknown").mode.as_deref(), Some("exact"));
+  assert!(history("invalid").mode.is_none());
+  for id in ["invalid", "legacy", "unknown"] {
+    assert!(history(id).decision.is_none());
+  }
+  let retry = history("retry");
+  assert_eq!(retry.attempt, Some(1));
+  assert_eq!(retry.profile_id.as_deref(), Some("p"));
+  assert_eq!(retry.route_id.as_deref(), Some("r"));
+  assert_eq!(
+    retry.decision,
+    Some(RoutingOutcome::CoolingDown {
+      retry_after_ms: 12,
+      cause: None
+    })
+  );
+  assert!(!serde_json::to_string(&page).unwrap().contains("private"));
+}
+
+#[test]
 fn request_summaries_read_classification_without_requiring_body_payloads() {
   let dir = tempdir();
   let day = "2026-07-14";

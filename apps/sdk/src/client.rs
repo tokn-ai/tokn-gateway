@@ -100,8 +100,6 @@ pub(crate) struct Snapshot<Pool> {
   pub default_profile: String,
   pub profile_aliases: BTreeMap<String, String>,
   #[cfg(feature = "std")]
-  pub metadata: Option<tokn_requests::v2::StandardMetadata>,
-  #[cfg(feature = "std")]
   pub files: Option<crate::std_client::FileMetadata>,
 }
 
@@ -271,8 +269,6 @@ impl<P: ResponseAdapter> Client<P> {
         default_profile: "default".into(),
         profile_aliases: BTreeMap::new(),
         #[cfg(feature = "std")]
-        metadata: None,
-        #[cfg(feature = "std")]
         files: None,
       },
     ))
@@ -336,10 +332,6 @@ impl<P: PlatformFactory> Client<P> {
     } = self.platform.acquire(&snapshot.pool)?;
     let profile = Self::select_profile(&snapshot, options.profile.as_deref())?;
     Self::prepare_generation(&snapshot, &profile, endpoint, &body, &mut generation_options)?;
-    #[cfg(feature = "std")]
-    if let Some(metadata) = &snapshot.metadata {
-      metadata.refresh(&snapshot.execution);
-    }
     let request_id = options
       .request_id
       .clone()

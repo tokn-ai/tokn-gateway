@@ -1,6 +1,7 @@
 use serde::Serialize;
 use serde_json::{Map, Value};
 use tokn_core::request_classification::RequestClassification;
+use tokn_core::request_event::RoutingOutcome;
 
 use super::RequestCursor;
 use crate::{effective_limit, value::serialize_i64_as_string};
@@ -32,9 +33,49 @@ impl RequestListOptions {
   }
 }
 
+/// Only recorded fields. Older databases may have a mode but no decision.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct RoutingSummary {
+  pub mode: Option<String>,
+  pub profile_id: Option<String>,
+  pub route_id: Option<String>,
+  pub attempt: Option<u32>,
+  #[serde(rename = "routing")]
+  pub decision: Option<RoutingOutcome>,
+}
+
+impl RoutingSummary {
+  pub(super) fn from_context(context: Option<&str>) -> Self {
+    let Some(mut ctx) = context.and_then(|text| serde_json::from_str::<Map<String, Value>>(text).ok()) else {
+      return Self::default();
+    };
+    let text = |key| {
+      ctx
+        .get(key)
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+    };
+    Self {
+      mode: text("mode"),
+      profile_id: text("profile_id"),
+      route_id: text("route_id").or_else(|| text("route")),
+      attempt: ctx
+        .get("attempt")
+        .and_then(Value::as_u64)
+        .and_then(|n| n.try_into().ok()),
+      decision: ctx
+        .remove("routing")
+        .and_then(|routing| serde_json::from_value(routing).ok()),
+    }
+  }
+}
+
 /// A compact request row suitable for a viewer list or session timeline.
 #[derive(Debug, Clone, Serialize)]
 pub struct RequestSummary {
+  #[serde(flatten)]
+  pub routing: RoutingSummary,
   #[serde(serialize_with = "serialize_i64_as_string")]
   pub row_id: i64,
   pub day: String,

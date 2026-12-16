@@ -336,6 +336,23 @@ Requests rejected before the pipeline starts are also saved as failed records,
 including their request ID, status, error, timing, URL, and redacted headers.
 Rejected request bodies are omitted.
 
+Inspect the routing decision for each recorded attempt in Desktop under
+Inspect or in the CLI. The command defaults to the 20 newest attempts for
+the current UTC day. Use `--day YYYY-MM-DD` for an older live or archived day.
+
+```sh
+tokn-gateway requests routing --query gpt-6.2-sol --errors-only
+tokn-gateway requests routing --day 2026-07-14 --limit 50 --format json
+```
+
+The recorded mode, profile and route come from the policy used at the time.
+A selection identifies the configured provider even when it uses a shared
+driver. A blocked attempt records the earliest eligible cooldown remaining
+at resolution and, when known, the provider and HTTP response that started
+it. Overlapping failures share the original cause. A transport failure can
+change the next attempt without putting the account on cooldown. Older
+records may have only a mode or no routing information.
+
 With persistence enabled, the gateway starts a maintenance task that scans request
 databases at startup and every six hours. On Unix the frontend keeps that task
 running across worker replacements. A worker configured with a separate request
@@ -468,8 +485,19 @@ Official OpenAI routes use Responses upstream. Managed routes with
 requests and translate the response back to the requested API. Custom OpenAI-compatible
 base URLs also support native Chat Completions.
 
-Per-account `base_url` can override the provider default. Manual account
-commands write account records to `auth.yaml`; linked agents keep transferred
+In native v2, set the destination in `config.toml` under
+`[providers.<id>]`. An omitted `base_url` uses the provider or driver default.
+An enabled account with a conflicting URL in its credentials file triggers a
+warning. The provider destination still wins. Inspect it before sending traffic
+with `tokn-gateway smoke provider llama-cpp --format json`.
+
+```toml
+# In a config.toml with schema_version = 2
+[providers.llama-cpp]
+base_url = "http://127.0.0.1:8080/v1"
+```
+
+Manual account commands write account records to `auth.yaml`. Linked agents keep transferred
 credentials in their own `auth.d/<agent>.yaml` fragment. The gateway loads both
 locations as one account pool, while preserving the file that owns each account
 when credentials are refreshed or removed.
@@ -483,8 +511,12 @@ accounts:
     tier: active
     auth_type: bearer
     api_key: unused
-    base_url: http://127.0.0.1:8080/v1
 ```
+
+For unversioned configs, the gateway projects a shared account-level
+`base_url` into the provider definition in memory. Enabled accounts for the
+same provider must agree on the destination. Use separate provider IDs in v2
+when two accounts need different upstream URLs.
 
 ## Commands
 

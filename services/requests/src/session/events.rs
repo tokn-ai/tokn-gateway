@@ -2,7 +2,8 @@
 
 use super::*;
 use tokn_core::request_event::{
-  BuiltHeadersSummary, ConvertedRequestSummary, ExtractedSummary, RequestEvent, ResolvedSummary,
+  BuiltHeadersSummary, ConvertedRequestSummary, ExtractedSummary, RequestEvent, ResolvedSummary, RoutingOutcome,
+  RoutingRecord,
 };
 
 /// Streaming telemetry independent of a delivery mechanism.
@@ -120,6 +121,37 @@ impl<T: Transport, C: Clock, E: Events> Session<T, C, E> {
         raw_body: body.clone(),
         decoded_body: self.input.decoded_body.clone(),
         body_json: Shared::new(self.input.body.clone()),
+      })
+    });
+  }
+
+  pub(super) fn emit_routing(
+    &self,
+    profile: &tokn_policy::ProfilePlan,
+    route: &RoutePlan,
+    result: &Result<Resolved, Error>,
+  ) {
+    self.emit_record(|| {
+      let routing = match result {
+        Ok(resolved) => RoutingOutcome::Selected {
+          provider_id: Some(SmolStr::new(resolved.provider.as_str())),
+        },
+        Err(error) => match &error.kind {
+          ErrorKind::AccountsUnavailable { retry_after, cause } => {
+            RoutingOutcome::unavailable(*retry_after, cause.clone())
+          }
+          ErrorKind::NoAccount { .. } => RoutingOutcome::NoEligibleAccount,
+          ErrorKind::ProviderAccessDenied => RoutingOutcome::AccessDenied,
+          ErrorKind::InvalidRoute => RoutingOutcome::InvalidRoute,
+          ErrorKind::Continuation(_) => RoutingOutcome::ContinuationRejected,
+          _ => RoutingOutcome::Rejected,
+        },
+      };
+      RecordEvent::Routing(RoutingRecord {
+        mode: SmolStr::new_static(route.record_mode()),
+        profile_id: SmolStr::new(self.input.profile.as_deref().unwrap_or("default")),
+        route_id: SmolStr::new(profile.route().as_str()),
+        routing,
       })
     });
   }

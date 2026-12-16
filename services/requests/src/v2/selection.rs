@@ -12,7 +12,7 @@ use async_trait::async_trait;
 use smol_str::SmolStr;
 use std::collections::BTreeSet;
 use std::sync::Arc;
-use tokn_accounts::link::{AccountPoolRuntime, AccountPoolRuntimes, PoolAcquire, ProviderBinding};
+use tokn_accounts::link::{AccountPoolRuntime, AccountPoolRuntimes, ProviderBinding};
 #[cfg(test)]
 use tokn_accounts::selection::{
   model_candidates, operation_candidates, qualification_name, DiscoveryEvidence, ProviderConstraint,
@@ -20,6 +20,7 @@ use tokn_accounts::selection::{
 use tokn_accounts::selection::{provider_allowed, select_route, RouteSelection, SelectionRequest};
 use tokn_accounts::AccountHandle;
 use tokn_core::provider::Endpoint;
+use tokn_core::request_event::{CooldownCause, CooldownSource};
 use tokn_policy::{ExecutionRules, ProfileId, ProviderId, RelayDestination, RoutePlan};
 #[cfg(test)]
 use tokn_policy::{GatewayPlan, ManagedRoute, OperationPolicy, QualificationNamespace, RouteId};
@@ -84,7 +85,15 @@ impl SelectionState {
         }
       }
       AccountFeedback::Failure => {
-        if let Err(error) = self.pool.record_failure(binding.key()) {
+        let SendOutcome::Response { status } = outcome else {
+          unreachable!("transport errors never cause an account cooldown")
+        };
+        let cause = CooldownCause {
+          provider_id: SmolStr::new(binding.provider_id().as_str()),
+          source: CooldownSource::Upstream,
+          status,
+        };
+        if let Err(error) = self.pool.record_failure_with_cause(binding.key(), cause) {
           tracing::warn!(%error, account = %binding.account_id(), "could not record v2 account-pool failure");
         }
       }
@@ -146,7 +155,7 @@ impl V2AccountSelector {
       endpoint,
       allowed_providers: allowed.as_ref(),
     };
-    let result = select_route(
+    let decision = select_route(
       self.route(),
       request,
       self
@@ -154,20 +163,26 @@ impl V2AccountSelector {
         .bindings
         .iter()
         .map(|binding| (binding.key().clone(), binding.as_ref())),
-      |ranks| match self.state.pool.acquire_ranks(extracted.session_id.as_deref(), ranks) {
-        PoolAcquire::Selected(binding) => Some(binding),
-        PoolAcquire::CoolingDown { .. } | PoolAcquire::NoEligible => None,
+      std::time::Instant::now,
+      |ranks| {
+        self
+          .state
+          .pool
+          .acquire_ranks(extracted.session_id.as_deref(), &ranks)
+          .into()
       },
     )
     .map_err(|error| invalid_route_request(error.to_string()))?;
-    Ok(match result {
+    Ok(match decision.selection {
       RouteSelection::Selected {
         binding,
         model,
         endpoint,
       } => selected(binding, endpoint, model),
       RouteSelection::NoAccount => SelectorOutcome::NoAccount,
-      RouteSelection::Unavailable => SelectorOutcome::Unavailable,
+      RouteSelection::Unavailable => SelectorOutcome::Unavailable {
+        retry_after: decision.retry_after,
+      },
       RouteSelection::ProviderAccessDenied => SelectorOutcome::ProviderAccessDenied,
     })
   }
@@ -507,7 +522,7 @@ driver = "openai"
     });
     assert!(matches!(
       selector.select(&allowed_ctx, &extracted).await.unwrap(),
-      SelectorOutcome::Unavailable
+      SelectorOutcome::Unavailable { retry_after: Some(delay) } if !delay.is_zero()
     ));
     assert!(matches!(
       selector.select(&context(Some(&[])), &extracted).await.unwrap(),

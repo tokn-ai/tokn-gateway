@@ -484,6 +484,13 @@ impl EventHandler for UsageEventHandler {
           self.pending.remove(&composite_request_id(request_id, attempt));
           Ok(())
         }
+        RecordEvent::Routing(record) => {
+          let pending = self.ensure_pending(request_id, attempt, request.ts);
+          pending
+            .ctx_json
+            .insert("mode".to_string(), Value::String(record.mode.to_string()));
+          Ok(())
+        }
         RecordEvent::InboundConnection {
           user,
           api_key_id,

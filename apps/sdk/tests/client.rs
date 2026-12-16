@@ -668,10 +668,21 @@ async fn friendly_request_turns_non_success_status_into_sdk_error() {
     .await
     .expect_err("non-success status should fail");
 
+  assert_eq!(error.account_retry_after(), None);
   assert!(matches!(
     error,
     Error::GenerateResponseStatus { status: 502, body } if body.contains("mock failure")
   ));
+
+  let blocked = client
+    .generate("llama-cpp/mock-model")
+    .prompt("try during cooldown")
+    .send()
+    .await
+    .expect_err("the only eligible account is cooling down");
+  let delay = blocked.account_retry_after().expect("SDK preserves pool cooldown");
+  assert!(!delay.is_zero() && delay <= std::time::Duration::from_secs(60));
+  assert_eq!(mock.requests().len(), 1);
 
   mock.shutdown().await;
 }
@@ -1188,13 +1199,24 @@ async fn configured_provider_url_overrides_legacy_account_destination() {
     ),
   )
   .unwrap();
-  fixture
-    .client()
-    .chat_completions()
-    .create(&chat_request())
-    .await
-    .unwrap();
+  let client = fixture.client();
+  assert_eq!(
+    client.config_warnings(),
+    [ConfigWarning::AccountBaseUrlIgnored {
+      provider: "llama-cpp".into(),
+      count: 1,
+    }]
+  );
+  client.chat_completions().create(&chat_request()).await.unwrap();
   assert_eq!(configured.requests().len(), 1);
+  let auth = fs::read_to_string(&fixture.auth_path).unwrap();
+  fs::write(
+    &fixture.auth_path,
+    auth.replace(account_destination.base_url(), configured.base_url()),
+  )
+  .unwrap();
+  client.reload().unwrap();
+  assert!(client.config_warnings().is_empty());
   assert!(account_destination.requests().is_empty());
   configured.shutdown().await;
   account_destination.shutdown().await;
@@ -1369,7 +1391,14 @@ async fn reload_between_legacy_and_v2_is_atomic_and_replaces_projection_warnings
   fs::write(&fixture.auth_path, &auth).unwrap();
   let client = fixture.client();
   client.chat_completions().create(&chat_request()).await.unwrap();
-  assert!(client.config_warnings().is_empty());
+  let native_warnings = client.config_warnings();
+  assert_eq!(
+    native_warnings,
+    [ConfigWarning::AccountBaseUrlIgnored {
+      provider: "llama-cpp".into(),
+      count: 1,
+    }]
+  );
 
   let legacy_config = "[defaults]\nmode = 'exact'\n";
   fs::write(&fixture.config_path, legacy_config).unwrap();
@@ -1378,7 +1407,12 @@ async fn reload_between_legacy_and_v2_is_atomic_and_replaces_projection_warnings
     .expect("a native v2 snapshot can be replaced by projected legacy input");
   client.chat_completions().create(&chat_request()).await.unwrap();
   let projected_warnings = client.config_warnings();
-  assert!(!projected_warnings.is_empty());
+  assert!(projected_warnings
+    .iter()
+    .any(|warning| matches!(warning, ConfigWarning::AccountBaseUrlPromoted { .. })));
+  assert!(!projected_warnings
+    .iter()
+    .any(|warning| matches!(warning, ConfigWarning::AccountBaseUrlIgnored { .. })));
 
   fs::write(&fixture.config_path, "[defaults]\nmode = 'passthrough'\n").unwrap();
   client
@@ -1391,14 +1425,14 @@ async fn reload_between_legacy_and_v2_is_atomic_and_replaces_projection_warnings
   client
     .reload()
     .expect("projected legacy snapshots can return to native v2 input");
-  assert!(client.config_warnings().is_empty());
+  assert_eq!(client.config_warnings(), native_warnings);
   client.chat_completions().create(&chat_request()).await.unwrap();
 
   fs::write(&fixture.config_path, "schema_version = 'bad'\n").unwrap();
   client
     .reload()
     .expect_err("schema detection failure does not replace a native v2 snapshot");
-  assert!(client.config_warnings().is_empty());
+  assert_eq!(client.config_warnings(), native_warnings);
   client.chat_completions().create(&chat_request()).await.unwrap();
   assert_eq!(first.requests().len(), 3);
   assert_eq!(second.requests().len(), 2);

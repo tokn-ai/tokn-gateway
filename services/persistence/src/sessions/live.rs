@@ -194,6 +194,7 @@ impl SessionEventHandler {
       )
       | RequestEventPayload::Record(
         RecordEvent::IngressRejected(_)
+        | RecordEvent::Routing(_)
         | RecordEvent::InboundConnection { .. }
         | RecordEvent::UpstreamReq { .. }
         | RecordEvent::UpstreamBody { .. }

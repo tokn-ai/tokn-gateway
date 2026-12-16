@@ -35,6 +35,12 @@ impl Events for Silent {
   }
 }
 
+fn replace_models(binding: &Binding, change: impl FnOnce(&mut ModelInventory)) {
+  let mut entries = binding.model_snapshot().entries.clone();
+  change(&mut entries);
+  binding.models.with(|source| *source = ModelSource::supplied(entries));
+}
+
 fn state() -> Shared<ExecutionState> {
   state_for("openai", "https://backend.example/v1")
 }
@@ -96,9 +102,36 @@ fn asset(state: &ExecutionState) -> ProviderAssetReference {
 }
 
 #[tokio::test]
+async fn a_capability_refresh_applies_to_the_next_attempt_after_selection() {
+  use tokn_core::generation::ReasoningOptions;
+
+  let state = state();
+  let mut input = image_input();
+  input.generation_options =
+    Some(GenerationOptions::new().with_reasoning(ReasoningOptions::new().with_effort(ReasoningEffort::High)));
+  for binding in &state.bindings {
+    replace_models(binding, |entries| {
+      entries.get_mut("model").unwrap().reasoning_supported = Some(true)
+    });
+  }
+  let mut session = Session::new(state.clone(), input, NoNetwork, Time, Silent);
+  let extracted = session.extract().await.unwrap();
+  let resolved = session.resolve(&extracted).await.unwrap();
+  for binding in &state.bindings {
+    replace_models(binding, |entries| {
+      entries.get_mut("model").unwrap().reasoning_supported = Some(false)
+    });
+  }
+  let body = session.shape_managed_body(&resolved, &session.input.body).unwrap();
+  assert_eq!(body["reasoning"]["effort"], "high");
+  let next = session.resolve(&extracted).await.unwrap();
+  assert!(session.shape_managed_body(&next, &session.input.body).is_err());
+}
+
+#[tokio::test]
 async fn skips_known_incompatible_accounts_but_keeps_unknown_capabilities() {
   let state = state();
-  state.bindings[0].models.with(|models| {
+  replace_models(&state.bindings[0], |models| {
     models.get_mut("model").unwrap().input_modalities = Some(vec![MediaKind::Text]);
   });
   let mut session = Session::new(state.clone(), image_input(), NoNetwork, Time, Silent);
@@ -106,7 +139,7 @@ async fn skips_known_incompatible_accounts_but_keeps_unknown_capabilities() {
   let resolved = session.resolve(&extracted).await.unwrap();
   assert!(matches!(resolved.target, Target::Account { binding: 1, .. }));
 
-  state.bindings[1].models.with(|models| {
+  replace_models(&state.bindings[1], |models| {
     models.get_mut("model").unwrap().input_modalities = Some(Vec::new());
   });
   let mut session = Session::new(state, image_input(), NoNetwork, Time, Silent);
@@ -138,7 +171,7 @@ async fn skips_unrepresentable_endpoints_before_selecting_a_fallback() {
   ] {
     let state = state_for("opencode-go", "https://backend.example/v1");
     for (binding, endpoint) in state.bindings.iter().zip([incompatible, compatible]) {
-      binding.models.with(|models| {
+      replace_models(binding, |models| {
         models.get_mut("model").unwrap().endpoints = Some(vec![endpoint]);
       });
     }
@@ -154,9 +187,9 @@ async fn skips_unrepresentable_endpoints_before_selecting_a_fallback() {
 fn inventory_cannot_enable_unsupported_official_openai_endpoints() {
   let state = state_for("openai", "https://api.openai.com/v1");
   let binding = &state.bindings[0];
-  assert!(binding.supports("model", Endpoint::Responses));
-  assert!(!binding.supports("model", Endpoint::ChatCompletions));
-  assert!(!binding.supports("model", Endpoint::Messages));
+  assert!(binding.has_endpoint(&binding.model_snapshot(), "model", Endpoint::Responses));
+  assert!(!binding.has_endpoint(&binding.model_snapshot(), "model", Endpoint::ChatCompletions));
+  assert!(!binding.has_endpoint(&binding.model_snapshot(), "model", Endpoint::Messages));
 }
 
 #[tokio::test]
@@ -196,7 +229,7 @@ async fn provider_assets_pin_the_account_and_reject_wrong_backend_or_expiry() {
 async fn output_requirements_are_checked_before_network_io() {
   let state = state();
   for binding in &state.bindings {
-    binding.models.with(|models| {
+    replace_models(binding, |models| {
       models.get_mut("model").unwrap().output_modalities = Some(vec![MediaKind::Text]);
     });
   }

@@ -108,9 +108,9 @@ pub async fn frontend(config: Option<PathBuf>, args: ServeArgs) -> Result<()> {
   let dir = runtime_dir(config.as_deref())?;
   let (source, loaded) = serve::load_runtime(config, args.clone())?;
   let bind = loaded.args.bind_options();
-  let gateway = tokn_gateway::frontend::Gateway::bind(&dir, loaded.compiled, bind, move || {
+  let gateway = tokn_gateway::frontend::Gateway::bind(&dir, loaded.effective.compiled, bind, move || {
     let (loaded, revision) = source.split_candidate()?;
-    Ok((loaded.compiled, revision))
+    Ok((loaded.effective.compiled, revision))
   })
   .await?;
   gateway

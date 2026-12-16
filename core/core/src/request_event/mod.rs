@@ -24,7 +24,7 @@
 pub mod record;
 pub mod stage;
 
-pub use record::{IngressRejection, RecordEvent};
+pub use record::{CooldownCause, CooldownSource, IngressRejection, RecordEvent, RoutingOutcome, RoutingRecord};
 pub use stage::{
   BuiltHeadersSummary, ConvertedRequestSummary, ConvertedResponseSummary, ExtractedSummary, RequestEndpoint,
   ResolvedSummary, SentSummary, Stage, StageEvent,
