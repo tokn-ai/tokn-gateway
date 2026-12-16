@@ -30,8 +30,8 @@ These probes cover the request path through routing and preparation.
 ## Live agent suites
 
 Run the gateway and agent in separate containers while the native gateway keeps
-running. Each run gets a fresh database volume. Only the selected host config,
-config fragments, auth file, and auth shards are mounted, all read-only. No host
+running. Each run gets a fresh database volume. Only the selected v2 configuration,
+auth file, and auth shards are mounted, all read-only. No host
 database directory is mounted. The agent shares the gateway's network namespace,
 so loopback listeners work without publishing ports.
 
@@ -65,8 +65,8 @@ TOKN_CONTAINER_ENGINE=docker bun --cwd scripts docker agent-test run \
 ```
 
 The example reads `~/.tokn/router/config.toml` and `auth.yaml`. Set `auth_file` in
-your local suite to use another credential file. Set `config_dir` or `auth_dir`
-to override automatic sibling `config.d`/`auth.d` discovery. Keep credentials
+your local suite to use another credential file. Set `auth_dir`
+to override automatic sibling `auth.d` discovery. Keep credentials
 out of the repository. These mounts are read-only, so credentials that need
 refreshing must first be refreshed outside the agent test.
 
@@ -108,9 +108,9 @@ The config must enable persistence/session recording and use default database
 paths. Use a dedicated config if your native configuration has absolute paths.
 Its listener must match `router_url` (default `http://127.0.0.1:4141`). The runner
 clears inherited HTTP proxy environment variables; an explicit upstream proxy
-in router config must still be reachable from inside the container. Leave
-`serve_args` empty unless testing an explicit override: `--no-proxy` disables
-outbound proxying, while `--with-proxy` enables the legacy interception listener.
+in router config must still be reachable from inside the container. The only
+`serve_args` override is `--no-proxy` for disabling outbound proxying.
+Declare all listeners in the gateway configuration.
 For a proxy running on the macOS host, use an agent-test config whose proxy URL names
 `host.containers.internal` instead of `localhost`.
 Logging must target `stderr` or `both`; the runner sets `RUST_LOG=info` so startup

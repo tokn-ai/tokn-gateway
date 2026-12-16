@@ -50,7 +50,7 @@ pub async fn run(cfg_path: Option<PathBuf>, cmd: RequestsCmd) -> Result<()> {
 
 fn migrate(explicit_config: Option<&Path>, args: MigrateArgs) -> Result<()> {
   let config = tokn_config::load_config(explicit_config)?;
-  let persistence = config.persistence();
+  let persistence = config.service().persistence();
   let paths = persistence.resolve_paths()?;
   let stdout = io::stdout();
   let multi = stdout.is_terminal().then(crate::progress::multi);
@@ -101,7 +101,7 @@ fn migrate(explicit_config: Option<&Path>, args: MigrateArgs) -> Result<()> {
 
 fn prune(explicit_config: Option<&Path>, args: PruneArgs) -> Result<()> {
   let config = tokn_config::load_config(explicit_config)?;
-  let persistence = config.persistence();
+  let persistence = config.service().persistence();
   let paths = persistence.resolve_paths()?;
   let mut progress = PruneProgressDisplay::new(io::stdout().is_terminal());
   let result = tokn_maintenance::prune_request_dbs_with_progress(
@@ -1679,7 +1679,7 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn prune_loads_legacy_persistence_settings() {
+  async fn prune_rejects_unversioned_persistence_settings() {
     let directory = tempfile::tempdir().unwrap();
     let config_path = directory.path().join("config.toml");
     let requests_dir = directory.path().join("legacy-requests");
@@ -1691,8 +1691,9 @@ mod tests {
     )
     .unwrap();
 
-    run(Some(config_path), RequestsCmd::Prune(PruneArgs { commit: false }))
+    let error = run(Some(config_path), RequestsCmd::Prune(PruneArgs { commit: false }))
       .await
-      .unwrap();
+      .unwrap_err();
+    assert!(format!("{error:#}").contains("schema_version = 2"));
   }
 }

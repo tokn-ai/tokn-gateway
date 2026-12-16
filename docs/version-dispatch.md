@@ -15,7 +15,7 @@ This mode supports macOS and Linux.
 Start the frontend once, in its own terminal or process manager:
 
 ```sh
-tokn-gateway frontend --with-proxy
+tokn-gateway frontend
 ```
 
 Start a worker in another terminal:
@@ -24,7 +24,7 @@ Start a worker in another terminal:
 tokn-gateway worker start
 ```
 
-The worker discovers the frontend, inherits its listener projection settings,
+The worker discovers the frontend, inherits its launch options,
 opens its IPC socket, and registers automatically. No socket paths or worker
 IDs are needed. Start the replacement using its new binary:
 
@@ -41,7 +41,7 @@ replayed on another worker.
 For a single-command startup, use:
 
 ```sh
-tokn-gateway serve --with-proxy
+tokn-gateway serve
 ```
 
 `serve` starts an independent frontend process if none exists, then runs an
@@ -51,8 +51,8 @@ worker Ctrl-C. An automatically started frontend writes output to
 `frontend.log` beside its control socket, whose directory is logged during
 startup.
 
-Native v2 configs declare their listeners directly. Use `frontend` or `serve`
-without `--with-proxy`; `worker start` needs no listener flags for either schema.
+Declare all API and proxy listeners in the v2 file. `worker start` needs
+no listener flags.
 
 On macOS and Linux, use the same `--config` path as the running frontend to
 stop or restart it. `tokn-gateway frontend stop` requests graceful shutdown
@@ -86,8 +86,8 @@ support exchanging at least CONNECT rules.
 The endpoint returns `409` during an A/B experiment, when the worker reads a
 different config, or when its version doesn't support reload. The existing
 configuration stays active.
-Changing listener addresses, authentication mode, or TLS requires a restart, as does
-adding the legacy proxy to a running frontend.
+Adding a listener or changing a listener's address, authentication mode,
+or TLS settings requires a restart.
 
 The Tokn Gateway desktop app runs the bundled `tokn-gateway serve` and holds a
 private pipe to the child it starts. Closing the app or pressing Stop releases
@@ -167,7 +167,7 @@ With a frontend and one baseline worker already running, start the new version:
 ```sh
 /path/to/new/tokn-gateway worker start --ab-test
 # Or reuse the existing frontend through serve:
-/path/to/new/tokn-gateway serve --with-proxy --ab-test
+/path/to/new/tokn-gateway serve --ab-test
 ```
 
 By default, the frontend sends the new worker 10% of new requests initially and increases
@@ -208,7 +208,7 @@ Set the duration when starting the worker:
 
 ```sh
 tokn-gateway worker start --ab-test --ab-test-duration 72h
-tokn-gateway serve --with-proxy --ab-test --ab-test-duration 36h
+tokn-gateway serve --ab-test --ab-test-duration 36h
 ```
 
 For custom percentages and stages, initialize from a TOML file:

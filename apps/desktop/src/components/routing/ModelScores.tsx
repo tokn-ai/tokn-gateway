@@ -5,14 +5,12 @@ import "./ModelScores.css";
 export function ModelScores({
   rules,
   query,
-  config_path,
   disabled,
   onEdit,
   onClear,
 }: {
   rules: RoutingOverview["model_scores"];
   query: string;
-  config_path: string;
   disabled: boolean;
   onEdit: (section: string, source?: string) => void;
   onClear: () => void;
@@ -62,9 +60,6 @@ export function ModelScores({
         </tr>
       </thead>
       {matches.map(({ pattern, section, scores }) => {
-        const can_edit =
-          !scores.length ||
-          scores.some(({ source }) => source.path === config_path);
         const rows = scores.length ? scores : [undefined];
         return (
           <tbody key={pattern}>
@@ -80,24 +75,17 @@ export function ModelScores({
                   )}
                   <td>{entry?.provider ?? "No scores"}</td>
                   <td>{entry?.score ?? "—"}</td>
-                  <td title={path}>
-                    {path?.split(/[\\/]/).at(-1) ?? "—"}
-                    {path && path !== config_path && (
-                      <small>Read-only fragment</small>
-                    )}
-                  </td>
+                  <td title={path}>{path?.split(/[\\/]/).at(-1) ?? "—"}</td>
                   {i === 0 && (
                     <td rowSpan={rows.length}>
-                      {can_edit && (
-                        <button
-                          type="button"
-                          disabled={disabled}
-                          onClick={() => onEdit("model_scores", section)}
-                          aria-label={"Edit source for " + pattern}
-                        >
-                          <Code2 size={14} aria-hidden="true" /> Edit source
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        disabled={disabled}
+                        onClick={() => onEdit("model_scores", section)}
+                        aria-label={"Edit source for " + pattern}
+                      >
+                        <Code2 size={14} aria-hidden="true" /> Edit source
+                      </button>
                     </td>
                   )}
                 </tr>

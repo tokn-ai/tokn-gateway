@@ -683,28 +683,30 @@ class PythonSdkTests(unittest.IsolatedAsyncioTestCase):
     self.assertTrue(ProviderHandler.requests)
     return ProviderHandler.requests[-1]
 
-  async def test_legacy_config_uses_shared_runtime_without_migrating_files(self) -> None:
+  async def test_unversioned_config_rejected_without_mutating_files_or_active_client(self) -> None:
     with tempfile.TemporaryDirectory() as directory:
       config_path = Path(directory) / "config.toml"
       auth_path = Path(directory) / "auth.yaml"
       config = '[server]\nhost = "sdk.private.example"\n[defaults]\nmode = "exact"\n'
-      auth = (
-        "version: 1\naccounts:\n  - id: local\n    provider: llama-cpp\n"
-        f"    base_url: http://127.0.0.1:{self.server.server_port}\n"
-      )
-      config_path.write_text(config)
+      auth = self.auth_path.read_text()
+      config_path.write_text(self.config_path.read_text())
       auth_path.write_text(auth)
       client = Client(config_path=config_path, auth_path=auth_path)
+      config_path.write_text(config)
+      with self.assertRaises(ConfigurationError):
+        Client(config_path=config_path, auth_path=auth_path)
+      with self.assertRaises(ConfigurationError):
+        client.reload()
+      self.assertFalse(ProviderHandler.requests)
       response = await client.chat.completions.create(
         {
           "model": "llama-cpp/mock-model",
-          "messages": [{"role": "user", "content": "legacy request"}],
+          "messages": [{"role": "user", "content": "after rejected reload"}],
         }
       )
       self.assertEqual(response.status, 200)
       self.assertEqual(response.data["id"], "chatcmpl-python")
       self.assertEqual(self.last_request()["body"]["model"], "mock-model")
-      client.reload()
       self.assertEqual(config_path.read_text(), config)
       self.assertEqual(auth_path.read_text(), auth)
       self.assertFalse(config_path.with_suffix(".toml.bak").exists())

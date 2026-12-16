@@ -5,7 +5,8 @@ use std::path::{Component, Path, PathBuf};
 use tokn_config::AgentConfig;
 use tokn_core::AgentId;
 
-pub(crate) const CURRENT_VERSION: u32 = 5;
+pub(crate) const CURRENT_VERSION: u32 = 6;
+pub(crate) const CHECKPOINT_VERSION: u32 = 5;
 
 pub(crate) struct AgentMigrationLock {
   _file: std::fs::File,
@@ -41,6 +42,8 @@ pub struct MigrationManifest {
   /// separately from `files` so unlink can preserve other agents' bindings.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub agent_config_change: Option<AgentConfigChange>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub(crate) gateway_profiles: Option<crate::gateway_profiles::GatewayProfiles>,
   pub imported_account_ids: Vec<String>,
   pub files: Vec<FileBackup>,
 }
@@ -169,7 +172,7 @@ pub(crate) fn prepare_manifest_for_restore(
   let Some(relative) = first_relative_path(&manifest) else {
     return Ok(manifest);
   };
-  if manifest.version >= CURRENT_VERSION {
+  if manifest.version >= CHECKPOINT_VERSION {
     bail!(
       "migration manifest {} contains relative restore path '{}'; refusing to interpret it",
       path.display(),
@@ -199,6 +202,7 @@ pub(crate) fn first_relative_path(manifest: &MigrationManifest) -> Option<&Path>
     .iter()
     .chain(manifest.gateway_auth_shard_path.iter())
     .chain(manifest.agent_auth_path.iter())
+    .chain(manifest.gateway_profiles.iter().map(|change| &change.path))
     .chain(manifest.agent_config_change.iter().map(|change| &change.path))
     .chain(manifest.previous_manifest.iter())
     .chain(manifest.files.iter().map(|file| &file.original))
@@ -213,6 +217,7 @@ fn normalize_legacy_paths(manifest: &mut MigrationManifest, root: &Path) -> Resu
     .iter_mut()
     .chain(manifest.gateway_auth_shard_path.iter_mut())
     .chain(manifest.agent_auth_path.iter_mut())
+    .chain(manifest.gateway_profiles.iter_mut().map(|change| &mut change.path))
     .chain(manifest.agent_config_change.iter_mut().map(|change| &mut change.path))
     .chain(manifest.previous_manifest.iter_mut())
   {
@@ -895,6 +900,7 @@ mod tests {
       previous_manifest: None,
       unlinked: false,
       credentials_handoff_complete: true,
+      gateway_profiles: None,
       agent_config_change: None,
       imported_account_ids: Vec::new(),
       files: vec![FileBackup {
@@ -932,6 +938,7 @@ mod tests {
       previous_manifest: None,
       unlinked: false,
       credentials_handoff_complete: true,
+      gateway_profiles: None,
       agent_config_change: None,
       imported_account_ids: Vec::new(),
       files: Vec::new(),

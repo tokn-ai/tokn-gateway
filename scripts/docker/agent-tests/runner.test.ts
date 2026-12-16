@@ -211,7 +211,7 @@ describe("container agent-test runner", () => {
     expectCleaned(engine);
 
     const gateway_runs = engine.calls.filter(({ args }) => args[0] === "run" && !args.includes("TOKN_AGENT_TEST_API_KEY"));
-    const expected_sources = [suite.config_file, suite.auth_file, suite.config_dir!, suite.auth_dir!].map((path) => realpathSync(path));
+    const expected_sources = [suite.config_file, suite.auth_file, suite.auth_dir!].map((path) => realpathSync(path));
     for (const { args } of gateway_runs) {
       const mounts = args.filter((_, index) => args[index - 1] === "--mount");
       expect(mounts.filter((mount) => mount.startsWith("type=volume,")))

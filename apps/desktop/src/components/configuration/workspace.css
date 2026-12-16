@@ -84,26 +84,6 @@
   color: var(--ui-muted);
 }
 
-.configuration-fragments {
-  font-size: 12px;
-  color: var(--ui-muted);
-  overflow-wrap: anywhere;
-}
-
-.configuration-fragments summary {
-  cursor: pointer;
-  color: var(--ui-text);
-}
-
-.configuration-fragments p {
-  margin: 6px 0;
-}
-
-.configuration-fragments ul {
-  margin: 0;
-  padding-inline-start: 20px;
-}
-
 .configuration-sections {
   display: flex;
   flex-wrap: wrap;

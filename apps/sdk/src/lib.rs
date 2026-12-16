@@ -2,8 +2,8 @@
 //!
 //! [`Client`] owns execution configuration and state and creates shared request
 //! sessions. Standard and custom adapters supply HTTP exchanges, time, and events.
-//! The standard builder prepares configuration and credentials from disk, including
-//! legacy normalization; [`Client::new`] accepts in-memory rules and accounts with
+//! The standard builder reads v2 configuration and credentials from disk.
+//! [`Client::new`] accepts in-memory rules and accounts with
 //! either standard services or a local [`Adapter`].
 
 #![cfg_attr(not(feature = "std"), no_std)]
@@ -53,7 +53,7 @@ pub use tokn_requests::session::{ModelCapabilities, ModelInventory};
 pub use tokn_service::transport;
 
 #[cfg(feature = "std")]
-pub use tokn_router_legacy_config::v2::V2ProjectionWarning as ConfigWarning;
+pub use tokn_config::v2::ConfigWarning;
 
 #[cfg(feature = "std")]
 pub use tokn_core::event::Event;

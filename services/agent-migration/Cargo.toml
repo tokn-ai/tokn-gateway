@@ -10,6 +10,7 @@ license.workspace = true
 readme = "../../README.md"
 
 [dependencies]
+tokn-policy = { workspace = true, features = ["std"] }
 tokn-auth = { workspace = true, features = ["std"] }
 tokn-accounts = { workspace = true, features = ["std"] }
 tokn-catalogue = { workspace = true, features = ["std"] }

@@ -43,8 +43,7 @@ The frontend remains running; see [worker lifecycle](version-dispatch.md#worker-
 
 Signalling the frontend stops its public listeners and allows active API and
 decoded proxy requests up to 30 seconds to finish. Idle keep-alive connections
-and opaque CONNECT tunnels close immediately. The standalone legacy `proxy start`
-also bounds draining to 30 seconds. On Windows, `serve` uses the standalone runtime
+and opaque CONNECT tunnels close immediately. On Windows, `serve` uses the standalone runtime
 and its bounded shutdown path.
 
 Request, usage, session, and archival handlers then get up to five seconds for

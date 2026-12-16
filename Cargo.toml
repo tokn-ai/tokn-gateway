@@ -61,7 +61,6 @@ tokn-mock-server = { version = "0.2.4", path = "services/mock-server" }
 tokn-persistence = { version = "0.2.4", path = "services/persistence" }
 tokn-requests = { version = "0.2.4", path = "services/requests", default-features = false }
 tokn-router = { version = "0.2.4", path = "services/router" }
-tokn-router-legacy-config = { version = "0.2.4", path = "services/legacy-config" }
 tokn-viewer = { version = "0.2.4", path = "services/viewer", default-features = false }
 
 tokn-sdk = { version = "0.2.4", path = "apps/sdk" }

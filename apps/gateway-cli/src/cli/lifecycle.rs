@@ -49,14 +49,13 @@ pub struct WorkerArgs {
 }
 
 fn runtime_dir(config: Option<&Path>) -> Result<PathBuf> {
-  let config = tokn_config::load_config(config)?;
-  tokn_gateway::supervision::runtime_dir(config.path())
+  let path = config_path(config)?;
+  tokn_config::v2::load_config(&path)?;
+  tokn_gateway::supervision::runtime_dir(&path)
 }
 
 fn config_path(config: Option<&Path>) -> Result<PathBuf> {
-  config
-    .map_or_else(tokn_config::paths::config_path, |path| Ok(path.to_path_buf()))
-    .map_err(Into::into)
+  Ok(tokn_config::resolve_config_path(config)?)
 }
 
 pub async fn reload(config: Option<&Path>) -> Result<()> {
@@ -107,10 +106,10 @@ pub async fn frontend(config: Option<PathBuf>, args: ServeArgs) -> Result<()> {
   );
   let dir = runtime_dir(config.as_deref())?;
   let (source, loaded) = serve::load_runtime(config, args.clone())?;
-  let bind = loaded.args.bind_options();
-  let gateway = tokn_gateway::frontend::Gateway::bind(&dir, loaded.effective.compiled, bind, move || {
+  let bind = source.args.bind_options();
+  let gateway = tokn_gateway::frontend::Gateway::bind(&dir, loaded.compiled, bind, move || {
     let (loaded, revision) = source.split_candidate()?;
-    Ok((loaded.effective.compiled, revision))
+    Ok((loaded.compiled, revision))
   })
   .await?;
   gateway
@@ -145,11 +144,7 @@ async fn run_worker(
   let mut args = settings.frontend;
   args.worker_socket = Some(settings.socket_path);
   args.no_proxy |= no_proxy;
-  let (source, mut loaded) = serve::load_runtime(config, args)?;
-  // Public binding consent is consumed during projection; this process only binds IPC.
-  loaded.args.insecure_allow_remote = false;
-  loaded.args.host = None;
-  loaded.args.port = None;
+  let (source, loaded) = serve::load_runtime(config, args)?;
   serve::run_loaded(
     source,
     loaded,
@@ -184,13 +179,7 @@ async fn serve_split(
     || runtime_dir(config),
     mode,
     command,
-    |frontend: &ServeArgs| {
-      anyhow::ensure!(
-        !args.with_proxy || frontend.with_proxy,
-        "the existing frontend was started without --with-proxy; restart the frontend to enable its legacy proxy listener"
-      );
-      registration(false, &args.rollout)
-    },
+    |_: &ServeArgs| registration(false, &args.rollout),
     async |settings, stop| run_worker(config.map(Path::to_path_buf), args.no_proxy, settings, stop).await,
     crate::progress::set_ab_test_status,
   )
@@ -206,20 +195,11 @@ fn frontend_command(config: Option<&Path>, args: &ServeArgs) -> Result<Command> 
     .arg("--config")
     .arg(tokn_gateway::supervision::config_identity(source.config_path())?)
     .arg("frontend");
-  if args.with_proxy {
-    command.arg("--with-proxy");
-  }
   if let Some(host) = &args.host {
     command.arg("--host").arg(host);
   }
   if let Some(port) = args.port {
     command.arg("--port").arg(port.to_string());
-  }
-  if let Some(mode) = args.proxy_route_mode {
-    use clap::ValueEnum;
-    command
-      .arg("--proxy-route-mode")
-      .arg(mode.to_possible_value().context("invalid route mode")?.get_name());
   }
   if args.insecure_allow_remote {
     command.arg("--insecure-allow-remote");
@@ -257,11 +237,10 @@ mod tests {
 
   #[test]
   fn frontend_lifecycle_preserves_plain_startup_and_global_config() {
-    let cli = Cli::try_parse_from(["tokn-gateway", "frontend", "--with-proxy"]).unwrap();
+    let cli = Cli::try_parse_from(["tokn-gateway", "frontend"]).unwrap();
     let Cmd::Frontend(args) = cli.cmd else {
       panic!("frontend command");
     };
-    assert!(args.serve.with_proxy);
     assert!(args.command.is_none());
 
     let cli = Cli::try_parse_from(["tokn-gateway", "frontend", "stop", "--config", "settings.toml"]).unwrap();
@@ -326,11 +305,11 @@ mod tests {
 
   #[test]
   fn ab_test_flags_select_automatic_registration() {
-    let cli = Cli::try_parse_from(["tokn-gateway", "serve", "--with-proxy", "--ab-test"]).unwrap();
+    let cli = Cli::try_parse_from(["tokn-gateway", "serve", "--ab-test"]).unwrap();
     let Cmd::Serve(args) = cli.cmd else {
       panic!("serve command");
     };
-    assert!(args.rollout.ab_test && args.with_proxy);
+    assert!(args.rollout.ab_test);
     let cli = Cli::try_parse_from(["tokn-gateway", "worker", "start", "--ab-test"]).unwrap();
     let Cmd::Worker(WorkerCmd::Start(args)) = cli.cmd else {
       panic!("worker command");

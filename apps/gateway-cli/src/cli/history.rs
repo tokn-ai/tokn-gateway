@@ -52,6 +52,7 @@ fn resolve_destination(config_path: Option<&Path>, destination: Option<&Path>) -
     });
   }
   tokn_config::load_config(config_path)?
+    .service()
     .persistence()
     .resolve_paths()
     .context("resolve destination history paths")
@@ -131,32 +132,6 @@ mod tests {
   }
 
   #[test]
-  fn destination_uses_effective_legacy_persistence_paths() {
-    let directory = tempfile::tempdir().unwrap();
-    let config_path = directory.path().join("config.toml");
-    let usage = directory.path().join("custom-usage.sqlite");
-    let sessions = directory.path().join("custom-sessions.sqlite");
-    let requests = directory.path().join("custom-requests");
-    std::fs::write(
-      &config_path,
-      format!(
-        "[db]\nusage_db_path = {}\nsessions_db_path = {}\nrequests_dir = {}\n",
-        serde_json::to_string(&usage).unwrap(),
-        serde_json::to_string(&sessions).unwrap(),
-        serde_json::to_string(&requests).unwrap(),
-      ),
-    )
-    .unwrap();
-    let paths = resolve_destination(Some(&config_path), None).unwrap();
-    assert_eq!(paths.usage_db, usage);
-    assert_eq!(paths.sessions_db, sessions);
-    assert_eq!(paths.requests_dir, requests);
-    assert!(!usage.exists());
-    assert!(!sessions.exists());
-    assert!(!requests.exists());
-  }
-
-  #[test]
   fn destination_uses_effective_v2_persistence_paths() {
     let directory = tempfile::tempdir().unwrap();
     let config_path = directory.path().join("config.toml");
@@ -231,11 +206,12 @@ mod tests {
     std::fs::write(
       &config_path,
       format!(
-        "[logging]\ntarget = 'file'\ndir = {}\n",
+        "schema_version = 2\n[defaults]\n[listeners.api]\nkind = 'llm_api'\nbind = '127.0.0.1:4141'\nclient_auth = 'none'\n[service.logging]\ntarget = 'file'\ndir = {}\n",
         serde_json::to_string(&log_dir).unwrap(),
       ),
     )
     .unwrap();
+    tokn_config::v2::load_config(&config_path).unwrap();
     let cli = Cli {
       config: Some(config_path),
       cmd: Cmd::History(HistoryCmd::Import(ImportArgs {

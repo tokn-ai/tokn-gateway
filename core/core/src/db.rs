@@ -1,7 +1,7 @@
 use bytes::Bytes;
 use std::path::PathBuf;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DbPaths {
   pub usage_db: PathBuf,
   pub sessions_db: PathBuf,

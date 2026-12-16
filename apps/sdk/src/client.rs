@@ -98,7 +98,6 @@ pub(crate) struct Snapshot<Pool> {
   pub execution: Shared<ExecutionState>,
   pub pool: Pool,
   pub default_profile: String,
-  pub profile_aliases: BTreeMap<String, String>,
   #[cfg(feature = "std")]
   pub files: Option<crate::std_client::FileMetadata>,
 }
@@ -267,7 +266,6 @@ impl<P: ResponseAdapter> Client<P> {
         execution: Shared::new(execution),
         pool,
         default_profile: "default".into(),
-        profile_aliases: BTreeMap::new(),
         #[cfg(feature = "std")]
         files: None,
       },
@@ -352,13 +350,8 @@ impl<P: PlatformFactory> Client<P> {
     requested: Option<&str>,
   ) -> Result<String, session::Error> {
     let name = requested.unwrap_or(&snapshot.default_profile);
-    let canonical = if requested.is_some() {
-      snapshot.profile_aliases.get(name).map(String::as_str).unwrap_or(name)
-    } else {
-      name
-    };
     let rules = snapshot.execution.rules();
-    let profile = ProfileId::new(canonical)
+    let profile = ProfileId::new(name)
       .ok()
       .and_then(|id| rules.profile(&id))
       .ok_or_else(|| {
@@ -372,7 +365,7 @@ impl<P: PlatformFactory> Client<P> {
     {
       return Err(session::Error::new("config", format!("SDK profile '{name}' requires an original proxy destination; select a managed or fixed-provider relay profile")));
     }
-    Ok(canonical.to_string())
+    Ok(name.to_string())
   }
 
   fn prepare_generation(

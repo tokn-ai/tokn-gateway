@@ -1,9 +1,9 @@
 use super::OutputFormat;
-use crate::cli::config_context::{compile_effective_v2_config, EffectiveV2Config};
+use crate::cli::config_context;
 use anyhow::Result;
 use clap::Subcommand;
 use std::path::{Path, PathBuf};
-use tokn_router_legacy_config::v2::V2ProjectionOptions;
+use tokn_gateway::runtime::RuntimeConfig;
 
 mod model;
 mod provider;
@@ -31,12 +31,13 @@ pub async fn run_cmd(cfg_path: Option<PathBuf>, cmd: SmokeCmd) -> Result<()> {
   }
 }
 
-fn load_effective_v2_config(explicit: Option<&Path>) -> Result<EffectiveV2Config> {
-  let config = tokn_config::load_config(explicit)?;
-  let accounts = crate::server_runtime::load_accounts(Some(config.path()))?;
-  let effective = compile_effective_v2_config(config, accounts, V2ProjectionOptions::default())?;
-  effective.log_warnings();
-  Ok(effective)
+fn load_runtime(explicit: Option<&Path>) -> Result<RuntimeConfig> {
+  let path = tokn_config::resolve_config_path(explicit)?;
+  let compiled = tokn_config::v2::load_config(&path)?;
+  let accounts = tokn_auth::AuthStore::load(None, None)?.accounts;
+  let runtime = RuntimeConfig { compiled, accounts };
+  config_context::log_warnings(&path, &runtime);
+  Ok(runtime)
 }
 
 #[cfg(test)]
@@ -63,7 +64,7 @@ client_auth = "none"
 "#,
     )
     .unwrap();
-    let config = tokn_config::load_config(Some(&path)).unwrap();
+    let compiled = tokn_config::v2::load_config(&path).unwrap();
     let accounts = [
       ("openai", "http://127.0.0.1:8080/v1"),
       ("deepseek", "https://other.invalid"),
@@ -72,15 +73,16 @@ client_auth = "none"
     .map(|(provider, url)| {
       toml::from_str(&format!("id='{provider}'\nprovider='{provider}'\nbase_url='{url}'\n")).unwrap()
     });
-    let effective = compile_effective_v2_config(config, accounts.into(), V2ProjectionOptions::default()).unwrap();
+    let effective = RuntimeConfig {
+      compiled,
+      accounts: accounts.into(),
+    };
     assert_eq!(
-      effective.warnings,
-      [
-        tokn_router_legacy_config::v2::V2ProjectionWarning::AccountBaseUrlIgnored {
-          provider: "openai".into(),
-          count: 1,
-        }
-      ]
+      config_context::config_warnings(&effective),
+      [tokn_config::v2::ConfigWarning::AccountBaseUrlIgnored {
+        provider: "openai".into(),
+        count: 1,
+      }]
     );
     assert_eq!(
       effective.accounts[0].base_url.as_deref(),
@@ -90,33 +92,11 @@ client_auth = "none"
   }
 
   #[test]
-  fn legacy_config_is_projected_instead_of_entering_the_strict_v2_loader() {
+  fn smoke_rejects_unversioned_config() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("config.toml");
     std::fs::write(&path, "[server]\nport = 4242\n").unwrap();
-    let config = tokn_config::load_config(Some(&path)).unwrap();
-    let account = toml::from_str(
-      r#"id = "primary"
-provider = "github-copilot"
-enabled = true
-"#,
-    )
-    .unwrap();
-
-    let effective = compile_effective_v2_config(config, vec![account], V2ProjectionOptions::default()).unwrap();
-
-    assert_eq!(effective.accounts.len(), 1);
-    assert_eq!(
-      effective
-        .compiled
-        .gateway()
-        .listeners()
-        .values()
-        .next()
-        .unwrap()
-        .bind()
-        .port(),
-      4242
-    );
+    let error = load_runtime(Some(&path)).err().unwrap();
+    assert!(error.to_string().contains("schema_version = 2"));
   }
 }

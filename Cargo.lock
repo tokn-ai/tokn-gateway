@@ -2798,6 +2798,7 @@ dependencies = [
  "tokn-auth",
  "tokn-catalogue",
  "tokn-core",
+ "tokn-policy",
  "tokn-provider-copilot",
  "tokn-provider-openai",
  "tokn-router-config",
@@ -2988,7 +2989,6 @@ dependencies = [
  "tokn-requests",
  "tokn-router",
  "tokn-router-config",
- "tokn-router-legacy-config",
  "tokn-viewer",
  "toml",
  "toml_edit",
@@ -3354,25 +3354,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tokn-router-legacy-config"
-version = "0.2.4"
-dependencies = [
- "anyhow",
- "directories",
- "reqwest",
- "serde",
- "serde_yaml",
- "tempfile",
- "thiserror",
- "tokn-accounts",
- "tokn-core",
- "tokn-policy",
- "tokn-router-config",
- "toml",
- "tracing",
-]
-
-[[package]]
 name = "tokn-sdk"
 version = "0.2.4"
 dependencies = [
@@ -3398,7 +3379,6 @@ dependencies = [
  "tokn-policy",
  "tokn-requests",
  "tokn-router-config",
- "tokn-router-legacy-config",
  "tokn-service",
 ]
 

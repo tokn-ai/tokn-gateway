@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 
 import { defaultCases } from "./cases";
 import { parseSuite, validateInputs } from "./suite";
@@ -33,7 +33,6 @@ describe("agent-test suite configuration", () => {
     const suite = parseSuite(input(), directory);
     expect(suite.config_file).toBe(join(directory, "config.toml"));
     expect(suite.auth_file).toBe(join(directory, "auth.yaml"));
-    expect(suite.config_dir).toBeUndefined();
     expect(suite.auth_dir).toBeUndefined();
     expect(suite.router_url).toBe("http://127.0.0.1:4141");
     expect(suite.timeout_secs).toBe(120);
@@ -53,7 +52,7 @@ describe("agent-test suite configuration", () => {
     }
   });
 
-  test("discovers matching config fragments and auth shards independently", () => {
+  test("discovers credential shards and ignores config fragments", () => {
     mkdirSync(join(directory, "alternate.d"));
     mkdirSync(join(directory, "credentials"));
     mkdirSync(join(directory, "credentials", "auth.d"));
@@ -61,20 +60,19 @@ describe("agent-test suite configuration", () => {
       config_file: "alternate.toml",
       auth_file: "credentials/accounts.yaml",
     }), directory);
-    expect(suite.config_dir).toBe(join(directory, "alternate.d"));
     expect(suite.auth_dir).toBe(join(directory, "credentials", "auth.d"));
+    expect(suite).not.toHaveProperty("config_dir");
+    expect(() => parseSuite(input({ config_dir: "alternate.d" }), directory)).toThrow("unknown suite field");
   });
 
-  test("resolves explicit fragments, absolute files, and home-relative inputs", () => {
+  test("resolves explicit auth shards, absolute files, and home-relative inputs", () => {
     const suite = parseSuite(input({
       config_file: join(directory, "config.toml"),
       auth_file: "~/agent-test-fixture/auth.yaml",
-      config_dir: "../custom-config.d",
       auth_dir: "./custom-auth.d",
     }), directory);
     expect(suite.config_file).toBe(join(directory, "config.toml"));
     expect(suite.auth_file).toBe(join(homedir(), "agent-test-fixture", "auth.yaml"));
-    expect(suite.config_dir).toBe(resolve(directory, "../custom-config.d"));
     expect(suite.auth_dir).toBe(join(directory, "custom-auth.d"));
   });
 
@@ -120,31 +118,35 @@ describe("agent-test suite configuration", () => {
   });
 
   test("allows proxy overrides without permitting unrelated server arguments", () => {
-    for (const serve_args of [[], ["--no-proxy"], ["--with-proxy"]]) {
+    for (const serve_args of [[], ["--no-proxy"]]) {
       expect(parseSuite(input({ serve_args }), directory).serve_args).toEqual(serve_args);
     }
-    for (const serve_args of ["--no-proxy", ["--host", "0.0.0.0"], ["--config", "/host/config.toml"], ["--no-proxy", 1]]) {
+    for (const serve_args of ["--no-proxy", ["--with-proxy"], ["--no-proxy", "--no-proxy"], ["--host", "0.0.0.0"], ["--config", "/host/config.toml"], ["--no-proxy", 1]]) {
       expect(() => parseSuite(input({ serve_args }), directory)).toThrow("serve_args");
     }
   });
 });
 
 describe("agent-test input validation", () => {
-  test("requires visible shutdown logs in either schema", () => {
-    for (const section of ["[logging]", "schema_version = 2\n[service.logging]"]) {
-      writeFileSync(join(directory, "config.toml"), `${section}\ntarget = "file"\n`);
-      expect(() => validateInputs(parseSuite(input(), directory))).toThrow("verify persistence shutdown");
+  test("requires a v2 gateway configuration and visible shutdown logs", () => {
+    const path = join(directory, "config.toml");
+    for (const source of ["[db]\nenabled = true\n", "schema_version = 3\n"]) {
+      writeFileSync(path, source);
+      expect(() => validateInputs(parseSuite(input(), directory))).toThrow("gateway config requires schema_version = 2");
     }
+    writeFileSync(path, 'schema_version = 2\n[service.logging]\ntarget = "file"\n');
+    expect(() => validateInputs(parseSuite(input(), directory))).toThrow("verify persistence shutdown");
   });
-  test("requires files for roots and directories for fragments", () => {
+
+  test("requires files for roots and directories for auth shards", () => {
     mkdirSync(join(directory, "config.d"));
     mkdirSync(join(directory, "auth.d"));
     expect(() => validateInputs(parseSuite(input(), directory))).not.toThrow();
     for (const overrides of [
       { config_file: "missing.toml" }, { auth_file: "missing.yaml" },
       { config_file: "config.d" }, { auth_file: "auth.d" },
-      { config_dir: "config.toml" }, { auth_dir: "auth.yaml" },
-      { config_dir: "missing.d" }, { auth_dir: "missing.d" },
+      { auth_dir: "auth.yaml" },
+      { auth_dir: "missing.d" },
     ]) {
       expect(() => validateInputs(parseSuite(input(overrides), directory))).toThrow();
     }
@@ -165,32 +167,24 @@ describe("agent-test input validation", () => {
     }
   });
 
-  test("accepts default persistence paths with recording enabled in either schema", () => {
-    for (const config of [
-      "schema_version = 2\n[service.persistence]\nenabled = true\nrecord_sessions = true\n",
-      "[db]\nenabled = true\nrecord_sessions = true\n",
-    ]) {
-      writeFileSync(join(directory, "config.toml"), config);
-      expect(() => validateInputs(parseSuite(input(), directory))).not.toThrow();
+  const persistence = "schema_version = 2\n[service.persistence]\n";
+  test("accepts default persistence paths with recording enabled", () => {
+    writeFileSync(join(directory, "config.toml"), persistence + "enabled = true\nrecord_sessions = true\n");
+    expect(() => validateInputs(parseSuite(input(), directory))).not.toThrow();
+  });
+
+  test("refuses disabled persistence or session recording", () => {
+    for (const setting of ["enabled = false", "record_sessions = false"]) {
+      writeFileSync(join(directory, "config.toml"), persistence + setting + "\n");
+      expect(() => validateInputs(parseSuite(input(), directory))).toThrow("persistence and session recording enabled");
     }
   });
 
-  test("refuses disabled persistence or session recording in either schema", () => {
-    for (const prefix of ["schema_version = 2\n[service.persistence]\n", "[db]\n"]) {
-      for (const setting of ["enabled = false", "record_sessions = false"]) {
-        writeFileSync(join(directory, "config.toml"), `${prefix}${setting}\n`);
-        expect(() => validateInputs(parseSuite(input(), directory))).toThrow("persistence and session recording enabled");
-      }
-    }
-  });
-
-  test("refuses every explicit persistence path override in either schema", () => {
-    for (const prefix of ["schema_version = 2\n[service.persistence]\n", "[db]\n"]) {
-      for (const field of ["db_path", "usage_db_path", "sessions_db_path", "requests_dir"]) {
-        for (const path of ["/host/router/storage", "relative-storage"]) {
-          writeFileSync(join(directory, "config.toml"), `${prefix}${field} = "${path}"\n`);
-          expect(() => validateInputs(parseSuite(input(), directory))).toThrow(`remove ${field}`);
-        }
+  test("refuses every explicit persistence path override", () => {
+    for (const field of ["db_path", "usage_db_path", "sessions_db_path", "requests_dir"]) {
+      for (const path of ["/host/router/storage", "relative-storage"]) {
+        writeFileSync(join(directory, "config.toml"), persistence + field + " = " + JSON.stringify(path) + "\n");
+        expect(() => validateInputs(parseSuite(input(), directory))).toThrow(`remove ${field}`);
       }
     }
   });

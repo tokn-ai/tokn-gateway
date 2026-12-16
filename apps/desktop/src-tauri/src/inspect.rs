@@ -180,6 +180,7 @@ pub enum InspectQuery {
 pub async fn inspect_query(query: InspectQuery) -> Result<serde_json::Value, ApiError> {
   let paths = tokio::task::spawn_blocking(|| {
     crate::config::load()?
+      .service()
       .persistence()
       .resolve_paths()
       .map_err(anyhow::Error::from)

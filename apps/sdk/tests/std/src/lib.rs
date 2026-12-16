@@ -329,15 +329,23 @@ mod tests {
   }
 
   #[test]
-  fn default_consumer_loads_legacy_config_without_migrating_source_files() {
+  fn default_consumer_rejects_unversioned_input_without_modifying_files() {
     let mut fixture = Fixture::start();
-    let config = "[server]\nhost = 'sdk.private.example'\n[defaults]\nmode = 'exact'\n";
-    let auth = format!(
-      "version: 1\naccounts:\n  - id: local\n    provider: llama-cpp\n    base_url: {}\n",
-      fixture.base_url
+    let config = fs::read_to_string(fixture.root.join("config.toml")).unwrap();
+    let auth = fs::read_to_string(fixture.root.join("auth.yaml")).unwrap();
+    fs::write(fixture.root.join("config.toml"), "[defaults]").unwrap();
+    let error = tokn_sdk::Client::builder()
+      .config_path(fixture.root.join("config.toml"))
+      .auth_path(fixture.root.join("auth.yaml"))
+      .build()
+      .err()
+      .expect("unversioned documents must fail");
+    assert!(error.to_string().contains("schema_version = 2"));
+    assert_eq!(
+      fs::read_to_string(fixture.root.join("config.toml")).unwrap(),
+      "[defaults]"
     );
-    fs::write(fixture.root.join("config.toml"), config).unwrap();
-    fs::write(fixture.root.join("auth.yaml"), &auth).unwrap();
+    fs::write(fixture.root.join("config.toml"), &config).unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread()
       .enable_all()
       .build()
@@ -345,7 +353,7 @@ mod tests {
     runtime.block_on(async {
       tokio::time::timeout(Duration::from_secs(10), async {
         let client = fixture.client();
-        assert!(!client.config_warnings().is_empty());
+        assert!(client.config_warnings().is_empty());
         let request: ChatRequest = serde_json::from_value(json!({
           "model": "llama-cpp/test-model",
           "messages": [{"role": "user", "content": "hello"}]
@@ -355,18 +363,18 @@ mod tests {
           .chat_completions()
           .create(&request)
           .await
-          .expect("legacy buffered call");
+          .expect("v2 buffered call");
         let response = client
           .chat_completions()
           .stream(&request)
           .await
-          .expect("legacy streaming call");
-        let bytes = response.bytes().await.expect("legacy stream completes");
+          .expect("v2 streaming call");
+        let bytes = response.bytes().await.expect("v2 stream completes");
         assert!(std::str::from_utf8(&bytes).unwrap().contains("data: [DONE]"));
-        client.reload().expect("legacy configuration remains reloadable");
+        client.reload().expect("v2 configuration remains reloadable");
       })
       .await
-      .expect("legacy SDK calls completed before timeout");
+      .expect("v2 SDK calls completed before timeout");
     });
     assert_eq!(fs::read_to_string(fixture.root.join("config.toml")).unwrap(), config);
     assert_eq!(fs::read_to_string(fixture.root.join("auth.yaml")).unwrap(), auth);

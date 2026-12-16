@@ -48,6 +48,11 @@ impl CompiledConfig {
     &self.service
   }
 
+  /// Apply a launch-time proxy override after validating the authored settings.
+  pub fn disable_outbound_proxy(&mut self) {
+    self.service.outbound = OutboundPlan::default();
+  }
+
   pub fn into_parts(self) -> (GatewayPlan, ServiceSettings) {
     (self.gateway, self.service)
   }
@@ -302,9 +307,4 @@ impl PersistencePlan {
   }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct PersistencePaths {
-  pub usage_db: PathBuf,
-  pub sessions_db: PathBuf,
-  pub requests_dir: PathBuf,
-}
+pub use tokn_core::db::DbPaths as PersistencePaths;

@@ -25,8 +25,8 @@ gateway settles.
 - Profile-prefixed routes like `/{profile}/v1/chat/completions`.
 - Client API keys with per-key provider allowlists.
 - Multiple accounts per provider with active/fallback/disabled tiers.
-- Route modes for passthrough, provider switching, exact routing, catalogue
-  routing, and fuzzy model-family routing.
+- Managed routing by model capability, provider-qualified ID, or family.
+- Relay routes for preserving upstream payloads.
 - Streaming support through the shared request pipeline.
 - Local SQLite-backed usage, session, and request-body persistence.
 - Optional HTTP CONNECT proxy with local CA generation for agent workflows.
@@ -52,12 +52,12 @@ cargo run -p tokn-gateway-cli -- --help
 
 ## Quick Start
 
-Add an account, start the API server, then point any OpenAI-compatible client at
-the local base URL.
+Start with a v2 configuration, add an account, and point your client at
+the local API. Skip initialization if you already have a v2 file.
 
 ```sh
-# Interactive provider/account setup.
-tokn-gateway account add
+# Create config.toml without adding credentials.
+tokn-gateway config init --yes
 
 # GitHub Copilot device-flow login.
 tokn-gateway account login --provider github-copilot
@@ -86,12 +86,15 @@ export OPENAI_BASE_URL=http://127.0.0.1:4141/v1
 
 ## Client API Keys
 
-Client authentication is controlled explicitly in `config.toml` and is disabled
-by default:
+Set `client_auth` on each listener. The loopback API created by `config init`
+uses `"none"`. To require a client key, update the listener as shown below.
+Create a key before restarting the gateway.
 
 ```toml
-[api_key]
-enabled = true
+[listeners.api]
+kind = "llm_api"
+bind = "127.0.0.1:4141"
+client_auth = "local_keys"
 ```
 
 Create a key with access to every current and future provider (the default):
@@ -116,13 +119,10 @@ curl http://127.0.0.1:4141/v1/models \
   -H "authorization: Bearer $TOKN_API_KEY"
 ```
 
-When `[api_key].enabled` is true, gateway-managed `/v1/*` and
-profile-prefixed `/{profile}/v1/*` routes require a valid key. Intercepted proxy
-requests also require a key whenever their effective route mode is `route`,
-`exact`, `fuzzy`, or `switch`. `GET /v1/models` and `GET /v1/providers` expose
-only permitted providers, and routing, retries, session affinity, and proxy
-switching remain inside the key's provider allowlist. Provider permissions
-default to `*`; an explicit `*` cannot be combined with specific provider ids.
+With `local_keys`, every API mount on the listener requires a valid key.
+The key's provider allowlist applies to model and provider discovery,
+routing, retries, and session affinity. Provider permissions default to `*`.
+An explicit `*` cannot be combined with individual provider IDs.
 
 List or revoke keys with:
 
@@ -131,17 +131,10 @@ tokn-gateway api-key list
 tokn-gateway api-key revoke KEY_ID
 ```
 
-Enabling authentication with no active keys fails closed. Gateway credentials
-are removed before managed upstream dispatch. Effective `passthrough` mode is
-the exception: it bypasses API-key authentication and the authentication layer
-does not remove `Authorization` or `x-api-key`. Raw CONNECT tunnels and hosts in
-`proxy_mode.passthrough_hosts` cannot be inspected, so they are also left
-untouched and unauthenticated.
-
-The projected v2 proxy created by legacy `serve --with-proxy` uses the v2
-admission boundary instead: when `[api_key].enabled = true`, every proxy
-request, including CONNECT, must provide exactly one
-`Proxy-Authorization: Bearer <key>` header. For example:
+Enabling authentication with no active keys fails closed. Managed upstream
+requests omit the gateway credential. On a `forward_proxy` listener configured
+with `local_keys`, every proxy request, including CONNECT, requires exactly
+one `Proxy-Authorization: Bearer <key>` header.
 
 ```sh
 curl --proxy http://127.0.0.1:4142 \
@@ -149,20 +142,17 @@ curl --proxy http://127.0.0.1:4142 \
   https://api.openai.com/v1/models
 ```
 
-This stronger behavior applies only to the v2 proxy path; standalone legacy
-`proxy start` retains the legacy authentication behavior described above.
-
 For authenticated managed requests, persistence records the key name as the
 request `user` and its non-secret key id as `ctx_json.api_key_id` in request and
 usage data. The token and its hash are never copied into those databases.
 
 ## Config And Data
 
-Default files live under `~/.tokn/router/`:
+The gateway, Desktop, and standard SDKs require `schema_version = 2`.
+The default directory is `~/.tokn/router/`.
 
-- `config.toml`: runtime config.
-- `agent.yaml`: non-secret agent integration intent used by link/sync tooling.
-- `config.d/`: non-secret runtime overlays for linked-agent profiles and legacy `model_scores` fragments.
+- `config.toml` holds the entire gateway policy, including model scores.
+- `agent.yaml` holds agent integration preferences for link and sync.
 - `auth.yaml`: user-managed and shared account credentials.
 - `auth.d/`: credential-only fragments owned by linked agents.
 - `access.db`: hashed client API keys and provider permissions.
@@ -178,104 +168,35 @@ Print the config path with:
 tokn-gateway config path
 ```
 
-Minimal config:
+### Upgrade an unversioned file
 
-```toml
-[api_key]
-enabled = false
+Existing v2 files need no conversion. An unversioned file is rejected on
+startup, edits, and reload. A failed reload leaves the active generation
+running. The gateway no longer reads `config.d` or inline account entries.
 
-[server]
-host = "127.0.0.1"
-port = 4141
+Before upgrading, back up your configuration and credentials. If you linked
+agents with a previous gateway, use that build to unlink them first. Convert
+the file with the previous gateway binary from [commit e8f1df76](https://github.com/tokn-ai/tokn-gateway/commit/e8f1df7696592e7a14e9f6d6417c1768612972bb).
+Write the result to a **different file**.
 
-[server.cors]
-# Cross-origin browser access is disabled by default.
-enabled = false
-# Allows http(s) localhost, *.localhost, 127.0.0.1, and [::1] origins on any port.
-allow_localhost = false
-# Use exact origins for non-local websites.
-allowed_origins = []
-
-[defaults]
-mode = "route"
-# Required when mode is "passthrough" or "switch"; optional otherwise.
-# default_provider_id = "github-copilot"
-# Omit providers/accounts to allow every configured active account.
-# providers = ["github-copilot", "openai"]
-# accounts = ["personal", "openai"]
-
-[pool]
-strategy = "round_robin"
-failure_cooldown_secs = 60
-session_ttl_secs = 18000
-
-# Sparse exact-model or trailing-* provider preferences. Higher scores win.
-[model_scores."gpt-*"]
-openai = 10
-
-[model_scores."gpt-5.6-luna"]
-opencode-go = 100
-
-[db]
-enabled = true
-record_sessions = true
-record_request_bodies = true
-body_max_bytes = 10485760
-body_delta_depth = 16
-body_delta_window = 4
-
-[proxy]
-# url = "http://user:pass@proxy.example.com:8080"
-# url = "socks5h://127.0.0.1:1080"
-# system = false
-# no_proxy = ["localhost", "127.0.0.1", ".internal"]
+```sh
+cd ~/.tokn/router
+/path/to/previous/tokn-gateway --config config.toml config migrate-v2 > config.v2.toml
 ```
 
-Profiles merge with `[defaults]` and are selected by prefixing the route:
+For a legacy forward proxy, add `--with-proxy` to that conversion command.
+Review its warnings, confirm that credentials are in `auth.yaml` or `auth.d`,
+and check the candidate with `tokn-gateway --config config.v2.toml config list`.
+Replace the primary file only after a successful conversion and review.
+Start the gateway and re-link agents using the new build. The new CLI has
+no `config migrate-v2` command.
 
-```toml
-[profiles.coding]
-mode = "fuzzy"
-agent_id = "codex-cli"
-# Overrides [defaults].default_provider_id when present.
-# default_provider_id = "github-copilot"
-providers = ["github-copilot"]
-accounts = ["personal"]
-
-[[profiles.coding.model_families]]
-name = "glm"
-members = ["glm-4.6", "glm-4.7"]
-```
-
-Requests to `/v1/...` use `[defaults]`. Requests to `/coding/v1/...` use
-`[defaults]` plus `[profiles.coding]`. Profile `providers` entries must be
-canonical provider ids; if omitted, the profile inherits the default provider
-set. Profile `accounts` entries must be configured account ids; if omitted, the
-profile inherits the default account set. Profile `model_families`, when
-present, replaces default model families for that profile. API `passthrough`
-and `switch` policies require `default_provider_id` so the router can target a
-deterministic provider while preserving request bytes.
-
-`model_scores` ranks providers without requiring a full provider list. Keys are
-either exact model IDs or prefix patterns containing one trailing `*`; `*`
-alone supplies a global fallback. Score lookup happens independently for each
-provider: an exact rule wins, followed by the longest matching prefix that
-mentions that provider. A narrower rule therefore does not need to repeat
-providers configured by broader rules. Providers omitted from every matching
-rule have score `0`, and providers with the same score continue to use
-round-robin selection. Active accounts are considered before fallback accounts,
-and an existing healthy session affinity remains sticky. Cooling providers are
-skipped so a lower-scored eligible provider can serve the request.
-Provider-qualified requests bypass this ranking.
-
-For an unversioned legacy configuration, the same table may live in
-`config.d/model_scores.toml`; entries merge with scores in `config.toml` by
-model and provider. Native v2 configuration remains a single compiled document
-and keeps `model_scores` in `config.toml`.
+See [gateway configuration](#gateway-configuration) for the minimal v2 file,
+account selection, model scores, and listener examples.
 
 ## Database
 
-When `[db].enabled` is true, the gateway writes local SQLite state under
+When `service.persistence.enabled` is true, the gateway writes local SQLite state under
 `~/.tokn/router/` unless paths are overridden:
 
 - `usage.db` stores aggregate request usage for `tokn-gateway usage`.
@@ -305,21 +226,12 @@ day continues writing inline bodies, and an active schema-v9 day continues
 searching one previous request with a maximum depth of 4. The new settings take
 full effect with the next new day.
 
-Configure body capture and delta search using the matching config format.
+Configure capture and delta search under `[service.persistence]`.
 `body_max_bytes` defaults to 10 MiB (`10485760` bytes).
 `body_delta_depth` accepts values from 0 to 128. Setting it to 0 keeps exact
 deduplication and disables deltas. `body_delta_window` accepts values from 1 to 32.
 
 ```toml
-# Legacy configuration
-[db]
-body_max_bytes = 10485760
-body_delta_depth = 16
-body_delta_window = 4
-```
-
-```toml
-# Native v2 configuration
 [service.persistence]
 body_max_bytes = 10485760
 body_delta_depth = 16
@@ -362,7 +274,7 @@ files at 10 days, after verifying them against their archives. The default
 writes one `<day>.pack.zst` file per supported request database using Zstandard
 level 19. It writes a `<day>.db.zstd` snapshot for databases it cannot pack.
 In a build with XZ support, set `archive_extension = "pack.xz"`
-under `[service.persistence]` or legacy `[db]` to use XZ. Tokn Pack holds the
+under `[service.persistence]` to use XZ. Tokn Pack holds the
 SQLite metadata snapshot, original captured headers, body hashes and offsets,
 and packed bodies. The outer compression layer compresses the whole pack, including
 SQLite, in independently readable chunks of up to 64 MiB. Bodies use exact
@@ -513,10 +425,9 @@ accounts:
     api_key: unused
 ```
 
-For unversioned configs, the gateway projects a shared account-level
-`base_url` into the provider definition in memory. Enabled accounts for the
-same provider must agree on the destination. Use separate provider IDs in v2
-when two accounts need different upstream URLs.
+Accounts with conflicting destination URLs produce a warning. The gateway
+uses the provider destination. Configure separate provider IDs to route
+accounts to different upstream URLs.
 
 ## Commands
 
@@ -528,8 +439,7 @@ tokn-gateway account list [--no-quota]
 tokn-gateway account status [ID]
 tokn-gateway account switch --only ID
 tokn-gateway headers [--account ID]
-tokn-gateway serve [--host HOST] [--port PORT] [--with-proxy] [--proxy-route-mode MODE] [--insecure-allow-remote] [--no-proxy]
-tokn-gateway proxy start [--host HOST] [--port PORT] [--route-mode MODE] [--passthrough] [--insecure-allow-remote]
+tokn-gateway serve [--host HOST] [--port PORT] [--insecure-allow-remote] [--no-proxy]
 tokn-gateway proxy env [--shell sh|bash|zsh|fish|pwsh]
 tokn-gateway proxy shell [--shell /path/to/shell]
 tokn-gateway proxy codex|opencode|pi [--npx] [ARGS...]
@@ -537,14 +447,15 @@ tokn-gateway proxy run [--npx] codex|opencode|pi [ARGS...]
 tokn-gateway proxy exec COMMAND [ARGS...]
 tokn-gateway proxy ca path|show|regenerate
 tokn-gateway usage [--since 24h] [--account ID] [--provider PROVIDER]
-tokn-gateway config get|set|unset KEY [--account ID] [--add]
-tokn-gateway config list|edit|path|init
-tokn-gateway config migrate-v2 [--expanded] [--with-proxy] [--proxy-route-mode MODE] [--insecure-allow-remote] [--allow-insecure-http]
+tokn-gateway config get|unset KEY
+tokn-gateway config set KEY VALUE [--add]
+tokn-gateway config list|edit|path
+tokn-gateway config init [--yes] [--host HOST] [--port PORT] [--account SPEC]...
 tokn-gateway agent list
 tokn-gateway agent show codex-cli|opencode
 tokn-gateway agent import codex-cli|opencode [--yes]
 tokn-gateway agent link codex-cli|opencode [--profile NAME] [--mode MODE] [--yes]
-tokn-gateway agent link opencode --use-main-accounts [--mode passthrough|switch|exact|route|fuzzy] [--provider ID] [--provider-filter ID]... [--yes]
+tokn-gateway agent link opencode --use-main-accounts [--mode switch|exact|route|fuzzy] [--provider ID] [--provider-filter ID]... [--yes]
 tokn-gateway agent sync codex-cli|opencode|--all [--yes]
 tokn-gateway agent unlink codex-cli|opencode [--backup-id ID] [--legacy-root PATH] [--yes]
 tokn-gateway migration [--commit|--rollback]
@@ -556,16 +467,15 @@ tokn-gateway smoke provider|model|send ...
 both regular TOML tables and inline tables, including nested v2 policies:
 
 ```sh
-tokn-gateway config get routes.default.retry.policy
-tokn-gateway config set routes.default.retry.policy standard
+tokn-gateway config get defaults.retry.policy
+tokn-gateway config set defaults.retry.policy standard
 tokn-gateway config set listeners.api.cors.allowed_origins https://app.example.com --add
 ```
 
 Edits preserve surrounding comments and table layout. `set --add` appends to
-an array (or creates a missing array). Set and unset validate the complete
-result before writing; invalid values, missing references, and removal of
-required fields leave the original file unchanged. `--account` remains a
-legacy-only selector for inline account entries.
+an array or creates one. Set and unset validate the entire result before writing.
+Invalid values, missing references and removal of required fields leave the
+original file unchanged. Manage credentials with `account` commands.
 
 `smoke provider` and `smoke send` require a `schema_version = 2` config.
 `smoke provider` accepts a configured provider name, and `smoke send` runs a
@@ -580,21 +490,14 @@ within the profile's routing policy. With `--provider` omitted, `NAME/MODEL`
 selects a named provider on capability and family routes, and bare model IDs
 use the profile's normal routing. This also applies to the model in `--body-file`.
 
-`serve` always runs the v2 request runtime. A native `schema_version = 2`
-config is compiled directly. An unversioned legacy config is merged with its
-fragments, projected into v2 together with the current account store, and
-compiled entirely in memory; neither config nor auth files are rewritten.
-Projection warnings are logged at startup. Legacy `route`, `exact`, `fuzzy`,
-and `switch` policies are supported when their referenced accounts and
-providers can be represented. Legacy API `passthrough` is rejected instead of
-falling back silently to the old server runtime. For legacy configs,
-`--with-proxy` adds an in-memory v2 `forward_proxy` listener using
-`[proxy_mode]`; `--proxy-route-mode` overrides only that listener's static
-route mode. Native v2 configs continue to declare their listeners in config
-and reject these compatibility flags.
+## Gateway configuration
 
-Native v2 can use `[defaults]` as an opt-in shorthand for one managed policy.
-For example, `config init` now creates this smaller configuration:
+`serve` compiles one v2 file and loads credentials from `auth.yaml` and `auth.d`.
+Declare every API and forward-proxy listener in that file. The `--host` and
+`--port` overrides work only with a single listener. The `--no-proxy` flag
+disables outbound proxying for this run.
+
+`config init` creates the following configuration.
 
 ```toml
 schema_version = 2
@@ -614,9 +517,8 @@ initial_backoff_ms = 100
 
 At compile time, `[defaults]` creates `profiles.default` with its own account
 pool and `routes.default`. The profile is exposed at `/v1` on every API
-listener. It is not global inheritance or a legacy route mode: other profiles
-and pools remain independent. The shorthand cannot be combined with an
-explicit `profiles.default` or `routes.default`.
+listener. Other profiles and pools remain independent. The shorthand cannot
+be combined with an explicit `profiles.default` or `routes.default`.
 
 An empty `[defaults]` selects any eligible provider, capability-based model
 matching, compatible operation translation, automatic wire identity, and a
@@ -627,12 +529,10 @@ are `provider`, `providers`, `model`, `operation`, `wire_identity`, `retry`,
 cooldown, TTL, and expired-session retention belong under
 `[defaults.account_pool]`; provider restrictions use `defaults.providers`.
 
-Listeners, proxy bindings, CONNECT rules, authentication, and insecure opt-ins stay
-explicit. No agent link/sync metadata is accepted. Config edits address the
-authored keys, such as `config set defaults.account_pool.session_ttl_secs 1800`
-or `config set defaults.retry.policy standard`, not the generated resource
-paths. Reloading uses the same expansion and validation as initial startup.
-Migration still emits explicit resources.
+Keep listener settings, proxy bindings, CONNECT rules, and authentication in
+the primary file. Use the authored keys with `config set`, for example
+`defaults.account_pool.session_ttl_secs` or `defaults.retry.policy`.
+Startup and reload apply the same expansion and validation.
 
 Profiles own account pools and API exposure; routes define reusable managed
 or relay policy and provider restrictions. For example:
@@ -701,45 +601,16 @@ Disabled endpoints return 404 and never fall through to another profile.
 scoped to that profile's accounts, route, and the client's permissions.
 Paths and endpoint lists can reload without restarting listeners.
 
-Forward proxies still select profiles using host bindings and their default
-action, not profile URL mounts. Original-destination relays remain proxy-only
-and cannot declare an API binding. A fixed-provider client-credential relay
-gets an API mount by default and has no account pool.
+Forward proxies select profiles using host bindings and a default action.
+Original-destination relays are proxy-only and cannot declare an API binding.
+A fixed-provider relay using client credentials gets an API mount by default
+and has no account pool. Top-level `[[bindings]]` entries are for forward
+proxies only. Profiles own pools and API bindings. Routes own provider
+restrictions.
 
-V2 has one configuration model: profiles own pools and API bindings, and
-routes own provider restrictions. Top-level account pools, route-owned pool
-references, pool-level provider filters, and API listener fallback actions
-are rejected. Top-level `[[bindings]]` are for forward proxies only.
-V1 loading and migration remain supported.
-
-`config migrate-v2` renders the same legacy-to-v2 projection as validated TOML
-on stdout without changing `config.toml`, `config.d`, `auth.yaml`, or `auth.d`.
-It merges legacy fragments and uses the current effective account store while
-keeping credentials out of the generated config. Warnings are written to
-stderr, so the preview can be redirected safely. `--with-proxy` materializes
-the legacy `[proxy_mode]` listener, and `--proxy-route-mode` overrides only its
-static route mode. Non-loopback listeners require `--insecure-allow-remote`;
-non-loopback cleartext HTTP provider destinations require
-`--allow-insecure-http`. The command rejects native v2 input and never applies
-its output.
-
-Migration output uses profile-owned pools and mounts, without repeated API
-binding entries or top-level pools. Original legacy profile paths are retained
-as custom mounts when needed. Output is compact by default: redundant defaults
-and empty containers are omitted, and short policies use inline tables.
-Custom TTL, logging, CORS, retry, and security settings are preserved;
-long or nested policies stay expanded. An all-default pool is shown as
-`account_pool = {}`, and proxy routing-rule order is unchanged.
-Use `config migrate-v2 --expanded` for the full representation, including
-default values. Both forms use two-space indentation for multiline arrays,
-with section headers and their fields left-aligned. They decode to the same
-config and are validated before anything is written to stdout.
-
-Native v2 uses `[service.logging]` for the same settings as legacy `[logging]`:
-`level`, `format`, `target`, `dir`, `ansi`, and `include_spans`. Migration
-preserves these settings. When omitted, logging defaults to compact stderr
-and daily log files under the gateway logs directory; `RUST_LOG` still takes
-precedence over the configured level.
+`[service.logging]` supports `level`, `format`, `target`, `dir`, `ansi` and
+`include_spans`. Logging defaults to compact stderr and daily files under the
+gateway logs directory. `RUST_LOG` takes precedence over the configured level.
 
 Native v2 API listeners support opt-in CORS:
 
@@ -750,7 +621,6 @@ allow_localhost = false
 allowed_origins = ["https://app.example.com"]
 ```
 
-Migration preserves legacy `[server.cors]` on the generated API listener.
 CORS remains disabled when omitted or when `enabled = false`; enabling it
 requires an exact HTTP(S) origin allowlist, `allow_localhost = true`, or both.
 Localhost permission includes `localhost`, subdomains of `.localhost`,
@@ -763,21 +633,14 @@ CORS credentials are not enabled. Health and admin endpoints never receive
 CORS permission. Origin permissions can reload without restarting the listener;
 invalid edits leave the current permissions and generation unchanged.
 
-Both schemas default session affinity to 18,000 seconds. Migration preserves
-explicit `session_ttl_secs` values instead of replacing them with this default.
-Legacy `session_tombstone_secs` is total retention from the last successful
-touch; v2 `session_expired_retention_secs` is additional retention after the
-affinity TTL. For example, legacy TTL `1800` and tombstone `7200` become v2 TTL
-`1800` and extra retention `5400`, preserving the same two-hour total window.
-Zero TTL disables v2 affinity and requires zero extra retention; legacy zero
-TTL with a nonzero tombstone is rejected rather than silently losing retention.
+Session affinity defaults to 18,000 seconds. Set `session_ttl_secs` in the
+account pool to change it. `session_expired_retention_secs` controls how long
+to keep expired entries. Set both values to zero to disable affinity.
 
 Each loopback-bound `llm_api` listener exposes `POST /admin/config/reload`
 when you run `tokn-gateway serve` or start the frontend and worker separately on Unix.
-Reload re-reads the selected config, `auth.yaml`, and `auth.d`. For an unversioned
-legacy config, it also merges fragments and repeats the in-memory v2 projection
-with the original launch flags. Ordinary client keys do not authorize gateway
-administration. Every reload requires the explicit `x-tokn-admin: reload`
+Reload reads the selected file, `auth.yaml`, and `auth.d`. Ordinary client
+keys do not authorize gateway administration. Every reload requires the explicit `x-tokn-admin: reload`
 header to prevent ambient browser requests from triggering it.
 
 ```sh
@@ -802,11 +665,10 @@ the rollout and let previous workers drain before applying the edit.
 
 Listener ids, kinds, bind addresses, client authentication, and proxy TLS/CA
 settings require a restart. Service-level outbound transport, request limits,
-persistence and logging settings, and switching between legacy and native-v2 config
-schemas also require a restart. A forward-proxy listener's
+persistence and logging settings also require a restart. A forward-proxy listener's
 `request_body_max_bytes` is request policy and can reload. A native config with
 only `forward_proxy` listeners, or with no loopback `llm_api` listener, has no
-HTTP admin endpoint and must be restarted to apply changes.
+HTTP admin endpoint. On Unix use `tokn-gateway reload` via the control socket.
 
 Native v2 retries are opt-in route policy. Define a bounded exponential
 backoff policy once, then reference it from each route that may retry:
@@ -829,9 +691,8 @@ buffered and use `kind = "recoverable"`. Opaque relay routes must either use
 `kind = "safe_methods"` (GET, HEAD, OPTIONS, and TRACE only) or explicitly
 acknowledge body replay with `kind = "buffered"`; omitting `retry` means
 `never`. Policies accept 1–10 retries and an initial backoff from 0–60000 ms.
-The generated v2 config and in-memory legacy projection use two retries with a
-100 ms initial backoff, preserving the former API retry behavior. Projected
-legacy forward-proxy passthrough and switch routes remain non-retrying.
+The default route from `config init` uses two retries with an initial backoff
+of 100 ms.
 
 Every mounted profile serves `GET <mount>/providers` and `GET <mount>/models`
 alongside its enabled inference endpoints. Discovery is derived from the
@@ -841,8 +702,6 @@ listings with models.dev metadata; live records take precedence for duplicate
 IDs. When the selected
 profiles use different routing policies, the response reports
 `"route_mode": "mixed"` and lists the individual values in `route_modes`.
-Legacy explicit API bindings retain their listener-scoped discovery behavior;
-new profile mounts do not need separate discovery bindings.
 
 While `serve` is running, model discovery refreshes at startup and periodically
 using the configured outbound transport. Upstream model lists refresh every five
@@ -864,29 +723,21 @@ server; one-shot commands such as `smoke send` do not start a refresh worker.
 Embedded users can retain the guard returned by `LiveRuntime::start_model_refresh`
 for their server lifetime and call `shutdown` when serving ends.
 
-The remaining legacy-to-v2 behavior differences are intentional and reported
-at startup: per-request route-mode overrides, agent binding metadata,
-selection-order details, proxy
-authentication/override semantics, LAN bootstrap helpers, percent-decoded
-profile aliases, and HTTP rejection behavior. Legacy listener,
-outbound-proxy, CORS, logging, persistence, account-pool cooldown, and session-affinity
-settings are projected; they do not fall back wholesale to v2 defaults.
+## Agent integration
 
-Route modes are `passthrough`, `switch`, `exact`, `route`, and `fuzzy`. A
-fresh link defaults to `route`; a relink or sync preserves the binding's
-current mode when `--mode` is omitted. `exact` requires an agent that can
-encode provider-qualified model IDs and is currently supported only by
-OpenCode.
+`agent link` writes the desired binding to `agent.yaml` and generates native
+v2 profiles and routes in the selected `config.toml`. An explicit `work.toml`
+uses `work.agent.yaml`. Only agent commands read this sidecar.
+The gateway uses the resulting v2 profiles on the next reload or restart.
 
-`agent link` writes integration intent to `agent.yaml` and derived runtime
-profiles to `config.d/<agent>.toml`, so the primary config remains untouched.
-For an explicitly selected config, `work.toml` uses `work.agent.yaml` and
-`work.d/`, keeping independent router configurations isolated. The router
-runtime never reads `agent.yaml`; only agent link, sync, and status tooling use
-it. A missing sidecar falls back to legacy `[agents.*]` state, and the next
-successful link or sync migrates all discovered bindings into `agent.yaml`.
+Use a single fixed loopback `llm_api` listener with `client_auth = "none"`.
+The generated clients use a placeholder key and cannot authenticate to
+a `local_keys` listener. A new link defaults to `route`. A later link or sync
+keeps the binding's mode if you omit `--mode`. Use `exact` with OpenCode for
+provider-qualified model IDs, `fuzzy` with a family policy, or `switch` for
+a fixed-provider relay. The generated routes use no retries by default.
 
-For example:
+An OpenCode binding that uses the gateway's accounts can look like this.
 
 ```yaml
 schema_version: 1
@@ -901,11 +752,11 @@ agents:
     sync: true
 ```
 
-Tokn owns the generated profile fragment and checks its planned preimage during
-link and sync; do not edit it concurrently while either command is running.
-The desired binding belongs in `agent.yaml`; the generated profile remains a
-runtime snapshot. When a normal
-agent-owned link transfers credentials, its matching `auth.d/<agent>.yaml`
+Edit the desired binding in `agent.yaml` and run `agent sync`. The link
+manifest records the generated profiles and routes. Sync and unlink check
+their contents before changing them and preserve unrelated gateway settings.
+
+When an agent-owned link transfers credentials, its `auth.d/<agent>.yaml`
 fragment forms a separately backed up and restored credential bundle; the shared
 root `auth.yaml` stays unchanged. An agent-owned link requires at least one
 importable local credential and never falls back to the main account pool.
@@ -916,20 +767,12 @@ if it is omitted, the link discovers all enabled providers in the effective
 main account pool. `agent sync` repeats that discovery and retains an explicit
 filter when one was configured. Because the link does not edit OpenCode's local
 auth, its direct providers remain available alongside the gateway-published
-providers. Raw `passthrough` and `switch` links require a single target
-`--provider` (or a configured default provider) that supports OpenCode's Chat
-Completions endpoint. That choice is persisted as
-`agents.opencode.provider` in `agent.yaml` and is the desired link state; the
-generated profile's `default_provider_id` is only its runtime snapshot. This
-means sync and status retain the raw target even when generated profile state drifts.
-`provider` and `provider_filter` are mutually exclusive: `provider` is
-valid only for main-account `switch`/`passthrough`, while `provider_filter` is
-valid only for main-account `route`/`fuzzy`/`exact`. Older raw bindings without
-`provider` recover it once from their generated profile (or gateway defaults)
-on sync. Codex
-CLI does not yet support main-account links because its credential bootstrap
-would need to be changed. An existing link keeps its account source; unlink it
-before linking again with a different source. To move a pre-`auth.d` imported
+providers. A `switch` link requires a single target `--provider` or a fixed
+default provider supporting OpenCode's Chat Completions endpoint. The binding
+stores that choice in `agents.opencode.provider`. Use `provider_filter` for
+main-account `route`, `fuzzy`, or `exact` bindings. The two settings are
+mutually exclusive. Codex CLI requires agent-owned credentials. To change
+the account source of a link, unlink it and link it again. To move a pre-`auth.d` imported
 link, unlink it first so its local credentials are restored, then link it again.
 Manifests written by older versions may contain paths relative to the directory
 where the link command ran. Unlink refuses to guess that directory; pass the
@@ -941,21 +784,12 @@ different working directory and one root cannot resolve that chain safely.
 OpenCode publication follows the route mode. `route` and `fuzzy` publish one
 `tokn-router` provider with a deduplicated model list. `exact` uses the same
 provider but publishes provider-qualified model IDs such as
-`tokn-router/deepseek/deepseek-chat`. `switch` and `passthrough` publish pinned
-providers such as `tokn-router-openai`, backed by provider-specific profiles.
-The provider/profile layout is derived rather than configured independently:
-normalized modes use one shared profile, raw main-account modes use one pinned
-profile, and raw agent-owned modes use one profile per provider. The generated
-profiles are the runtime materialization of `agents.opencode.mode` in
-`agent.yaml`; a mismatch is configuration drift. Providers without a static
-model catalogue remain usable with an existing custom selection, but cannot add discoverable
-entries to OpenCode's model picker and produce a link warning.
-
-Generated agent clients currently use a non-secret sentinel API key. Therefore
-link and sync reject every mode when `[api_key].enabled = true`, including
-`passthrough`, because it would bypass the requested client-authentication
-boundary. Disable gateway API-key enforcement before linking until
-agent-scoped client-key provisioning is supported.
+`tokn-router/deepseek/deepseek-chat`. `switch` publishes pinned providers
+such as `tokn-router-openai`. Managed modes use one shared profile. A
+`switch` link uses one pinned profile for main accounts or one profile per
+provider for agent-owned credentials. OpenCode can still use an existing
+custom selection for providers without a static model list. The link warns
+when it cannot populate the model picker.
 
 Agent-owned links also check global OpenCode agent and command Markdown files
 before transferring credentials. A `model` frontmatter entry that still names
@@ -966,22 +800,30 @@ manually; the link plan prints this reminder.
 
 ## Proxy Mode
 
-The proxy runs a local HTTP CONNECT forward proxy. Requests for recognized LLM
-API hosts are intercepted and routed through the same account pool; unrelated
-hosts are tunneled through untouched.
+Add a `forward_proxy` listener to the same configuration as the API. This
+example tunnels CONNECT traffic unchanged and rejects plain HTTP requests.
 
-```sh
-tokn-gateway proxy start
-tokn-gateway proxy ca show
-eval "$(tokn-gateway proxy env)"
+```toml
+[listeners.proxy]
+kind = "forward_proxy"
+bind = "127.0.0.1:4142"
+client_auth = "none"
+default_http_action = { kind = "reject" }
+default_connect = "tunnel"
 ```
 
-The generated environment includes:
+Start the configured listeners with `tokn-gateway serve`. In another shell
+run `eval "$(tokn-gateway proxy env)"`. The proxy helpers require exactly one
+forward proxy. With TLS interception enabled, use `tokn-gateway proxy ca show`
+to inspect the local CA.
+
+The environment includes these variables.
 
 - `HTTPS_PROXY` and `HTTP_PROXY`.
-- `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, and
-  `GIT_SSL_CAINFO` pointing at a merged system-root plus tokn CA bundle.
-- `NODE_EXTRA_CA_CERTS` pointing at the tokn CA certificate.
+- With TLS interception, `SSL_CERT_FILE`, `CODEX_CA_CERTIFICATE`,
+  `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE` and `GIT_SSL_CAINFO` point at a
+  merged system-root and gateway CA bundle. `NODE_EXTRA_CA_CERTS` points
+  at the gateway CA certificate.
 - `NO_PROXY` for local loopback addresses.
 
 Useful wrappers:
@@ -992,58 +834,15 @@ tokn-gateway proxy codex --help
 tokn-gateway proxy exec curl https://api.openai.com/v1/models
 ```
 
-Proxy config:
-
-```toml
-[proxy_mode]
-host = "127.0.0.1"
-port = 4142
-route_mode = "route"
-
-[proxy_mode.provider_modes]
-# openai = "switch"
-# github-copilot = "passthrough"
-
-# Optional; defaults to ~/.tokn/router/ca
-# ca_dir = "/some/path"
-
-# Extend or trim the interception set.
-# intercept_hosts = ["my-gateway.example.com"]
-# passthrough_hosts = ["api.githubcopilot.com"]
-```
-
-Run the legacy-configured proxy as a separate process with `tokn-gateway proxy
-start`, or serve it with the API through the v2 runtime:
-
-```sh
-tokn-gateway serve --with-proxy
-tokn-gateway serve --with-proxy --proxy-route-mode exact
-```
-
-The projection preserves the proxy bind, CA directory, built-in/custom
-interception hosts, passthrough hosts, static route mode, and resolvable
-provider-specific `switch`/`passthrough` modes. Proxy `passthrough` preserves
-the original destination and client credentials; proxy `switch` preserves the
-destination and injects a matching account credential. Wildcard host entries
-are rejected because the legacy proxy treated them as literal strings while
-v2 treats them as patterns.
-
-The built-in `zcode.z.ai` interception rule forwards ZCode gateway requests
-using their original destination and client credentials.
-
-Per-request `x-route-mode` and Basic proxy-auth username mode overrides are not
-projected. Native v2 configs can declare one or more `forward_proxy` listeners
-and serve them together with API listeners without compatibility flags.
-
 ## Version switching and A/B tests
 
 Version switching uses separate frontend and worker processes on Unix.
 On Windows, `tokn-gateway serve` runs the router in-process.
 
-`tokn-gateway frontend --with-proxy` owns the fixed public listeners.
+`tokn-gateway frontend` owns the configured public listeners.
 `tokn-gateway worker start` registers a worker and takes all new requests;
 previous workers exit after their pending requests and streams drain.
-`tokn-gateway serve --with-proxy` starts both parts, reusing an existing frontend.
+`tokn-gateway serve` starts both parts and reuses an existing frontend.
 Persistent intercepted CONNECT connections stay open across switches.
 Ctrl-C marks the attached worker exiting and promotes an available stale worker;
 existing requests finish before exit. Press Ctrl-C again to exit immediately.
@@ -1059,29 +858,6 @@ for custom stages. Policies are initialized at worker startup and stay fixed.
 Use `worker start --candidate` for A/B experiments with manual traffic weights.
 See [request-level version dispatch](docs/version-dispatch.md) for commands,
 configuration, compatibility, and process lifecycle.
-
-## LAN Bootstrap
-
-By default, listeners must bind to loopback. To expose a trusted LAN gateway,
-bind explicitly and opt into the risk:
-
-```sh
-tokn-gateway proxy start --host 0.0.0.0 --insecure-allow-remote
-```
-
-Standalone `proxy start` exposes helper routes through plain HTTP requests to
-the proxy listener:
-
-- `/-/lan/bootstrap.json`
-- `/-/lan/ca.crt`
-- `/-/lan/env?shell=sh|bash|zsh|fish|pwsh`
-
-The projected v2 listener created by `serve --with-proxy` does not expose these
-bootstrap helpers. Distribute and trust the configured CA separately when
-using that listener from another machine.
-
-The proxy prints the CA SHA-256 fingerprint at startup. Verify that fingerprint
-before trusting a CA fetched over the LAN. The private CA key is never served.
 
 ## Embedded SDKs
 

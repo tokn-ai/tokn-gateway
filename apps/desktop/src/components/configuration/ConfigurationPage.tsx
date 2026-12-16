@@ -182,9 +182,7 @@ export function ConfigurationPage({
                 <dt title="Configuration file">
                   <FileText size={14} aria-hidden="true" />
                   <span className="sr-only">Configuration file</span>
-                  <span className="configuration-schema">
-                    {document.schema === "v2" ? "v2" : "Legacy"}
-                  </span>
+                  <span className="configuration-schema">v2</span>
                 </dt>
                 <dd title={document.config_path}>
                   <code>{document.config_path}</code>
@@ -228,24 +226,6 @@ export function ConfigurationPage({
               </>
             )}
           </div>
-          {document.overlay_paths.length > 0 && (
-            <details className="configuration-fragments">
-              <summary>
-                Configuration fragments ({document.overlay_paths.length})
-              </summary>
-              <p>
-                These legacy fragments can override profiles, agent bindings and
-                model scores from the primary file.
-              </p>
-              <ul>
-                {document.overlay_paths.map((path) => (
-                  <li key={path}>
-                    <code>{path}</code>
-                  </li>
-                ))}
-              </ul>
-            </details>
-          )}
           {children}
         </>
       ) : (

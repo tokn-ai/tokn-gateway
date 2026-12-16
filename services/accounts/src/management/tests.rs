@@ -4,7 +4,7 @@ use tokn_auth::AuthSource;
 fn fixture() -> (tempfile::TempDir, std::path::PathBuf, ResolvedProviderAuth) {
   let dir = tempfile::tempdir().unwrap();
   let path = dir.path().join("auth.yaml");
-  (dir, path, ResolvedProviderAuth::legacy("openai").unwrap())
+  (dir, path, ResolvedProviderAuth::preset("openai").unwrap())
 }
 
 #[test]

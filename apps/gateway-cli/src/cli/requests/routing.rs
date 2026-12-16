@@ -64,7 +64,10 @@ pub(super) fn run(config: Option<&Path>, args: RoutingArgs) -> Result<()> {
     tokn_viewer::is_valid_request_day(&day),
     "expected a UTC day in YYYY-MM-DD format"
   );
-  let paths = tokn_config::load_config(config)?.persistence().resolve_paths()?;
+  let paths = tokn_config::load_config(config)?
+    .service()
+    .persistence()
+    .resolve_paths()?;
   let page = tokn_viewer::list_requests(
     &paths.requests_dir,
     &RequestListOptions {

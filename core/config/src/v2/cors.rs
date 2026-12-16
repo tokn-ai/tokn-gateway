@@ -8,7 +8,7 @@ use tokn_policy::CorsPlan;
 #[cfg(feature = "std")]
 use super::CompileError;
 
-/// Strict v2 CORS syntax; permissions and validation match legacy CORS.
+/// Browser access policy for one API listener.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RawCors {

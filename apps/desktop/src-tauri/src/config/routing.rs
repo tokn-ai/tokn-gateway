@@ -2,12 +2,10 @@
 use anyhow::{Context, Result};
 use serde::Serialize;
 use std::{collections::BTreeMap, path::Path};
-use tokn_config::{files::ConfigFragments, ConfigSchema, RouteMode};
 use tokn_policy::{
   AccountSelectionStrategy, GatewayPlan, ManagedRetry, ModelSelector, OperationPolicy, ProviderSelector,
   QualificationNamespace, RelayCredentials, RelayDestination, RelayRetry, RoutePlan, WireIdentity,
 };
-use toml_edit::DocumentMut;
 
 #[derive(Debug, Serialize)]
 pub struct RoutingOverview {
@@ -32,7 +30,7 @@ pub struct RoutingSummaryField {
 #[derive(Debug, Serialize)]
 pub struct RoutingProfileSummary {
   pub id: String,
-  pub route_id: Option<String>,
+  pub route_id: String,
   pub route_kind: String,
   pub api_path: Option<String>,
   pub source: RoutingSource,
@@ -63,19 +61,6 @@ pub struct RoutingProviderScore {
   pub source: RoutingSource,
 }
 
-pub(super) fn summarize(
-  path: &Path,
-  contents: &str,
-  document: &DocumentMut,
-  fragments: &ConfigFragments,
-  schema: ConfigSchema,
-) -> Result<RoutingOverview> {
-  match schema {
-    ConfigSchema::V2 => v2_summary(path, contents),
-    ConfigSchema::Legacy => legacy_summary(path, contents, document, fragments),
-  }
-}
-
 fn field(label: &str, value: impl Into<String>) -> RoutingSummaryField {
   RoutingSummaryField {
     label: label.to_owned(),
@@ -95,11 +80,7 @@ fn source(path: &Path, section: String, generated: bool) -> RoutingSource {
   }
 }
 
-fn model_scores<'a>(
-  entries: &BTreeMap<String, BTreeMap<String, i32>>,
-  primary: &'a Path,
-  fragment_source: impl Fn(&str, &str) -> Option<&'a Path>,
-) -> Vec<RoutingModelScoreSummary> {
+fn model_scores(entries: &BTreeMap<String, BTreeMap<String, i32>>, primary: &Path) -> Vec<RoutingModelScoreSummary> {
   entries
     .iter()
     .map(|(pattern, scores)| {
@@ -109,11 +90,7 @@ fn model_scores<'a>(
         .map(|(provider, score)| RoutingProviderScore {
           provider: provider.clone(),
           score: *score,
-          source: source(
-            fragment_source(pattern, provider).unwrap_or(primary),
-            section.clone(),
-            false,
-          ),
+          source: source(primary, section.clone(), false),
         })
         .collect();
       RoutingModelScoreSummary {
@@ -134,7 +111,7 @@ fn join_names(values: impl Iterator<Item = impl AsRef<str>>, empty: &str) -> Str
   }
 }
 
-fn v2_summary(path: &Path, contents: &str) -> Result<RoutingOverview> {
+pub(super) fn summarize(path: &Path, contents: &str) -> Result<RoutingOverview> {
   let raw = tokn_config::v2::decode(contents, path)?;
   let compiled = tokn_config::v2::compile_config(&raw, path)?;
   let plan = compiled.gateway();
@@ -205,7 +182,7 @@ fn v2_summary(path: &Path, contents: &str) -> Result<RoutingOverview> {
     }
     profiles.push(RoutingProfileSummary {
       id: id.to_string(),
-      route_id: Some(profile.route().to_string()),
+      route_id: profile.route().to_string(),
       route_kind: route_kind(route).to_owned(),
       api_path: profile.api_binding().map(|binding| binding.path().to_owned()),
       source: authored_source("profiles", id.as_str()),
@@ -243,7 +220,7 @@ fn v2_summary(path: &Path, contents: &str) -> Result<RoutingOverview> {
   Ok(RoutingOverview {
     profiles,
     routes,
-    model_scores: model_scores(&raw.model_scores, path, |_, _| None),
+    model_scores: model_scores(&raw.model_scores, path),
   })
 }
 
@@ -339,139 +316,6 @@ fn route_fields(plan: &GatewayPlan, route: &RoutePlan) -> (String, Vec<RoutingSu
       )
     }
   }
-}
-
-fn legacy_summary(
-  path: &Path,
-  contents: &str,
-  document: &DocumentMut,
-  fragments: &ConfigFragments,
-) -> Result<RoutingOverview> {
-  let snapshot = super::parse_legacy_snapshot(contents, fragments)?;
-  let config = &snapshot.config;
-  let defaults = &config.defaults;
-  let default_mode = if defaults.mode == RouteMode::Route && config.server.route_mode != RouteMode::Route {
-    config.server.route_mode
-  } else {
-    defaults.mode
-  };
-  let default_families = if defaults.model_families.is_empty() {
-    &config.model_families
-  } else {
-    &defaults.model_families
-  };
-  let mut profiles = vec![RoutingProfileSummary {
-    id: "default".to_owned(),
-    route_id: None,
-    route_kind: legacy_mode(default_mode).to_owned(),
-    api_path: Some("/v1".to_owned()),
-    source: source(path, "defaults".to_owned(), !document.contains_key("defaults")),
-    fields: legacy_fields(
-      config,
-      defaults.default_provider_id.as_deref(),
-      defaults.providers.as_deref(),
-      defaults.accounts.as_deref(),
-      default_families,
-      defaults.agent_id.as_ref(),
-    ),
-  }];
-  for (id, profile) in &config.profiles {
-    let mode = profile.mode.unwrap_or(default_mode);
-    profiles.push(RoutingProfileSummary {
-      id: id.clone(),
-      route_id: None,
-      route_kind: legacy_mode(mode).to_owned(),
-      api_path: Some(legacy_api_path(id)?),
-      source: source(
-        snapshot.fragment_source("profiles", id).unwrap_or(path),
-        section("profiles", id),
-        false,
-      ),
-      fields: legacy_fields(
-        config,
-        profile
-          .default_provider_id
-          .as_deref()
-          .or(defaults.default_provider_id.as_deref()),
-        profile.providers.as_deref().or(defaults.providers.as_deref()),
-        profile.accounts.as_deref().or(defaults.accounts.as_deref()),
-        profile.model_families.as_deref().unwrap_or(default_families),
-        profile.agent_id.as_ref().or(defaults.agent_id.as_ref()),
-      ),
-    });
-  }
-  Ok(RoutingOverview {
-    profiles,
-    routes: Vec::new(),
-    model_scores: model_scores(&config.model_scores, path, |pattern, provider| {
-      snapshot.model_score_source(pattern, provider)
-    }),
-  })
-}
-
-fn legacy_mode(mode: RouteMode) -> &'static str {
-  match mode {
-    RouteMode::Passthrough => "passthrough",
-    RouteMode::Switch => "switch",
-    RouteMode::Exact => "exact",
-    RouteMode::Route => "route",
-    RouteMode::Fuzzy => "fuzzy",
-  }
-}
-
-fn legacy_api_path(profile: &str) -> Result<String> {
-  // Match the legacy runtime projection's RFC 3986 path-segment encoding in
-  // services/legacy-config/src/v2/analysis.rs, including literal percent signs.
-  anyhow::ensure!(
-    profile != "." && profile != "..",
-    "Profile `{profile}` has no valid API path"
-  );
-  let mut encoded = String::with_capacity(profile.len());
-  for byte in profile.bytes() {
-    if byte.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@".contains(&byte) {
-      encoded.push(char::from(byte));
-    } else {
-      use std::fmt::Write;
-      write!(&mut encoded, "%{byte:02X}").expect("writing to a String cannot fail");
-    }
-  }
-  Ok(format!("/{encoded}/v1"))
-}
-
-fn legacy_fields(
-  config: &tokn_config::Config,
-  provider: Option<&str>,
-  providers: Option<&[String]>,
-  accounts: Option<&[String]>,
-  families: &[tokn_config::ModelFamily],
-  agent: Option<&tokn_config::AgentId>,
-) -> Vec<RoutingSummaryField> {
-  let selection = |values: Option<&[String]>, all: &str| {
-    values.map_or_else(|| all.to_owned(), |values| join_names(values.iter(), "None"))
-  };
-  let mut fields = vec![
-    field("Default provider", provider.unwrap_or("Not set")),
-    field(
-      "Provider restrictions",
-      selection(providers, "All configured providers"),
-    ),
-    field("Account selection", selection(accounts, "All accounts")),
-    field("Pool strategy", config.pool.strategy.replace('_', " ")),
-  ];
-  if let Some(agent) = agent {
-    fields.push(field("Agent identity", agent.as_str()));
-  }
-  if !families.is_empty() {
-    fields.push(field(
-      "Model families",
-      families
-        .iter()
-        .map(|family| format!("{}: {}", family.name, join_names(family.members.iter(), "No models")))
-        .collect::<Vec<_>>()
-        .join("; "),
-    ));
-  }
-  fields
 }
 
 #[cfg(test)]

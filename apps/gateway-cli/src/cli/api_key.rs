@@ -38,8 +38,8 @@ fn create(store: &AccessStore, args: CreateArgs) -> Result<()> {
   println!("name: {}", created.name);
   println!("providers: {}", created.providers.display());
   println!("key: {}", created.token);
-  println!("Store this key now; it will not be shown again.");
-  println!("Enable enforcement with `[api_key].enabled = true` in config.toml.");
+  println!("Store this key now. It will not be shown again.");
+  println!(r#"Set `client_auth = "local_keys"` on the listener in config.toml and restart the gateway."#);
   Ok(())
 }
 

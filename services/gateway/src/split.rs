@@ -79,7 +79,7 @@ pub async fn join<S: DeserializeOwned>(
     biased;
     result = shutdown.recv() => return result.map_err(Into::into),
     result = control::inspect(&control_path) => result.context(
-      "no compatible frontend; run `tokn-gateway frontend --with-proxy` or `tokn-gateway serve --with-proxy` first",
+      "No compatible frontend. Start `tokn-gateway frontend` or `tokn-gateway serve` first",
     )?,
   };
   run_worker(&dir, info, registration()?, shutdown, None, worker, set_status).await

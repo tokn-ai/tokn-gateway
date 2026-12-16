@@ -3,29 +3,19 @@
 use snafu::Snafu;
 use std::path::PathBuf;
 
+impl From<crate::v2::Error> for Error {
+  fn from(source: crate::v2::Error) -> Self {
+    Self::V2 {
+      source: Box::new(source),
+    }
+  }
+}
+
 #[derive(Debug, Snafu)]
 #[snafu(visibility(pub(crate)))]
 pub enum Error {
   #[snafu(display("read config `{}`", path.display()))]
   Read { path: PathBuf, source: std::io::Error },
-
-  #[snafu(display("parse config `{}`", path.display()))]
-  Parse { path: PathBuf, source: toml::de::Error },
-
-  #[snafu(display(
-    "config `{}` uses schema version 2 and cannot be handled by the legacy config API; use the v2 loader",
-    path.display()
-  ))]
-  V2ConfigRequiresV2Loader { path: PathBuf },
-
-  #[snafu(display("config `{}` has a non-integer `schema_version`", path.display()))]
-  InvalidSchemaVersion { path: PathBuf },
-
-  #[snafu(display(
-    "config `{}` uses unsupported schema version {found}; expected an unversioned legacy config or version 2",
-    path.display()
-  ))]
-  UnsupportedSchemaVersion { path: PathBuf, found: i64 },
 
   #[snafu(display("{source}"))]
   V2 { source: Box<crate::v2::Error> },
@@ -35,9 +25,6 @@ pub enum Error {
     path: PathBuf,
     source: toml_edit::TomlError,
   },
-
-  #[snafu(display("serialize config to TOML"))]
-  Serialize { source: toml::ser::Error },
 
   #[snafu(display("create directory `{}`", path.display()))]
   CreateDir { path: PathBuf, source: std::io::Error },
@@ -125,20 +112,8 @@ pub enum Error {
   #[snafu(display("[server.cors].allowed_origins contains an invalid origin {origin:?}: {message}"))]
   InvalidCorsOrigin { origin: String, message: String },
 
-  #[snafu(display("invalid header name in [copilot.extra_headers]: {name:?}"))]
-  InvalidHeaderName { name: String },
-
-  #[snafu(display("header {name:?} is reserved and cannot be set via extra_headers"))]
-  ReservedHeader { name: String },
-
   #[snafu(display("account `{id}` is invalid: {message}"))]
   InvalidAccount { id: String, message: String },
-
-  #[snafu(display("validation failed: edited config no longer parses"))]
-  EditValidate { source: toml::de::Error },
-
-  #[snafu(display("validation failed: {section}"))]
-  EditValidateSection { section: &'static str, source: Box<Error> },
 
   #[snafu(display("{message}"))]
   Other { message: String },

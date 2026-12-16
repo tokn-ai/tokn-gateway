@@ -1,8 +1,4 @@
 //! Strict version 2 configuration decoding and compilation.
-//!
-//! This module is deliberately separate from the legacy [`crate::Config`]
-//! loader. Callers must opt into v2 until the runtime cutover and explicit
-//! migration command are complete.
 
 mod compile;
 #[cfg(feature = "std")]
@@ -45,6 +41,10 @@ pub use raw::{
 mod standard;
 #[cfg(feature = "std")]
 pub use standard::*;
+#[cfg(feature = "std")]
+mod warnings;
+#[cfg(feature = "std")]
+pub use warnings::{account_destination_warnings, ConfigWarning};
 
 /// Compile the in-memory configuration into the same execution policy used by
 /// the gateway, without requiring listeners, filesystem paths, or a network runtime.

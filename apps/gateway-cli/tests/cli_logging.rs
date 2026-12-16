@@ -55,7 +55,7 @@ fn native_v2_cli_honors_file_and_stderr_logging_targets() {
 }
 
 #[test]
-fn migration_preview_never_initializes_file_logging() {
+fn removed_migration_command_never_initializes_file_logging() {
   let directory = tempfile::tempdir().unwrap();
   let path = directory.path().join("config.toml");
   let logs = directory.path().join("logs");
@@ -66,7 +66,7 @@ fn migration_preview_never_initializes_file_logging() {
   let output = run_cli(&path, &["config", "migrate-v2"]);
 
   assert!(!output.status.success());
-  assert!(String::from_utf8_lossy(&output.stderr).contains("already uses schema_version = 2"));
+  assert!(String::from_utf8_lossy(&output.stderr).contains("unrecognized subcommand"));
   assert!(output.stdout.is_empty());
   assert!(!logs.exists());
 }

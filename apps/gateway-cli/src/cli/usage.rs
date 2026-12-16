@@ -19,7 +19,7 @@ pub struct UsageArgs {
 
 pub async fn run(cfg_path: Option<PathBuf>, args: UsageArgs) -> Result<()> {
   let config = tokn_config::load_config(cfg_path.as_deref())?;
-  let path = config.persistence().resolve_paths()?.usage_db;
+  let path = config.service().persistence().resolve_paths()?.usage_db;
   let since = humantime::parse_duration(&args.since)?;
   let rows = tokn_viewer::usage_summary(&path, since, args.account.as_deref(), args.provider.as_deref())?;
   if rows.is_empty() {
