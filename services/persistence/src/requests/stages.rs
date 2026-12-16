@@ -162,7 +162,9 @@ impl EventHandler for RequestEventHandler {
           s.upstream_endpoint.map(RequestEndpoint::from).as_ref(),
         ),
         StageEvent::BuildHeaders(s) => self.on_build_headers(request_id, attempt, &s.headers),
-        StageEvent::ConvertRequest(s) => self.on_convert_request(request_id, attempt, &s.upstream_wire_body),
+        StageEvent::ConvertRequest(s) => {
+          self.write_converted_request(request_id, attempt, &s.upstream_wire_body, Some(s.is_priority()))
+        }
         StageEvent::Send(s) => self.on_send(request_id, attempt, r2.ts, s.status, &s.headers),
         StageEvent::ConvertResponse(s) => {
           let body_bytes = s
@@ -516,6 +518,16 @@ impl RequestEventHandler {
   }
 
   pub fn on_convert_request(&mut self, request_id: &str, attempt: u32, outbound_req_body: &bytes::Bytes) -> Result<()> {
+    self.write_converted_request(request_id, attempt, outbound_req_body, None)
+  }
+
+  fn write_converted_request(
+    &mut self,
+    request_id: &str,
+    attempt: u32,
+    outbound_req_body: &bytes::Bytes,
+    priority: Option<bool>,
+  ) -> Result<()> {
     let id = composite_request_id(request_id, attempt);
     let persisted_body = persisted_body(self.options, outbound_req_body);
     let Some((_lock, conn)) = self.db.locked_conn_for_request(&id)? else {
@@ -523,6 +535,9 @@ impl RequestEventHandler {
       return Ok(());
     };
     let mut tx = conn.body_writer(&mut self.body_cache, self.body_delta)?;
+    if let Some(priority) = priority {
+      patch_params_json(&tx, &id, Map::from_iter([("priority".into(), Value::Bool(priority))]))?;
+    }
     let inline = write_body(&mut tx, &id, OUTBOUND_REQUEST_SLOT, None, persisted_body)?;
     tx.execute(
       "INSERT INTO request_upstream (request_id, outbound_req_body)

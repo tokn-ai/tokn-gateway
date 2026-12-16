@@ -237,6 +237,22 @@
   font-size: 13px;
   font-weight: 550;
 }
+.live-model {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.live-model strong {
+  min-width: 0;
+}
+.live-model > span {
+  display: flex;
+  flex-shrink: 0;
+  color: var(--ui-muted);
+}
+.live-model .live-fast {
+  color: var(--ui-warning);
+}
 .live-row small {
   color: var(--ui-muted);
   font-size: 11px;

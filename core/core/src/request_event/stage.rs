@@ -116,6 +116,28 @@ pub struct ConvertedRequestSummary {
   pub content_encoding: Option<SmolStr>,
 }
 
+impl ConvertedRequestSummary {
+  /// Whether the prepared outbound request asks for priority processing.
+  pub fn is_priority(&self) -> bool {
+    if !self.upstream_body.is_null() {
+      return self.upstream_body.get("service_tier").and_then(Value::as_str) == Some("priority");
+    }
+
+    // Unchanged relays use a null sentinel. The debug bytes are decoded
+    // even for compressed requests. Serde also accepts arrays as structs,
+    // so require an object before peeking at the top-level field.
+    if !self.debug_outbound_body.trim_ascii_start().starts_with(b"{") {
+      return false;
+    }
+    #[derive(serde::Deserialize)]
+    struct ServiceTierPeek {
+      service_tier: Option<alloc::string::String>,
+    }
+    serde_json::from_slice::<ServiceTierPeek>(&self.debug_outbound_body)
+      .is_ok_and(|body| body.service_tier.as_deref() == Some("priority"))
+  }
+}
+
 /// Cloneable summary of `tokn_requests::pipeline::stages::SentResponse`.
 /// The full struct can't be cloned (it owns a single-shot `reqwest::Response`),
 /// so the `Send` event carries this summary instead.

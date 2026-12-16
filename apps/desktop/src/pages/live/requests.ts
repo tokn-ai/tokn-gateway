@@ -17,6 +17,19 @@ export type FeedRow = (RequestProgress | RecordedRequest) & {
   tokens: number | null;
 };
 
+// Older workers may omit both flags. Only borrow metadata from the exact
+// saved attempt, and never infer the outbound tier from a compaction.
+export function modelIndicators(row: FeedRow) {
+  return {
+    compaction:
+      row.compaction ??
+      row.recorded?.compaction ??
+      (row.endpoint === "responses_compact" ||
+        row.recorded?.endpoint === "responses_compact"),
+    fast: row.priority ?? row.recorded?.priority ?? false,
+  };
+}
+
 function requestStatus(
   request: RequestProgress | RecordedRequest,
 ): Pick<FeedRow, "tone" | "status_label"> {

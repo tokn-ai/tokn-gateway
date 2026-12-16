@@ -1,5 +1,7 @@
 use super::*;
+use tokn_core::request_classification::{RequestClassification, RequestClassificationSource};
 use tokn_core::request_event::{
+  ConvertedRequestSummary, ExtractedSummary,
   RequestEventPayload::{Record, Stage},
   ResolvedSummary,
 };
@@ -41,6 +43,72 @@ fn resolve(model: &str, provider: &str) -> RequestEventPayload {
     account_id: "account".into(),
     provider_id: provider.into(),
   }))
+}
+
+#[test]
+fn compaction_and_priority_are_independent_and_follow_their_own_stages() {
+  let mut tracker = ProgressTracker::default();
+  let compaction = RequestClassification {
+    purpose: RequestPurpose::Compaction,
+    source: RequestClassificationSource::RequestField,
+  };
+  for (id, classification, body, priority) in [
+    (
+      "compact",
+      Some(compaction),
+      serde_json::json!({"service_tier": "flex"}),
+      false,
+    ),
+    ("relay", None, serde_json::Value::Null, true),
+  ] {
+    tracker.handle(&event(id, 0, 1, started()));
+    let initial = tracker.snapshot_at(1).remove(0);
+    let old_worker = serde_json::to_value(&initial).unwrap();
+    assert!(old_worker.get("compaction").is_none() && old_worker.get("priority").is_none());
+    assert_eq!(serde_json::from_value::<RequestProgress>(old_worker).unwrap(), initial);
+
+    tracker.handle(&event(
+      id,
+      0,
+      2,
+      Stage(StageEvent::Extract(ExtractedSummary {
+        request_classification: classification,
+        model: "sample".into(),
+        stream: false,
+        agent_id: None,
+        session_id: None,
+        project_id: None,
+        initiator: None,
+        header_initiator: None,
+        route_mode_hint: None,
+        headers: Default::default(),
+        raw_body: Default::default(),
+        decoded_body: Default::default(),
+        body_json: Arc::new(serde_json::Value::Null),
+      })),
+    ));
+    let extracted = tracker.snapshot_at(2).remove(0);
+    assert_eq!(extracted.compaction, Some(classification.is_some()));
+    assert_eq!(extracted.priority, None);
+    tracker.handle(&event(
+      id,
+      0,
+      3,
+      Stage(StageEvent::ConvertRequest(ConvertedRequestSummary {
+        upstream_body: Arc::new(body),
+        upstream_wire_body: "private-wire".into(),
+        debug_outbound_body: r#"{"service_tier":"priority","input":"private"}"#.into(),
+        content_encoding: Some("gzip".into()),
+      })),
+    ));
+    assert_eq!(tracker.snapshot_at(3)[0].priority, Some(priority));
+    tracker.handle(&event(id, 0, 4, completed(true)));
+    let rows = tracker.snapshot_at(4);
+    let row = rows.iter().find(|row| row.request_id == id).unwrap();
+    assert_eq!(row.compaction, extracted.compaction);
+    assert_eq!(row.priority, Some(priority));
+    assert!(!serde_json::to_string(row).unwrap().contains("private"));
+  }
 }
 
 #[test]

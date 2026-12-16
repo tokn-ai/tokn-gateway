@@ -33,6 +33,11 @@ median recorded time, reported tokens and errors. Search by model, provider,
 account, endpoint, request ID or status. **Pause** freezes the window until
 you resume. Select a saved row to open that exact attempt in **Investigate**.
 
+The bracketed text icon beside a model marks context compaction. The
+lightning bolt marks **Fast** when the prepared outbound request uses the priority
+service tier. Each indicator can appear on its own or alongside the other.
+Older workers and recordings may lack priority metadata.
+
 **LLM only** starts on and applies to the list, filter counts and summary.
 Turn it off to include other HTTP traffic. Live remembers the choice on this
 device. Chat completions, messages, responses and routed compaction calls

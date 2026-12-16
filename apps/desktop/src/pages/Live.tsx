@@ -12,6 +12,7 @@ import {
   Play,
   Search,
   Timer,
+  Zap,
 } from "lucide-react";
 import { ErrorMessage, number } from "../components/Feedback";
 import { formatMilliseconds, shortId } from "../inspect/format";
@@ -20,6 +21,7 @@ import { useGateway } from "../lib/gateway";
 import type { RecordedRequest } from "../lib/types";
 import {
   RECENT_WINDOW_MINUTES,
+  modelIndicators,
   requestFeed,
   requestView,
   type FeedRow,
@@ -376,6 +378,28 @@ function TrafficList({
   );
 }
 
+function CompactionIcon() {
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.1"
+      strokeLinecap="round"
+      aria-hidden="true"
+    >
+      <path d="M2.4 3v8.5a2.1 2.1 0 0 0 2.1 2.1H7M9 2.4h2.5a2.1 2.1 0 0 1 2.1 2.1V13" />
+      <path d="M5.75 6.5h4.5M5.75 9.5H8.5" />
+      <g fill="currentColor" stroke="none">
+        <circle cx="2.4" cy="3" r="1.3" />
+        <circle cx="13.6" cy="13" r="1.3" />
+      </g>
+    </svg>
+  );
+}
+
 function TrafficRow({
   row,
   max_speed,
@@ -386,6 +410,7 @@ function TrafficRow({
   onOpen: LiveProps["onOpen"];
 }) {
   const { recorded, tone, speed } = row;
+  const { compaction, fast } = modelIndicators(row);
   const date = new Date(row.started_at_ms);
   const valid_date = Number.isFinite(date.getTime());
   const today = new Date().toDateString() === date.toDateString();
@@ -404,7 +429,24 @@ function TrafficRow({
         </small>
       </span>
       <span title={row.model ?? undefined}>
-        <strong>{row.model || "—"}</strong>
+        <span className="live-model">
+          <strong>{row.model || "—"}</strong>
+          {compaction && (
+            <span role="img" aria-label="Compaction" title="Context compaction">
+              <CompactionIcon />
+            </span>
+          )}
+          {fast && (
+            <span
+              className="live-fast"
+              role="img"
+              aria-label="Fast"
+              title="Fast · Priority service tier"
+            >
+              <Zap size={14} fill="currentColor" aria-hidden="true" />
+            </span>
+          )}
+        </span>
         <small>{row.endpoint || "—"}</small>
       </span>
       <span

@@ -5,6 +5,33 @@ use tokn_persistence::requests::open_day_db;
 const MIDNIGHT: i64 = 946_684_800_000; // 2000-01-01 UTC
 
 #[test]
+fn recent_model_indicators_read_independent_metadata_without_bodies() {
+  let tmp = tempfile::tempdir().unwrap();
+  let conn = open_day_db(&tmp.path().join("2000-01-01.db")).unwrap();
+  conn
+    .execute_batch(
+      r#"
+      INSERT INTO request_metadata (request_id, params_json) VALUES
+        ('compact', '{"request_classification":{"purpose":"compaction","source":"codex_prompt"},"priority":false}'),
+        ('priority', '{"priority":true}'),
+        ('unknown', '{"priority":"true","request_classification":{"purpose":"unknown"}}'),
+        ('invalid', 'invalid');
+      INSERT INTO request_connection (request_id, ts) SELECT request_id, 946684800000 FROM request_metadata;
+      "#,
+    )
+    .unwrap();
+  let rows = requests_in_window(tmp.path(), MIDNIGHT, MIDNIGHT, &[]).unwrap();
+  let flags = |id: &str| {
+    let row = rows.iter().find(|r| r.request_id == id).unwrap();
+    (row.compaction, row.priority)
+  };
+  assert_eq!(flags("compact"), (Some(true), Some(false)));
+  assert_eq!(flags("priority"), (None, Some(true)));
+  assert_eq!(flags("unknown"), (None, None));
+  assert_eq!(flags("invalid"), (None, None));
+}
+
+#[test]
 fn request_window_only_exposes_recognized_llm_operations() {
   let tmp = tempfile::tempdir().unwrap();
   let dir = tmp.path();
@@ -78,6 +105,7 @@ fn legacy_recent_requests_infer_operations_without_usage_metadata() {
   let rows = requests_in_window(dir, MIDNIGHT, MIDNIGHT, &[]).unwrap();
   assert_eq!(rows[0].endpoint.as_deref(), Some("messages"));
   assert_eq!(rows[0].request_id, "legacy:1");
+  assert_eq!((rows[0].compaction, rows[0].priority), (None, None));
   assert!(rows[0].failed);
 }
 

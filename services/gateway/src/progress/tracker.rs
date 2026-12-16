@@ -5,6 +5,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 use tokn_core::endpoint::{llm_operation, llm_path_hint};
 use tokn_core::event::{Event, EventHandler};
+use tokn_core::request_classification::RequestPurpose;
 use tokn_core::request_event::{RecordEvent, RequestEndpoint, RequestEvent, RequestEventPayload, StageEvent};
 use tokn_core::usage::Usage;
 use tokn_core::util::now_unix_ms;
@@ -267,7 +268,15 @@ fn update(attempt: &mut Attempt, payload: &RequestEventPayload) {
   use RequestEventPayload::{Record, Stage};
   let row = &mut attempt.row;
   match payload {
-    Stage(StageEvent::Extract(summary)) => row.model = label(&summary.model),
+    Stage(StageEvent::Extract(summary)) => {
+      row.model = label(&summary.model);
+      row.compaction = Some(
+        summary
+          .request_classification
+          .is_some_and(|classification| classification.purpose == RequestPurpose::Compaction),
+      );
+    }
+    Stage(StageEvent::ConvertRequest(summary)) => row.priority = Some(summary.is_priority()),
     Stage(StageEvent::Resolve(summary)) => {
       row.model = row.model.take().or_else(|| label(&summary.model));
       row.account_id = label(&summary.account_id);

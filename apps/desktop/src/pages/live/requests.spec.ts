@@ -5,7 +5,7 @@ import type {
   RequestProgress,
 } from "../../lib/types";
 import { formatBytes } from "../../lib/format";
-import { requestFeed, requestView } from "./requests";
+import { modelIndicators, requestFeed, requestView } from "./requests";
 
 const base: RequestProgress = {
   request_id: "request:1",
@@ -59,6 +59,43 @@ const older = {
 };
 const now = 10_000;
 const feed = requestFeed(snapshot, [error, stored, older], now, false);
+assert.deepEqual(modelIndicators(feed.rows[0]), {
+  compaction: false,
+  fast: false,
+});
+for (const compaction of [false, true]) {
+  for (const priority of [false, true]) {
+    const flags = { compaction, priority };
+    const expected = { compaction, fast: priority };
+    const live = { ...snapshot, requests: [{ ...base, ...flags }] };
+    const saved = { ...stored, ...flags };
+    assert.deepEqual(
+      modelIndicators(requestFeed(live, [], now).rows[0]),
+      expected,
+    );
+    assert.deepEqual(
+      modelIndicators(requestFeed(null, [saved], now).rows[0]),
+      expected,
+    );
+    assert.deepEqual(
+      modelIndicators(requestFeed(snapshot, [saved], now).rows[0]),
+      expected,
+    );
+  }
+}
+const compact = { ...stored, endpoint: "responses_compact" };
+assert.deepEqual(modelIndicators(requestFeed(null, [compact], now).rows[0]), {
+  compaction: true,
+  fast: false,
+});
+const other_attempt = { ...older, priority: true, compaction: true };
+assert.deepEqual(
+  modelIndicators(requestFeed(snapshot, [other_attempt], now).rows[0]),
+  {
+    compaction: false,
+    fast: false,
+  },
+);
 assert.equal(feed.rows.length, 3);
 assert.equal(feed.rows[0].recorded?.row_id, stored.row_id);
 assert.equal(feed.rows[0].speed, 1536);

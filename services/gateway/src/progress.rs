@@ -10,7 +10,7 @@ pub(crate) use tracker::ProgressTracker;
 /// Include attempts started during the last five minutes, plus ongoing work.
 pub const RECENT_WINDOW_MS: i64 = 5 * 60 * 1000;
 
-/// Only request identifiers, routing labels and counters cross the socket.
+/// Only request identifiers, labels, flags and counters cross the socket.
 /// The request ID includes the attempt suffix used by request history.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct RequestProgress {
@@ -21,6 +21,10 @@ pub struct RequestProgress {
   pub status: Option<u16>,
   pub failed: bool,
   pub model: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub compaction: Option<bool>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub priority: Option<bool>,
   pub provider_id: Option<String>,
   pub account_id: Option<String>,
   pub endpoint: Option<String>,

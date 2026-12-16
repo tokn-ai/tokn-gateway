@@ -27,6 +27,8 @@ pub struct RecentRequest {
   pub account_id: Option<String>,
   pub provider_id: Option<String>,
   pub model: Option<String>,
+  pub compaction: Option<bool>,
+  pub priority: Option<bool>,
   pub status: Option<u16>,
   pub failed: bool,
   pub input_tokens: Option<u64>,
@@ -122,6 +124,11 @@ fn read_recent(conn: &Connection, day: &str, selection: Selection) -> Result<Vec
   } else {
     "NULL"
   };
+  let params = if schema.has_params_json() {
+    "params_json"
+  } else {
+    "NULL"
+  };
   let metrics = if schema.has_params_json() {
     "CASE WHEN json_valid(ctx_json) THEN json_extract(ctx_json, '$.latency_ms') END,
      usage_json"
@@ -147,7 +154,7 @@ fn read_recent(conn: &Connection, day: &str, selection: Selection) -> Result<Vec
     "SELECT {row_id}, {request_id}, ts, endpoint, account_id, provider_id, model,
             COALESCE(inbound_resp_status, outbound_resp_status, status),
             {error} IS NOT NULL OR status >= 400 OR inbound_resp_status >= 400 OR outbound_resp_status >= 400,
-            {metrics}, {sent}, {received}, inbound_req_url, outbound_req_url
+            {metrics}, {sent}, {received}, inbound_req_url, outbound_req_url, {params}
      FROM requests r"
   );
   let order = format!(" ORDER BY ts DESC, {row_id} DESC");
@@ -184,9 +191,13 @@ fn read_recent(conn: &Connection, day: &str, selection: Selection) -> Result<Vec
   let rows = stmt.query_map(params_from_iter(values), |row| {
     let unsigned = |index: usize| row.get_ref(index).ok()?.as_i64().ok()?.try_into().ok();
     let text = |index: usize| row.get_ref(index).ok()?.as_str().ok();
-    let usage: serde_json::Value = text(10)
-      .and_then(|text| serde_json::from_str(text).ok())
-      .unwrap_or_default();
+    let json = |index| {
+      text(index)
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+        .unwrap_or_default()
+    };
+    let usage = json(10);
+    let params = json(15);
     let provider_id: Option<String> = row.get(5)?;
     let model: Option<String> = row.get(6)?;
     let has_route_identity = [provider_id.as_deref(), model.as_deref()]
@@ -205,6 +216,8 @@ fn read_recent(conn: &Connection, day: &str, selection: Selection) -> Result<Vec
       account_id: row.get(4)?,
       provider_id,
       model,
+      compaction: (params["request_classification"]["purpose"] == "compaction").then_some(true),
+      priority: params["priority"].as_bool(),
       status: sqlite_status(row.get(7)?),
       failed: row.get::<_, Option<bool>>(8)?.unwrap_or_default(),
       elapsed_ms: unsigned(9),
