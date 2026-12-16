@@ -1,0 +1,17 @@
+{
+  "name": "tokn-gateway",
+  "private": true,
+  "workspaces": [
+    "apps/tokn-agent",
+    "scripts"
+  ],
+  "scripts": {
+    "check": "bun run --workspaces check",
+    "test": "bun run --workspaces test",
+    "build:agent": "bun run --filter tokn-agent build"
+  },
+  "devDependencies": {
+    "@types/bun": "1.3.13",
+    "typescript": "5.9.3"
+  }
+}

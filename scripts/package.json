@@ -1,13 +1,10 @@
 {
+  "name": "@tokn-ai/scripts",
   "private": true,
   "type": "module",
   "scripts": {
     "docker": "bun docker/cli.ts",
     "test": "bun test docker/agent-tests",
     "check": "tsc --noEmit"
-  },
-  "devDependencies": {
-    "@types/bun": "1.3.13",
-    "typescript": "5.9.3"
   }
 }

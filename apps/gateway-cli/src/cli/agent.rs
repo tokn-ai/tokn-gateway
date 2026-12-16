@@ -104,7 +104,7 @@ pub struct AgentUnlinkArgs {
   pub yes: bool,
 }
 
-pub async fn run(cfg_path: Option<PathBuf>, cmd: AgentCmd) -> Result<()> {
+pub fn run(cfg_path: Option<PathBuf>, cmd: AgentCmd) -> Result<()> {
   match cmd {
     AgentCmd::List => list(cfg_path),
     AgentCmd::Show(args) => show(cfg_path, args),

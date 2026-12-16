@@ -3,18 +3,32 @@
   "configVersion": 1,
   "workspaces": {
     "": {
+      "name": "tokn-gateway",
       "devDependencies": {
         "@types/bun": "1.3.13",
         "typescript": "5.9.3",
       },
     },
+    "apps/tokn-agent": {
+      "name": "tokn-agent",
+      "bin": {
+        "tokn-agent": "./src/cli.ts",
+      },
+    },
+    "scripts": {
+      "name": "@tokn-ai/scripts",
+    },
   },
   "packages": {
+    "@tokn-ai/scripts": ["@tokn-ai/scripts@workspace:scripts"],
+
     "@types/bun": ["@types/bun@1.3.13", "", { "dependencies": { "bun-types": "1.3.13" } }, "sha512-9fqXWk5YIHGGnUau9TEi+qdlTYDAnOj+xLCmSTwXfAIqXr2x4tytJb43E9uCvt09zJURKXwAtkoH4nLQfzeTXw=="],
 
     "@types/node": ["@types/node@26.6.2", "", { "dependencies": { "undici-types": "~8.9.0" } }, "sha512-X1P21scMv4zGKLYqjdGjaKa7COa0RKVYYZZN/NfvLQ1JegxFhdhpZG/Lyn8AXx6CDUavKAd11v6BvfpkDByK8g=="],
 
     "bun-types": ["bun-types@1.3.13", "", { "dependencies": { "@types/node": "*" } }, "sha512-QXKeHLlOLqQX9LgYaHJfzdBaV21T63HhFJnvuRCcjZiaUDpbs5ED1MgxbMra71CsryN/1dAoXuJJJwIv/2drVA=="],
+
+    "tokn-agent": ["tokn-agent@workspace:apps/tokn-agent"],
 
     "typescript": ["typescript@5.9.3", "", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw=="],
 

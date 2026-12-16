@@ -1,12 +1,4 @@
 {
-  "compilerOptions": {
-    "target": "ESNext",
-    "module": "Preserve",
-    "moduleResolution": "Bundler",
-    "types": ["bun"],
-    "strict": true,
-    "noEmit": true,
-    "skipLibCheck": true
-  },
+  "extends": "../tsconfig.bun.json",
   "include": ["docker/**/*.ts"]
 }
