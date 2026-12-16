@@ -1,5 +1,6 @@
-import { LitElement, html, nothing } from "lit";
-import "./payload-panel";
+import { LitElement, html, nothing, type PropertyValues } from "lit";
+import { detailTabs } from "./detail-tabs";
+import { payloadUrl, renderMetadata, renderPayloads } from "./request-sections";
 import "./llm-request-overview";
 import "./web-search-detail";
 import {
@@ -21,10 +22,6 @@ import type {
 import { isCodexWebSearchEndpoint } from "./web-search";
 import { icon, type IconName } from "./icons";
 import { isLlmRequest, tokenSummary } from "./llm-request";
-import {
-  classificationSourceLabel,
-  readRequestClassification,
-} from "./request-classification";
 
 const reason: Record<string, string> = {
   400: "Bad request",
@@ -39,13 +36,6 @@ const reason: Record<string, string> = {
   503: "Service unavailable",
   504: "Gateway timeout",
 };
-
-const DETAIL_TABS: { id: DetailTab; label: string }[] = [
-  { id: "overview", label: "Overview" },
-  { id: "client", label: "Client" },
-  { id: "provider", label: "Provider" },
-  { id: "raw", label: "Raw" },
-];
 
 function displayValue(value: unknown): string {
   if (value === null || value === undefined || value === "") {
@@ -63,16 +53,6 @@ function nestedValue(
   field: string,
 ): unknown {
   return jsonRecord(request[container])?.[field] ?? request[field];
-}
-
-function payloadUrl(
-  day: string,
-  request_id: string,
-  row_id: string,
-  field: string,
-): string {
-  const params = new URLSearchParams({ day, request_id, row_id, field });
-  return `/api/request-payload?${params.toString()}`;
 }
 
 function statusTone(status: number | undefined): string {
@@ -104,6 +84,8 @@ export class RequestDetailView extends LitElement {
   declare error_message: string | undefined;
   declare active_tab: DetailTab;
   declare timezone: TimezoneMode;
+
+  private response_target?: "inbound_resp" | "outbound_resp";
 
   createRenderRoot() {
     return this;
@@ -142,63 +124,85 @@ export class RequestDetailView extends LitElement {
   }
 
   private tabKeydown(event: KeyboardEvent) {
-    const current_index = DETAIL_TABS.findIndex(
-      (tab) => tab.id === this.active_tab,
+    const buttons = [...this.querySelectorAll<HTMLButtonElement>("[role=tab]")];
+    const current = buttons.findIndex(
+      (button) => button.getAttribute("aria-selected") === "true",
     );
-    let next_index: number | undefined;
-    if (event.key === "ArrowRight") {
-      next_index = (current_index + 1) % DETAIL_TABS.length;
-    } else if (event.key === "ArrowLeft") {
-      next_index =
-        (current_index - 1 + DETAIL_TABS.length) % DETAIL_TABS.length;
-    } else if (event.key === "Home") {
-      next_index = 0;
-    } else if (event.key === "End") {
-      next_index = DETAIL_TABS.length - 1;
-    }
-    if (next_index === undefined) {
-      return;
+    let next: number;
+    switch (event.key) {
+      case "ArrowRight":
+        next = (current + 1) % buttons.length;
+        break;
+      case "ArrowLeft":
+        next = (current - 1 + buttons.length) % buttons.length;
+        break;
+      case "Home":
+        next = 0;
+        break;
+      case "End":
+        next = buttons.length - 1;
+        break;
+      default:
+        return;
     }
     event.preventDefault();
-    const tab = DETAIL_TABS[next_index];
-    this.selectTab(tab.id);
-    const buttons = this.querySelectorAll<HTMLButtonElement>("[role=tab]");
-    buttons[next_index]?.focus();
+    buttons[next]?.focus();
+    buttons[next]?.click();
   }
 
-  private renderOverview(request: Record<string, unknown>) {
-    if (isLlmRequest(request) && this.detail) {
-      return html`
-        <llm-request-overview
-          .request=${request}
-          .day=${this.detail.day}
-          .request_id=${stringField(request, "request_id") ?? this.summary?.request_id ?? ""}
-          .row_id=${this.detail.row_id}
-          .timezone=${this.timezone}
-        ></llm-request-overview>
-      `;
-    }
+  private inspectResponse(provider: boolean) {
+    this.response_target = provider ? "outbound_resp" : "inbound_resp";
+    if (this.active_tab === "payloads") void this.focusResponse();
+    else this.selectTab("payloads");
+  }
 
-    const ts = numberField(request, "ts");
-    const stream = nestedValue(request, "params_json", "stream");
-    const classification = readRequestClassification(request);
+  private async focusResponse() {
+    const target = this.querySelector<HTMLElement>(
+      `#payload-${this.response_target}`,
+    );
+    this.response_target = undefined;
+    const pane = this.closest(".detail-pane");
+    if (!target || !pane) return;
+    // Wait for all four groups to lay out before positioning the response.
+    await Promise.all(
+      [...this.querySelectorAll<LitElement>("payload-panel")].map(
+        (panel) => panel.updateComplete,
+      ),
+    );
+    if (!target.isConnected) return;
+    target.focus({ preventScroll: true });
+    pane.scrollTop +=
+      target.getBoundingClientRect().top -
+      pane.getBoundingClientRect().top -
+      parseFloat(getComputedStyle(pane).scrollPaddingTop);
+  }
+
+  protected updated(changed: PropertyValues<this>) {
+    if (!changed.has("active_tab")) return;
+    if (this.response_target) {
+      void this.focusResponse();
+      return;
+    }
+    // A long conversation may be scrolled well below the first item in
+    // the next tab. Keep the sticky tab bar in place when moving between them.
+    const pane = this.closest(".detail-pane");
+    const panel = this.querySelector(".detail-tab-panel");
+    const tabs = this.querySelector(".detail-tabs");
+    if (pane && panel && tabs) {
+      pane.scrollTop -= Math.max(
+        0,
+        tabs.getBoundingClientRect().bottom - panel.getBoundingClientRect().top,
+      );
+    }
+  }
+
+  private renderHttpOverview(request: Record<string, unknown>) {
     const metadata = [
-      [
-        "Timestamp",
-        ts === undefined ? undefined : formatTimestamp(ts, this.timezone),
-      ],
-      ["Storage day", this.detail?.day],
       ["Endpoint", request.endpoint],
-      ["Streaming", stream],
+      ["Streaming", nestedValue(request, "params_json", "stream")],
       ["Provider", request.provider_id ?? this.summary?.provider_id],
       ["Account", request.account_id ?? this.summary?.account_id],
     ];
-    if (classification) {
-      metadata.push(
-        ["Purpose", "Compaction"],
-        ["Detection source", classificationSourceLabel(classification.source)],
-      );
-    }
     const inbound_status = numberField(request, "inbound_resp_status");
     const outbound_status = numberField(request, "outbound_resp_status");
     const final_status = numberField(request, "status");
@@ -251,162 +255,24 @@ export class RequestDetailView extends LitElement {
         )}
       </dl>
       ${search_detail}
-      <div class="payload-stack">
-        <payload-panel
-          label="Usage"
-          .value=${request.usage_json}
-        ></payload-panel>
-      </div>
     `;
   }
 
-  private renderRaw(request: Record<string, unknown>) {
-    return html`
-      <p class="raw-note">
-        Open Client or Provider to load request and response headers and bodies.
-      </p>
-      <div class="payload-stack">
-        <payload-panel
-          label="Request parameters"
-          .value=${request.params_json}
-        ></payload-panel>
-        <payload-panel
-          label="Request context"
-          .value=${request.ctx_json}
-        ></payload-panel>
-        <payload-panel
-          label="Persisted overview record"
-          .value=${request}
-          .redact_record_headers=${true}
-        ></payload-panel>
-      </div>
-    `;
-  }
-
-  private renderClient(
-    request: Record<string, unknown>,
-    day: string,
-    request_id: string,
-    row_id: string,
-  ) {
-    return html`
-      <section class="payload-group">
-        <div class="payload-group-heading">
-          <div>
-            <span class="direction-label">Incoming</span>
-            <h3>Client request</h3>
-          </div>
-          <span
-            >${stringField(request, "inbound_req_method") ?? "—"}
-            ${displayPath(stringField(request, "inbound_req_url"))}</span
-          >
-        </div>
-        <payload-panel
-          label="Request headers"
-          .value=${request.inbound_req_headers}
-          .load_url=${payloadUrl(day, request_id, row_id, "inbound_req_headers")}
-          .is_headers=${true}
-        ></payload-panel>
-        <payload-panel
-          label="Request body"
-          .value=${request.inbound_req_body}
-          .load_url=${payloadUrl(day, request_id, row_id, "inbound_req_body")}
-        ></payload-panel>
-      </section>
-      <section class="payload-group">
-        <div class="payload-group-heading">
-          <div>
-            <span class="direction-label">Outgoing</span>
-            <h3>Client response</h3>
-          </div>
-          <span
-            >Status
-            ${displayValue(request.inbound_resp_status ?? request.status)}</span
-          >
-        </div>
-        <payload-panel
-          label="Response headers"
-          .value=${request.inbound_resp_headers}
-          .load_url=${payloadUrl(day, request_id, row_id, "inbound_resp_headers")}
-          .is_headers=${true}
-        ></payload-panel>
-        <payload-panel
-          label="Response body"
-          .value=${request.inbound_resp_body}
-          .load_url=${payloadUrl(day, request_id, row_id, "inbound_resp_body")}
-        ></payload-panel>
-      </section>
-    `;
-  }
-
-  private renderProvider(
-    request: Record<string, unknown>,
-    day: string,
-    request_id: string,
-    row_id: string,
-  ) {
-    return html`
-      <section class="payload-group">
-        <div class="payload-group-heading">
-          <div>
-            <span class="direction-label">Outgoing</span>
-            <h3>Provider request</h3>
-          </div>
-          <span
-            >${stringField(request, "outbound_req_method") ?? "—"}
-            ${displayPath(stringField(request, "outbound_req_url"))}</span
-          >
-        </div>
-        <payload-panel
-          label="Request headers"
-          .value=${request.outbound_req_headers}
-          .load_url=${payloadUrl(day, request_id, row_id, "outbound_req_headers")}
-          .is_headers=${true}
-        ></payload-panel>
-        <payload-panel
-          label="Request body"
-          .value=${request.outbound_req_body}
-          .load_url=${payloadUrl(day, request_id, row_id, "outbound_req_body")}
-        ></payload-panel>
-      </section>
-      <section class="payload-group">
-        <div class="payload-group-heading">
-          <div>
-            <span class="direction-label">Incoming</span>
-            <h3>Provider response</h3>
-          </div>
-          <span>Status ${displayValue(request.outbound_resp_status)}</span>
-        </div>
-        <payload-panel
-          label="Response headers"
-          .value=${request.outbound_resp_headers}
-          .load_url=${payloadUrl(day, request_id, row_id, "outbound_resp_headers")}
-          .is_headers=${true}
-        ></payload-panel>
-        <payload-panel
-          label="Response body"
-          .value=${request.outbound_resp_body}
-          .load_url=${payloadUrl(day, request_id, row_id, "outbound_resp_body")}
-        ></payload-panel>
-      </section>
-    `;
-  }
-
-  private renderTab(
-    request: Record<string, unknown>,
-    day: string,
-    request_id: string,
-    row_id: string,
-  ) {
+  private renderTab(detail: RequestDetail, request_id: string, llm: boolean) {
     switch (this.active_tab) {
-      case "client":
-        return this.renderClient(request, day, request_id, row_id);
-      case "provider":
-        return this.renderProvider(request, day, request_id, row_id);
-      case "raw":
-        return this.renderRaw(request);
+      case "payloads":
+        return renderPayloads(detail, request_id);
+      case "metadata":
+        return renderMetadata(detail, this.timezone);
       default:
-        return this.renderOverview(request);
+        return llm
+          ? html` <llm-request-overview
+              .tab=${this.active_tab}
+              .day=${detail.day}
+              .request_id=${request_id}
+              .row_id=${detail.row_id}
+            ></llm-request-overview>`
+          : this.renderHttpOverview(detail.request);
     }
   }
 
@@ -560,7 +426,7 @@ export class RequestDetailView extends LitElement {
             ← Requests
           </button>
           <div class="detail-outcome">
-            <h2>${title}</h2>
+            <h2 title=${title}>${title}</h2>
             <span class="status ${outcome.tone}" title=${outcome.title}
               >${outcome.label}</span
             >
@@ -634,7 +500,7 @@ export class RequestDetailView extends LitElement {
                 </div>
                 <button
                   type="button"
-                  @click=${() => this.selectTab(provider_failed ? "provider" : "client")}
+                  @click=${() => this.inspectResponse(provider_failed)}
                 >
                   ${provider_failed ? "Inspect provider response" : "Inspect client response"}
                   <span aria-hidden="true">→</span>
@@ -648,7 +514,7 @@ export class RequestDetailView extends LitElement {
           aria-label="Request detail sections"
           @keydown=${this.tabKeydown}
         >
-          ${DETAIL_TABS.map(
+          ${detailTabs(llm).map(
             (tab) => html`
               <button
                 id="request-tab-${tab.id}"
@@ -659,8 +525,7 @@ export class RequestDetailView extends LitElement {
                 tabindex=${this.active_tab === tab.id ? "0" : "-1"}
                 @click=${() => this.selectTab(tab.id)}
               >
-                ${icon(tab.id === "overview" && llm ? "conversation" : tab.id)}
-                ${tab.id === "overview" && llm ? "Conversation" : tab.label}
+                ${icon(tab.icon)} ${tab.label}
               </button>
             `,
           )}
@@ -672,7 +537,7 @@ export class RequestDetailView extends LitElement {
           aria-labelledby="request-tab-${this.active_tab}"
           tabindex="0"
         >
-          ${this.renderTab(request, this.detail.day, request_id, this.detail.row_id)}
+          ${this.renderTab(this.detail, request_id, llm)}
         </section>
       </section>
     `;

@@ -25,9 +25,7 @@
 .session-link,
 .request-summary dt,
 .detail-tabs button,
-.earlier-messages > summary,
-.llm-technical > summary,
-.llm-tools > summary {
+.earlier-messages > summary {
   display: flex;
   align-items: center;
 }
@@ -36,6 +34,10 @@
   min-width: 0;
 }
 .detail-outcome h2 {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
   font-size: clamp(20px, 3.2cqi, 26px);
   font-weight: 670;
   line-height: 1.24;
@@ -237,17 +239,13 @@
 .llm-content-panel {
   min-width: 0;
 }
-.earlier-messages > summary,
-.llm-tools > summary,
-.llm-technical > summary {
+.earlier-messages > summary {
   cursor: pointer;
   list-style: none;
   gap: 9px;
   color: var(--muted);
   font-weight: 550;
   font-size: 13px;
-}
-.earlier-messages > summary {
   padding: 5px 0 12px;
 }
 .earlier-messages > summary::after {
@@ -275,41 +273,20 @@
   margin-left: auto;
   color: var(--accent);
 }
-.llm-tools,
-.llm-technical {
-  border-top: 1px solid var(--border);
-}
-.llm-tools > summary,
-.llm-technical > summary {
-  padding-block: 14px;
-  color: var(--text);
-}
-.llm-tools > summary > span {
-  color: var(--muted);
-}
-.llm-tools > summary svg:last-child,
-.llm-technical > summary svg:last-child {
-  margin-left: auto;
-}
-.earlier-messages > summary:hover,
-.llm-tools > summary:hover,
-.llm-technical > summary:hover {
+.earlier-messages > summary:hover {
   color: var(--accent);
 }
 .earlier-messages > summary::-webkit-details-marker,
-.llm-tools > summary::-webkit-details-marker,
-.llm-technical > summary::-webkit-details-marker,
+.tool-definition > summary::-webkit-details-marker,
 .llm-expandable-item > summary::-webkit-details-marker {
   display: none;
 }
 .earlier-messages[open] > summary svg:last-child,
-.llm-tools[open] > summary svg:last-child,
-.llm-technical[open] > summary svg:last-child,
+.tool-definition[open] > summary > svg,
 .llm-expandable-item[open] .llm-expandable-chevron {
   transform: rotate(180deg);
 }
-.llm-message-list,
-.llm-tool-definition-list {
+.llm-message-list {
   margin-bottom: 10px;
 }
 llm-expandable-item {

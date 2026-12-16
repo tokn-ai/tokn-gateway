@@ -1,5 +1,6 @@
 import inspectorStyles from "./styles.css?inline";
 import readerStyles from "./reader.css?inline";
+import sectionStyles from "./request-sections.css?inline";
 import sessionStyles from "./session-detail.css?inline";
 import { LitElement, html, nothing, unsafeCSS, type PropertyValues } from "lit";
 import { guard } from "lit/directives/guard.js";
@@ -12,6 +13,8 @@ import {
 } from "./format";
 import { investigationTarget, requestTimeline } from "./request-timeline";
 import { renderRequestSnapshot } from "./request-snapshot";
+import { parseDetailTab } from "./detail-tabs";
+import { isLlmRequest } from "./llm-request";
 import "./request-detail";
 import "./request-list";
 import "./session-views";
@@ -47,15 +50,6 @@ export interface InvestigationChange {
 
 function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
-}
-
-function isDetailTab(value: string | null): value is DetailTab {
-  return (
-    value === "overview" ||
-    value === "client" ||
-    value === "provider" ||
-    value === "raw"
-  );
 }
 
 function emptyFilters(): RequestFilters {
@@ -220,9 +214,12 @@ class InspectApp extends LitElement {
     this.session_node_state = "idle";
   }
 
-  static styles = [inspectorStyles, readerStyles, sessionStyles].map((style) =>
-    unsafeCSS(style),
-  );
+  static styles = [
+    inspectorStyles,
+    readerStyles,
+    sectionStyles,
+    sessionStyles,
+  ].map((style) => unsafeCSS(style));
 
   protected updated(changed: PropertyValues<this>) {
     const requests = this.active_view === "requests";
@@ -304,8 +301,7 @@ class InspectApp extends LitElement {
     const row_id = params.get("row_id");
     this.requested_request_row_id =
       row_id && /^-?\d+$/.test(row_id) ? row_id : undefined;
-    const tab = params.get("tab");
-    this.active_detail_tab = isDetailTab(tab) ? tab : "overview";
+    this.active_detail_tab = parseDetailTab(params.get("tab"));
     this.requested_session_id = params.has("session_id")
       ? (params.get("session_id") ?? "")
       : undefined;
@@ -832,7 +828,10 @@ class InspectApp extends LitElement {
         this.selected_request_detail = detail;
         this.selected_request_row_id = detail.row_id;
         this.request_detail_state = "ready";
-        if (history_mode || locator_changed) {
+        const reset_tools =
+          this.active_detail_tab === "tools" && !isLlmRequest(detail.request);
+        if (reset_tools) this.active_detail_tab = "overview";
+        if (history_mode || locator_changed || reset_tools) {
           this.syncUrl("replace");
         }
         return true;

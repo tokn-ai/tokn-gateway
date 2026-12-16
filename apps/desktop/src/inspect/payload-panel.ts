@@ -2,6 +2,7 @@ import { LitElement, html, nothing } from "lit";
 import type { PropertyValues } from "lit";
 import { readInspector, isAbortError } from "./api";
 import { displayPath } from "./format";
+import { revealDetail } from "./reveal-detail";
 import type { LoadState, RequestPayload } from "./types";
 
 const REDACTED = "••••••••";
@@ -199,6 +200,12 @@ export class PayloadPanel extends LitElement {
     this.error_message = undefined;
   }
 
+  protected updated(changed: PropertyValues<this>) {
+    if (this.open && (changed.has("open") || changed.has("load_state"))) {
+      revealDetail(this);
+    }
+  }
+
   private effectiveValue(): unknown {
     return this.load_state === "ready" ? this.loaded_value : this.value;
   }
@@ -304,7 +311,7 @@ export class PayloadPanel extends LitElement {
           : value === null
             ? "No payload"
             : value === undefined
-              ? "Load on open"
+              ? undefined
               : valueSummary(value);
     return html`
       <details
@@ -314,7 +321,7 @@ export class PayloadPanel extends LitElement {
       >
         <summary>
           <span>${this.label}</span>
-          <span class="payload-summary">${summary}</span>
+          ${summary ? html`<span class="payload-summary">${summary}</span>` : nothing}
         </summary>
         ${
           this.open

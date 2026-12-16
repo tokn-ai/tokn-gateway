@@ -1,18 +1,59 @@
 import { LitElement, html, nothing } from "lit";
 import type { PropertyValues } from "lit";
 import { readInspector, isAbortError } from "./api";
-import type { LlmItemDetail, LlmMessageSummary, LoadState } from "./types";
-import { icon, type IconName } from "./icons";
-import { messageRole } from "./llm-request";
+import type {
+  LlmItemDetail,
+  LlmMessageSummary,
+  LlmToolDefinitionSummary,
+  LoadState,
+} from "./types";
+import { icon } from "./icons";
+import { messageHeading, messageRole } from "./llm-request";
 import { messageText } from "./message-text";
+import { revealDetail } from "./reveal-detail";
+import { readToolDefinition, type ToolDefinition } from "./tool-definition";
+import "./payload-panel";
+
+function formatBytes(value: number): string {
+  if (value < 1_000) return `${value} B`;
+  if (value < 1_000_000) return `${(value / 1_000).toFixed(1)} KB`;
+  return `${(value / 1_000_000).toFixed(1)} MB`;
+}
+
+function renderParameters({ parameters, strict }: ToolDefinition) {
+  return html`
+    <div class="section-heading">
+      <h4>Parameters</h4>
+      ${strict === undefined ? nothing : html`<span>${strict ? "Strict" : "Non-strict"}</span>`}
+    </div>
+    ${
+      parameters.length
+        ? html`<dl class="tool-parameters">
+            ${parameters.map(
+              (param) => html`
+                <div>
+                  <dt>
+                    <code>${param.name}</code>
+                    <span>${param.type}</span>
+                    ${param.required ? html`<strong>Required</strong>` : nothing}
+                  </dt>
+                  <dd>
+                    ${param.description ? html`<p>${param.description}</p>` : nothing}
+                    ${param.choices?.length ? html`<div class="tool-choices">${param.choices.map((choice) => html`<code>${choice}</code>`)}</div>` : nothing}
+                  </dd>
+                </div>
+              `,
+            )}
+          </dl>`
+        : html`<p class="no-parameters">No named parameters.</p>`
+    }
+  `;
+}
 
 export class LlmExpandableItem extends LitElement {
   static properties = {
-    title: { type: String },
+    tool: { attribute: false },
     message: { attribute: false },
-    meta: { type: String },
-    preview: { type: String },
-    size_label: { type: String },
     load_url: { type: String },
     open: { type: Boolean, state: true },
     load_state: { type: String, state: true },
@@ -20,11 +61,8 @@ export class LlmExpandableItem extends LitElement {
     error_message: { type: String, state: true },
   };
 
-  declare title: string;
+  declare tool?: LlmToolDefinitionSummary;
   declare message?: LlmMessageSummary;
-  declare meta: string;
-  declare preview: string | undefined;
-  declare size_label: string;
   declare load_url: string;
   declare open: boolean;
   declare load_state: LoadState;
@@ -35,9 +73,6 @@ export class LlmExpandableItem extends LitElement {
 
   constructor() {
     super();
-    this.title = "Item";
-    this.meta = "";
-    this.size_label = "";
     this.load_url = "";
     this.open = false;
     this.load_state = "idle";
@@ -77,19 +112,7 @@ export class LlmExpandableItem extends LitElement {
       (changed.has("open") || changed.has("load_state")) &&
       (this.load_state === "ready" || this.load_state === "error")
     ) {
-      const pane = this.closest(".detail-pane");
-      if (!pane) return;
-      const box = this.getBoundingClientRect();
-      const bounds = pane.getBoundingClientRect();
-      // Reveal the expanded body without losing the start of long messages.
-      const top =
-        bounds.top + parseFloat(getComputedStyle(pane).scrollPaddingTop);
-      if (box.bottom > bounds.bottom && box.top > top) {
-        pane.scrollTop += Math.min(
-          box.top - top,
-          box.bottom - bounds.bottom + 12,
-        );
-      }
+      revealDetail(this);
     }
   }
 
@@ -136,10 +159,69 @@ export class LlmExpandableItem extends LitElement {
     }
   }
 
+  private renderState() {
+    if (this.load_state === "loading") {
+      return html`<div class="llm-item-loading" role="status">
+        <span class="spinner" aria-hidden="true"></span>Loading
+        ${this.tool ? "definition" : "full content"}…
+      </div>`;
+    }
+    if (this.load_state === "error") {
+      return html`<div class="llm-item-error" role="alert">
+        <span>${this.error_message}</span>
+        <button type="button" @click=${() => void this.load()}>Retry</button>
+      </div>`;
+    }
+    return nothing;
+  }
+
+  private renderTool(tool: LlmToolDefinitionSummary) {
+    const definition =
+      this.open && this.load_state === "ready"
+        ? readToolDefinition(this.value)
+        : undefined;
+    const description = definition?.description ?? tool.description;
+    const name = definition?.name ?? tool.name;
+    return html`
+      <details
+        class="tool-definition"
+        ?open=${this.open}
+        @toggle=${this.toggle}
+      >
+        <summary>
+          <span class="tool-glyph">${icon("tools", 16)}</span>
+          <span class="tool-heading">
+            <code title=${name}>${name}</code>
+            ${tool.kind && tool.kind !== name ? html`<span class="tool-kind" title=${tool.kind}>${tool.kind}</span>` : nothing}
+          </span>
+          ${tool.schema_bytes > 0 ? html`<span class="schema-size">${formatBytes(tool.schema_bytes)} schema</span>` : nothing}
+          ${icon("down", 15)}
+          ${!definition && description ? html`<span class="tool-preview">${description}</span>` : nothing}
+        </summary>
+        ${this.renderState()}
+        ${
+          definition
+            ? html` <div class="tool-content">
+                ${description ? html`<p>${description}</p>` : nothing}
+                ${definition.has_schema ? renderParameters(definition) : nothing}
+                <payload-panel
+                  label="Raw definition"
+                  .value=${this.value}
+                ></payload-panel>
+              </div>`
+            : nothing
+        }
+      </details>
+    `;
+  }
+
   render() {
-    const glyph: IconName = this.message ? messageRole(this.message) : "tools";
+    if (this.tool) return this.renderTool(this.tool);
+    if (!this.message) return nothing;
+    const { title, meta } = messageHeading(this.message);
+    const glyph = messageRole(this.message);
     const ready = this.open && this.load_state === "ready";
-    const text = ready && this.message ? messageText(this.value) : undefined;
+    const text = ready ? messageText(this.value) : undefined;
     return html`
       <details
         class="llm-expandable-item"
@@ -150,44 +232,35 @@ export class LlmExpandableItem extends LitElement {
         <summary>
           <span class="speaker">${icon(glyph, 17)}</span>
           <span class="llm-expandable-heading">
-            <strong title=${this.title}>${this.title}</strong>
-            <small title=${this.meta}>${this.meta}</small>
+            <strong title=${title || "Message"}>${title || "Message"}</strong>
+            <small title=${meta}>${meta}</small>
           </span>
-          <span class="llm-expandable-size">${this.size_label}</span>
+          <span class="llm-expandable-size"
+            >${formatBytes(this.message.content_bytes)}</span
+          >
           <span class="llm-expandable-chevron">${icon("down", 15)}</span>
           ${
             text === undefined
               ? html`<span class="llm-expandable-preview"
-                  >${this.preview ?? "Non-text content"}</span
+                  >${this.message.preview || "Non-text content"}</span
                 >`
               : nothing
           }
         </summary>
         <div class="llm-expandable-content">
+          ${this.renderState()}
           ${
-            this.load_state === "loading"
-              ? html`<div class="llm-item-loading">
-                  <span class="spinner" aria-hidden="true"></span>Loading full
-                  content…
-                </div>`
-              : this.load_state === "error"
-                ? html`<div class="llm-item-error" role="alert">
-                    <span>${this.error_message}</span
-                    ><button type="button" @click=${() => void this.load()}>
-                      Retry
-                    </button>
-                  </div>`
-                : ready
-                  ? text === undefined
-                    ? html`<pre>${JSON.stringify(this.value, null, 2)}</pre>`
-                    : html`
-                        <div class="llm-message-text">${text}</div>
-                        <details class="raw-message">
-                          <summary>Raw message</summary>
-                          <pre>${JSON.stringify(this.value, null, 2)}</pre>
-                        </details>
-                      `
-                  : nothing
+            ready
+              ? text === undefined
+                ? html`<pre>${JSON.stringify(this.value, null, 2)}</pre>`
+                : html`
+                    <div class="llm-message-text">${text}</div>
+                    <details class="raw-message">
+                      <summary>Raw message</summary>
+                      <pre>${JSON.stringify(this.value, null, 2)}</pre>
+                    </details>
+                  `
+              : nothing
           }
         </div>
       </details>

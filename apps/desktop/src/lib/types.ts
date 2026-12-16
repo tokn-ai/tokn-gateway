@@ -382,7 +382,7 @@ export interface RequestUrlPath {
 
 export type ViewName = "requests" | "sessions";
 export type LoadState = "idle" | "loading" | "ready" | "error";
-export type DetailTab = "overview" | "client" | "provider" | "raw";
+export type DetailTab = "overview" | "tools" | "payloads" | "metadata";
 export type TimezoneMode = "local" | "utc";
 
 export interface RequestFilters {

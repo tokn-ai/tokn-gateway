@@ -73,25 +73,35 @@ newest request if none failed. An explicit request or session link takes
 precedence. Pick a UTC day, search, or jump to a time on the request timeline.
 The timeline and summary cover the entries loaded so far.
 
-1. Read the status, duration and first response time above the conversation.
-   For model calls, the summary shows recorded input and output token counts
-   or the total when only that is available. Expand **Request details** for
-   the full token breakdown. A dash indicates a missing measurement.
-   The conversation opens on the latest exchange. Expand **Earlier messages**
-   above it to see older inputs. Select a message to load its full text or
-   inspect the raw data. The **Client** and **Provider** tabs show headers
-   and bodies. **Open session** jumps to the request in the session tree.
-2. Open **Context** in the toolbar to see the recorded provider, model,
+The request header shows the outcome, timing and available token counts.
+A dash indicates a missing measurement. **Open session** jumps to the
+request in the session tree when available.
+
+- **Conversation** opens on the latest exchange. Expand **Earlier messages**
+  to see older inputs. Select a message for its full text and raw data.
+- **Tools** lists the tool definitions sent with a model request. Expand
+  one to read its description, parameter types, required fields and original
+  definition. Requests outside model endpoints have an **Overview** in
+  place of Conversation and Tools.
+- **Payloads** follows the client request to the provider and back. Open
+  individual headers or bodies to load them. For a failure, the shortcut in
+  the error message jumps to the relevant response.
+- **Metadata** groups request details, token and cache usage, and the raw
+  request parameters, context, usage and stored record.
+
+To investigate a routing decision or a failure, use the request context.
+
+1. Open **Context** in the toolbar to see the recorded provider, model,
    account and routing decision when available.
    Open **Status & quota** to check the account on demand. Changing an
    account's active, fallback or disabled state affects every profile that
    uses the account.
-3. Compare the recorded exchange with the saved policy. The app looks for
+2. Compare the recorded exchange with the saved policy. The app looks for
    recorded identifiers or an unambiguous API path. When that information is
    missing, choose a profile manually. **Edit policy** opens the corresponding
    TOML section beside the conversation. A saved policy can differ from what
    ran previously or what the gateway currently has loaded.
-4. Retry in the original tool. For a failure with a session ID, **Check for
+3. Retry in the original tool. For a failure with a session ID, **Check for
    later requests** looks for a newer entry in that session on the same UTC
    day. It cannot establish whether a later request was a retry. History
    stays read-only and the desktop app never resends a request.
