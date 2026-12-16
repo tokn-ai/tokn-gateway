@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use clap::{Args, Subcommand, ValueEnum};
+use clap::{Subcommand, ValueEnum};
 use std::collections::HashSet;
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
@@ -9,74 +9,27 @@ use tokn_policy::{ForwardProxyListenerPlan, ListenerPlan};
 
 const DEFAULT_CLIENT_NO_PROXY: &[&str] = &["localhost", "127.0.0.1", "::1"];
 
-#[derive(Args, Debug)]
-pub struct ProxyArgs {
-  #[command(subcommand)]
-  pub cmd: ProxyCmd,
-}
-
 #[derive(Subcommand, Debug)]
 pub enum ProxyCmd {
   /// Print shell environment exports for proxy + CA trust
-  Env(EnvArgs),
+  Env {
+    #[arg(long, value_enum, default_value_t = Shell::Sh)]
+    shell: Shell,
+  },
   /// Enter a shell with proxy + CA env vars set
-  Shell(ShellArgs),
-  /// Run a known coding agent with proxy + CA env vars set
-  Run(RunArgs),
+  Shell {
+    #[arg(long)]
+    shell: Option<PathBuf>,
+  },
   /// Run an arbitrary command with proxy + CA env vars set
-  Exec(ExecArgs),
-  /// Run Codex with proxy + CA env vars set
-  Codex(AgentProxyArgs),
-  /// Run opencode with proxy + CA env vars set
-  Opencode(AgentProxyArgs),
-  /// Run pi with proxy + CA env vars set
-  Pi(AgentProxyArgs),
+  Exec {
+    /// Command and arguments to run.
+    #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true, num_args = 1..)]
+    command: Vec<String>,
+  },
   /// Inspect or regenerate the local proxy CA
-  Ca(CaArgs),
-}
-
-#[derive(Args, Debug)]
-pub struct EnvArgs {
-  #[arg(long, value_enum, default_value_t = Shell::Sh)]
-  pub shell: Shell,
-}
-
-#[derive(Args, Debug)]
-pub struct ShellArgs {
-  #[arg(long)]
-  pub shell: Option<PathBuf>,
-}
-
-#[derive(Args, Debug)]
-pub struct AgentProxyArgs {
-  /// Run via npx instead of a local executable.
-  #[arg(long)]
-  pub npx: bool,
-  /// Arguments forwarded to the agent command.
-  #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-  pub args: Vec<String>,
-}
-
-#[derive(Args, Debug)]
-pub struct RunArgs {
-  /// Agent preset to run.
-  #[arg(value_enum)]
-  pub agent: AgentKind,
-  #[command(flatten)]
-  pub launch: AgentProxyArgs,
-}
-
-#[derive(Args, Debug)]
-pub struct ExecArgs {
-  /// Command and arguments to run.
-  #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true, num_args = 1..)]
-  pub command: Vec<String>,
-}
-
-#[derive(Args, Debug)]
-pub struct CaArgs {
   #[command(subcommand)]
-  pub cmd: CaCmd,
+  Ca(CaCmd),
 }
 
 #[derive(Subcommand, Debug)]
@@ -98,39 +51,31 @@ pub enum Shell {
   Zsh,
 }
 
-pub fn run(cfg_path: Option<&Path>, args: ProxyArgs) -> Result<()> {
-  let command = match args.cmd {
-    ProxyCmd::Env(args) => return env(cfg_path, args),
-    ProxyCmd::Shell(args) => return shell(cfg_path, args),
-    ProxyCmd::Ca(args) => return ca(cfg_path, args),
-    ProxyCmd::Exec(args) => args.command,
-    ProxyCmd::Run(args) => args.agent.command(args.launch),
-    ProxyCmd::Codex(args) => AgentKind::Codex.command(args),
-    ProxyCmd::Opencode(args) => AgentKind::Opencode.command(args),
-    ProxyCmd::Pi(args) => AgentKind::Pi.command(args),
-  };
-  run_with_proxy_env(&resolved_proxy_env(cfg_path)?, &command)
-}
-
-fn env(cfg_path: Option<&Path>, args: EnvArgs) -> Result<()> {
-  let env = resolved_proxy_env(cfg_path)?;
-  match args.shell {
-    Shell::Sh | Shell::Bash | Shell::Zsh => print_sh(&env),
-    Shell::Fish => print_fish(&env),
-    Shell::Pwsh => print_pwsh(&env),
+pub fn run(cfg_path: Option<&Path>, cmd: ProxyCmd) -> Result<()> {
+  match cmd {
+    ProxyCmd::Env { shell } => {
+      let env = resolved_proxy_env(cfg_path)?;
+      match shell {
+        Shell::Sh | Shell::Bash | Shell::Zsh => print_sh(&env),
+        Shell::Fish => print_fish(&env),
+        Shell::Pwsh => print_pwsh(&env),
+      }
+      Ok(())
+    }
+    ProxyCmd::Shell { shell } => run_shell(resolved_proxy_env(cfg_path)?, shell.as_deref()),
+    ProxyCmd::Exec { command } => run_with_proxy_env(resolved_proxy_env(cfg_path)?, &command),
+    ProxyCmd::Ca(cmd) => ca(cfg_path, cmd),
   }
-  Ok(())
 }
 
-fn shell(cfg_path: Option<&Path>, args: ShellArgs) -> Result<()> {
-  let env = resolved_proxy_env(cfg_path)?;
-  let shell = detect_shell(args.shell.as_deref())?;
+fn run_shell(env: ProxyEnv, explicit: Option<&Path>) -> Result<()> {
+  let shell = detect_shell(explicit)?;
   println!("Entering proxy shell: {}", shell.path.display());
   println!("HTTPS_PROXY={}", env.get("HTTPS_PROXY").unwrap_or(""));
   println!("SSL_CERT_FILE={}", env.get("SSL_CERT_FILE").unwrap_or(""));
   println!("Type 'exit' to leave this shell.");
   let mut cmd = Command::new(&shell.path);
-  cmd.envs(env.vars.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+  cmd.envs(env.vars);
   apply_shell_arg0(&mut cmd, shell.arg0.as_deref());
   let status = cmd
     .status()
@@ -141,7 +86,7 @@ fn shell(cfg_path: Option<&Path>, args: ShellArgs) -> Result<()> {
   Ok(())
 }
 
-fn run_with_proxy_env(env: &ProxyEnv, command: &[String]) -> Result<()> {
+fn run_with_proxy_env(env: ProxyEnv, command: &[String]) -> Result<()> {
   let (program, args) = command.split_first().context("missing command to execute")?;
   // Forwarded arguments may contain prompts or credentials.
   eprintln!("Running {program} with proxy env");
@@ -150,7 +95,7 @@ fn run_with_proxy_env(env: &ProxyEnv, command: &[String]) -> Result<()> {
 
   let status = Command::new(program)
     .args(args)
-    .envs(env.vars.iter().map(|(k, v)| (k, v)))
+    .envs(env.vars)
     .status()
     .with_context(|| format!("launch {program}"))?;
   if !status.success() {
@@ -159,13 +104,13 @@ fn run_with_proxy_env(env: &ProxyEnv, command: &[String]) -> Result<()> {
   Ok(())
 }
 
-fn ca(cfg_path: Option<&Path>, args: CaArgs) -> Result<()> {
+fn ca(cfg_path: Option<&Path>, cmd: CaCmd) -> Result<()> {
   let config = tokn_config::load_config(cfg_path)?;
   let ca_dir = proxy_listener(&config)?
     .tls()
     .context("forward_proxy listener does not configure TLS interception")?
     .ca_dir();
-  match args.cmd {
+  match cmd {
     CaCmd::Path => {
       let ca = tokn_router::proxy::load_or_generate_ca(ca_dir, false)?;
       println!("{}", ca.cert_path().display());
@@ -273,30 +218,6 @@ impl ProxyEnv {
   }
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum)]
-pub enum AgentKind {
-  Codex,
-  Opencode,
-  Pi,
-}
-
-impl AgentKind {
-  fn command(self, launch: AgentProxyArgs) -> Vec<String> {
-    let (program, package) = match self {
-      Self::Codex => ("codex", "@openai/codex"),
-      Self::Opencode => ("opencode", "opencode-ai"),
-      Self::Pi => ("pi", "@earendil-works/pi-coding-agent"),
-    };
-    let mut command = if launch.npx {
-      vec!["npx".into(), "-y".into(), package.into()]
-    } else {
-      vec![program.into()]
-    };
-    command.extend(launch.args);
-    command
-  }
-}
-
 #[derive(Debug)]
 struct ShellExec {
   path: PathBuf,
@@ -384,31 +305,20 @@ mod tests {
   }
 
   #[test]
-  fn presets_preserve_local_and_npx_commands() {
-    for (agent, name, package) in [
-      (AgentKind::Codex, "codex", "@openai/codex"),
-      (AgentKind::Opencode, "opencode", "opencode-ai"),
-      (AgentKind::Pi, "pi", "@earendil-works/pi-coding-agent"),
-    ] {
-      let launch = |npx| AgentProxyArgs {
-        npx,
-        args: vec!["--model".into(), "two words".into()],
-      };
-      assert_eq!(agent.command(launch(false)), [name, "--model", "two words"]);
-      assert_eq!(
-        agent.command(launch(true)),
-        ["npx", "-y", package, "--model", "two words"]
-      );
+  fn proxy_rejects_removed_agent_shortcuts() {
+    for preset in ["codex", "opencode", "pi"] {
+      assert!(Cli::try_parse_from(["tokn-gateway", "proxy", preset]).is_err());
+      assert!(Cli::try_parse_from(["tokn-gateway", "proxy", "run", preset]).is_err());
     }
   }
 
   #[test]
   fn proxy_exec_rejects_empty_commands_and_keeps_arguments_out_of_errors() {
+    assert!(Cli::try_parse_from(["tokn-gateway", "proxy", "exec"]).is_err());
     let env = ProxyEnv { vars: vec![] };
-    assert!(run_with_proxy_env(&env, &[]).is_err());
     let cwd = tempfile::tempdir().unwrap();
     let missing = cwd.path().join("missing").display().to_string();
-    let err = run_with_proxy_env(&env, &[missing, "private prompt".into()]).unwrap_err();
+    let err = run_with_proxy_env(env, &[missing, "private prompt".into()]).unwrap_err();
     assert!(err.to_string().contains("missing"));
     assert!(!err.to_string().contains("private prompt"));
   }
@@ -426,7 +336,7 @@ mod tests {
       format!("cli::proxy::tests::{test}"),
       "--exact".into(),
     ];
-    run_with_proxy_env(&env, &command)
+    run_with_proxy_env(env, &command)
   }
 
   #[test]
@@ -479,41 +389,22 @@ default_connect = "tunnel"
   }
 
   #[test]
-  fn proxy_run_parses_agent_preset_and_forwarded_args() {
-    let cli = Cli::try_parse_from([
-      "tokn-router",
-      "proxy",
-      "run",
-      "--npx",
-      "pi",
-      "--mode",
-      "json",
-      "--print",
-      "hello",
-    ])
-    .unwrap();
-
-    let Cmd::Proxy(proxy) = cli.cmd else {
-      panic!("expected proxy command");
-    };
-    let ProxyCmd::Run(args) = proxy.cmd else {
-      panic!("expected proxy run command");
-    };
-    assert!(args.launch.npx);
-    assert_eq!(args.agent, AgentKind::Pi);
-    assert_eq!(args.launch.args, ["--mode", "json", "--print", "hello"]);
-  }
-
-  #[test]
-  fn proxy_exec_parses_command_line() {
-    let cli = Cli::try_parse_from(["tokn-router", "proxy", "exec", "printenv", "HTTPS_PROXY"]).unwrap();
-
-    let Cmd::Proxy(proxy) = cli.cmd else {
-      panic!("expected proxy command");
-    };
-    let ProxyCmd::Exec(args) = proxy.cmd else {
-      panic!("expected proxy exec command");
-    };
-    assert_eq!(args.command, ["printenv", "HTTPS_PROXY"]);
+  fn proxy_exec_forwards_arbitrary_commands_and_flags() {
+    for argv in [
+      &["printenv", "HTTPS_PROXY"][..],
+      &["pi", "--mode", "json", "--print", "two words"],
+      &["npx", "-y", "some-package", "--help"],
+    ] {
+      let cli = Cli::try_parse_from(
+        ["tokn-gateway", "proxy", "exec"]
+          .into_iter()
+          .chain(argv.iter().copied()),
+      )
+      .unwrap();
+      let Cmd::Proxy(ProxyCmd::Exec { command }) = cli.cmd else {
+        panic!("expected proxy exec command");
+      };
+      assert_eq!(command, argv);
+    }
   }
 }

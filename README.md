@@ -442,8 +442,6 @@ tokn-gateway headers [--account ID]
 tokn-gateway serve [--host HOST] [--port PORT] [--insecure-allow-remote] [--no-proxy]
 tokn-gateway proxy env [--shell sh|bash|zsh|fish|pwsh]
 tokn-gateway proxy shell [--shell /path/to/shell]
-tokn-gateway proxy codex|opencode|pi [--npx] [ARGS...]
-tokn-gateway proxy run [--npx] codex|opencode|pi [ARGS...]
 tokn-gateway proxy exec COMMAND [ARGS...]
 tokn-gateway proxy ca path|show|regenerate
 tokn-gateway usage [--since 24h] [--account ID] [--provider PROVIDER]
@@ -840,13 +838,27 @@ The environment includes these variables.
   at the gateway CA certificate.
 - `NO_PROXY` for local loopback addresses.
 
-Useful wrappers:
+Use `proxy shell` for an interactive shell or `proxy exec` to run any
+executable with the gateway's proxy and CA settings.
 
 ```sh
 tokn-gateway proxy shell
-tokn-gateway proxy codex --help
 tokn-gateway proxy exec curl https://api.openai.com/v1/models
 ```
+
+### Migrating agent shortcuts
+
+The gateway no longer includes the `proxy codex`, `proxy opencode`,
+`proxy pi` or `proxy run` presets. Existing `tokn-gateway agent` bindings
+and recovery commands are unchanged.
+
+| Intent | Command |
+| --- | --- |
+| Run an isolated Codex session | `tokn-agent codex -- --model gpt-5` |
+| Run an isolated OpenCode session | `tokn-agent opencode -- run "Explain this project"` |
+| Keep a native client's default behavior | `tokn-gateway proxy exec codex` or `tokn-gateway proxy exec opencode` |
+| Run Pi | `tokn-gateway proxy exec pi --mode json` |
+| Run an npm package | `tokn-gateway proxy exec npx -y @earendil-works/pi-coding-agent --help` |
 
 See [`tokn-agent` proxy mode](apps/tokn-agent/README.md#proxy-mode) for
 isolated sessions, shared services and an example that keeps Codex Remote

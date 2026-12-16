@@ -74,8 +74,9 @@ pub enum Cmd {
   #[cfg(unix)]
   #[command(subcommand)]
   Worker(lifecycle::WorkerCmd),
-  /// Run the local MITM forward proxy or print proxy env exports
-  Proxy(proxy::ProxyArgs),
+  /// Configure proxy environment variables, run commands, or manage the proxy CA
+  #[command(subcommand)]
+  Proxy(proxy::ProxyCmd),
   /// Query usage statistics from the local SQLite log
   Usage(usage::UsageArgs),
   /// Inspect routing history and manage archived request databases.
