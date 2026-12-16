@@ -3,8 +3,7 @@ use clap::{Args, Subcommand, ValueEnum};
 use std::collections::HashSet;
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use tokn_policy::{ForwardProxyListenerPlan, ListenerPlan};
 
@@ -60,15 +59,11 @@ pub struct AgentProxyArgs {
 
 #[derive(Args, Debug)]
 pub struct RunArgs {
-  /// Run via npx instead of a local executable.
-  #[arg(long)]
-  pub npx: bool,
   /// Agent preset to run.
   #[arg(value_enum)]
   pub agent: AgentKind,
-  /// Arguments forwarded to the agent command.
-  #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-  pub args: Vec<String>,
+  #[command(flatten)]
+  pub launch: AgentProxyArgs,
 }
 
 #[derive(Args, Debug)]
@@ -103,31 +98,22 @@ pub enum Shell {
   Zsh,
 }
 
-pub async fn run(cfg_path: Option<PathBuf>, args: ProxyArgs) -> Result<()> {
-  match args.cmd {
-    ProxyCmd::Env(args) => env(cfg_path, args).await,
-    ProxyCmd::Shell(args) => shell(cfg_path, args).await,
-    ProxyCmd::Run(args) => {
-      agent(
-        cfg_path,
-        args.agent,
-        AgentProxyArgs {
-          npx: args.npx,
-          args: args.args,
-        },
-      )
-      .await
-    }
-    ProxyCmd::Exec(args) => exec(cfg_path, args).await,
-    ProxyCmd::Codex(args) => agent(cfg_path, AgentKind::Codex, args).await,
-    ProxyCmd::Opencode(args) => agent(cfg_path, AgentKind::Opencode, args).await,
-    ProxyCmd::Pi(args) => agent(cfg_path, AgentKind::Pi, args).await,
-    ProxyCmd::Ca(args) => ca(cfg_path, args).await,
-  }
+pub fn run(cfg_path: Option<&Path>, args: ProxyArgs) -> Result<()> {
+  let command = match args.cmd {
+    ProxyCmd::Env(args) => return env(cfg_path, args),
+    ProxyCmd::Shell(args) => return shell(cfg_path, args),
+    ProxyCmd::Ca(args) => return ca(cfg_path, args),
+    ProxyCmd::Exec(args) => args.command,
+    ProxyCmd::Run(args) => args.agent.command(args.launch),
+    ProxyCmd::Codex(args) => AgentKind::Codex.command(args),
+    ProxyCmd::Opencode(args) => AgentKind::Opencode.command(args),
+    ProxyCmd::Pi(args) => AgentKind::Pi.command(args),
+  };
+  run_with_proxy_env(&resolved_proxy_env(cfg_path)?, &command)
 }
 
-async fn env(cfg_path: Option<PathBuf>, args: EnvArgs) -> Result<()> {
-  let env = resolved_proxy_env(cfg_path.as_deref())?;
+fn env(cfg_path: Option<&Path>, args: EnvArgs) -> Result<()> {
+  let env = resolved_proxy_env(cfg_path)?;
   match args.shell {
     Shell::Sh | Shell::Bash | Shell::Zsh => print_sh(&env),
     Shell::Fish => print_fish(&env),
@@ -136,8 +122,8 @@ async fn env(cfg_path: Option<PathBuf>, args: EnvArgs) -> Result<()> {
   Ok(())
 }
 
-async fn shell(cfg_path: Option<PathBuf>, args: ShellArgs) -> Result<()> {
-  let env = resolved_proxy_env(cfg_path.as_deref())?;
+fn shell(cfg_path: Option<&Path>, args: ShellArgs) -> Result<()> {
+  let env = resolved_proxy_env(cfg_path)?;
   let shell = detect_shell(args.shell.as_deref())?;
   println!("Entering proxy shell: {}", shell.path.display());
   println!("HTTPS_PROXY={}", env.get("HTTPS_PROXY").unwrap_or(""));
@@ -155,35 +141,26 @@ async fn shell(cfg_path: Option<PathBuf>, args: ShellArgs) -> Result<()> {
   Ok(())
 }
 
-async fn agent(cfg_path: Option<PathBuf>, kind: AgentKind, args: AgentProxyArgs) -> Result<()> {
-  let env = resolved_proxy_env(cfg_path.as_deref())?;
-  let spec = agent_command_spec(kind, args.npx, args.args);
-  run_with_proxy_env(kind.name(), &env, spec)
-}
-
-async fn exec(cfg_path: Option<PathBuf>, args: ExecArgs) -> Result<()> {
-  let env = resolved_proxy_env(cfg_path.as_deref())?;
-  let spec = CommandSpec::from_argv(args.command)?;
-  run_with_proxy_env("command", &env, spec)
-}
-
-fn run_with_proxy_env(label: &str, env: &ProxyEnv, spec: CommandSpec) -> Result<()> {
-  eprintln!("Running {label} with proxy env: {}", spec.display());
+fn run_with_proxy_env(env: &ProxyEnv, command: &[String]) -> Result<()> {
+  let (program, args) = command.split_first().context("missing command to execute")?;
+  // Forwarded arguments may contain prompts or credentials.
+  eprintln!("Running {program} with proxy env");
   eprintln!("HTTPS_PROXY={}", env.get("HTTPS_PROXY").unwrap_or(""));
   eprintln!("SSL_CERT_FILE={}", env.get("SSL_CERT_FILE").unwrap_or(""));
 
-  let mut cmd = Command::new(&spec.program);
-  cmd.args(&spec.args);
-  cmd.envs(env.vars.iter().map(|(k, v)| (k.as_str(), v.as_str())));
-  let status = cmd.status().with_context(|| format!("launch {}", spec.display()))?;
+  let status = Command::new(program)
+    .args(args)
+    .envs(env.vars.iter().map(|(k, v)| (k, v)))
+    .status()
+    .with_context(|| format!("launch {program}"))?;
   if !status.success() {
-    anyhow::bail!("{label} exited with status {status}");
+    anyhow::bail!("{program} exited with status {status}");
   }
   Ok(())
 }
 
-async fn ca(cfg_path: Option<PathBuf>, args: CaArgs) -> Result<()> {
-  let config = tokn_config::load_config(cfg_path.as_deref())?;
+fn ca(cfg_path: Option<&Path>, args: CaArgs) -> Result<()> {
+  let config = tokn_config::load_config(cfg_path)?;
   let ca_dir = proxy_listener(&config)?
     .tls()
     .context("forward_proxy listener does not configure TLS interception")?
@@ -304,61 +281,19 @@ pub enum AgentKind {
 }
 
 impl AgentKind {
-  fn name(self) -> &'static str {
-    match self {
-      Self::Codex => "codex",
-      Self::Opencode => "opencode",
-      Self::Pi => "pi",
-    }
-  }
-
-  fn npx_package(self) -> &'static str {
-    match self {
-      Self::Codex => "@openai/codex",
-      Self::Opencode => "opencode-ai",
-      Self::Pi => "@earendil-works/pi-coding-agent",
-    }
-  }
-}
-
-#[derive(Debug, Eq, PartialEq)]
-struct CommandSpec {
-  program: String,
-  args: Vec<String>,
-}
-
-impl CommandSpec {
-  fn from_argv(argv: Vec<String>) -> Result<Self> {
-    let mut argv = argv.into_iter();
-    let program = argv.next().context("missing command to execute")?;
-    Ok(Self {
-      program,
-      args: argv.collect(),
-    })
-  }
-
-  fn display(&self) -> String {
-    std::iter::once(self.program.as_str())
-      .chain(self.args.iter().map(String::as_str))
-      .collect::<Vec<_>>()
-      .join(" ")
-  }
-}
-
-fn agent_command_spec(kind: AgentKind, npx: bool, forwarded_args: Vec<String>) -> CommandSpec {
-  if npx {
-    CommandSpec {
-      program: "npx".into(),
-      args: ["-y".into(), kind.npx_package().into()]
-        .into_iter()
-        .chain(forwarded_args)
-        .collect(),
-    }
-  } else {
-    CommandSpec {
-      program: kind.name().into(),
-      args: forwarded_args,
-    }
+  fn command(self, launch: AgentProxyArgs) -> Vec<String> {
+    let (program, package) = match self {
+      Self::Codex => ("codex", "@openai/codex"),
+      Self::Opencode => ("opencode", "opencode-ai"),
+      Self::Pi => ("pi", "@earendil-works/pi-coding-agent"),
+    };
+    let mut command = if launch.npx {
+      vec!["npx".into(), "-y".into(), package.into()]
+    } else {
+      vec![program.into()]
+    };
+    command.extend(launch.args);
+    command
   }
 }
 
@@ -449,61 +384,59 @@ mod tests {
   }
 
   #[test]
-  fn local_agent_command_uses_agent_binary_and_forwards_args() {
-    assert_eq!(
-      agent_command_spec(AgentKind::Codex, false, vec!["--model".into(), "gpt-5".into()]),
-      CommandSpec {
-        program: "codex".into(),
-        args: vec!["--model".into(), "gpt-5".into()],
-      }
-    );
-  }
-
-  #[test]
-  fn npx_agent_command_uses_agent_package_and_forwards_args() {
-    assert_eq!(
-      agent_command_spec(AgentKind::Opencode, true, vec!["run".into()]),
-      CommandSpec {
-        program: "npx".into(),
-        args: vec!["-y".into(), "opencode-ai".into(), "run".into()],
-      }
-    );
-    assert_eq!(
-      agent_command_spec(AgentKind::Pi, true, Vec::new()),
-      CommandSpec {
-        program: "npx".into(),
-        args: vec!["-y".into(), "@earendil-works/pi-coding-agent".into()],
-      }
-    );
-  }
-
-  #[test]
-  fn command_spec_rejects_empty_argv() {
-    assert!(CommandSpec::from_argv(Vec::new()).is_err());
-  }
-
-  #[test]
-  fn proxy_env_runner_returns_success_for_successful_child() {
-    if std::env::var_os("TOKN_PROXY_TEST_CHILD").is_some() {
-      return;
+  fn presets_preserve_local_and_npx_commands() {
+    for (agent, name, package) in [
+      (AgentKind::Codex, "codex", "@openai/codex"),
+      (AgentKind::Opencode, "opencode", "opencode-ai"),
+      (AgentKind::Pi, "pi", "@earendil-works/pi-coding-agent"),
+    ] {
+      let launch = |npx| AgentProxyArgs {
+        npx,
+        args: vec!["--model".into(), "two words".into()],
+      };
+      assert_eq!(agent.command(launch(false)), [name, "--model", "two words"]);
+      assert_eq!(
+        agent.command(launch(true)),
+        ["npx", "-y", package, "--model", "two words"]
+      );
     }
+  }
 
-    let mut env = ProxyEnv {
+  #[test]
+  fn proxy_exec_rejects_empty_commands_and_keeps_arguments_out_of_errors() {
+    let env = ProxyEnv { vars: vec![] };
+    assert!(run_with_proxy_env(&env, &[]).is_err());
+    let cwd = tempfile::tempdir().unwrap();
+    let missing = cwd.path().join("missing").display().to_string();
+    let err = run_with_proxy_env(&env, &[missing, "private prompt".into()]).unwrap_err();
+    assert!(err.to_string().contains("missing"));
+    assert!(!err.to_string().contains("private prompt"));
+  }
+
+  fn proxy_child(test: &str) -> Result<()> {
+    let env = ProxyEnv {
       vars: vec![
         ("HTTPS_PROXY".into(), "http://127.0.0.1:4142".into()),
         ("SSL_CERT_FILE".into(), "ca-bundle.crt".into()),
+        ("TOKN_PROXY_TEST_CHILD".into(), "1".into()),
       ],
     };
-    env.vars.push(("TOKN_PROXY_TEST_CHILD".into(), "1".into()));
-    let spec = CommandSpec {
-      program: std::env::current_exe().unwrap().display().to_string(),
-      args: vec![
-        "cli::proxy::tests::proxy_env_runner_returns_success_for_successful_child".into(),
-        "--exact".into(),
-      ],
-    };
+    let command = [
+      std::env::current_exe()?.display().to_string(),
+      format!("cli::proxy::tests::{test}"),
+      "--exact".into(),
+    ];
+    run_with_proxy_env(&env, &command)
+  }
 
-    run_with_proxy_env("test", &env, spec).unwrap();
+  #[test]
+  fn proxy_env_runner_sets_child_environment() {
+    if std::env::var_os("TOKN_PROXY_TEST_CHILD").is_some() {
+      assert_eq!(std::env::var("HTTPS_PROXY").unwrap(), "http://127.0.0.1:4142");
+      assert_eq!(std::env::var("SSL_CERT_FILE").unwrap(), "ca-bundle.crt");
+      return;
+    }
+    proxy_child("proxy_env_runner_sets_child_environment").unwrap();
   }
 
   #[test]
@@ -511,25 +444,8 @@ mod tests {
     if std::env::var_os("TOKN_PROXY_TEST_CHILD").is_some() {
       std::process::exit(7);
     }
-
-    let env = ProxyEnv {
-      vars: vec![
-        ("HTTPS_PROXY".into(), "http://127.0.0.1:4142".into()),
-        ("SSL_CERT_FILE".into(), "ca-bundle.crt".into()),
-      ],
-    };
-    let spec = CommandSpec {
-      program: std::env::current_exe().unwrap().display().to_string(),
-      args: vec![
-        "cli::proxy::tests::proxy_env_runner_reports_failed_child_status".into(),
-        "--exact".into(),
-      ],
-    };
-
-    let mut spec_env = env;
-    spec_env.vars.push(("TOKN_PROXY_TEST_CHILD".into(), "1".into()));
-    let err = run_with_proxy_env("test", &spec_env, spec).unwrap_err();
-    assert!(err.to_string().contains("test exited with status"));
+    let err = proxy_child("proxy_env_runner_reports_failed_child_status").unwrap_err();
+    assert!(err.to_string().contains("exited with status"));
   }
 
   #[test]
@@ -583,9 +499,9 @@ default_connect = "tunnel"
     let ProxyCmd::Run(args) = proxy.cmd else {
       panic!("expected proxy run command");
     };
-    assert!(args.npx);
+    assert!(args.launch.npx);
     assert_eq!(args.agent, AgentKind::Pi);
-    assert_eq!(args.args, ["--mode", "json", "--print", "hello"]);
+    assert_eq!(args.launch.args, ["--mode", "json", "--print", "hello"]);
   }
 
   #[test]
@@ -599,12 +515,5 @@ default_connect = "tunnel"
       panic!("expected proxy exec command");
     };
     assert_eq!(args.command, ["printenv", "HTTPS_PROXY"]);
-    assert_eq!(
-      CommandSpec::from_argv(args.command).unwrap(),
-      CommandSpec {
-        program: "printenv".into(),
-        args: vec!["HTTPS_PROXY".into()],
-      }
-    );
   }
 }
