@@ -37,7 +37,6 @@ pub(crate) fn sdk_error(error: SdkError) -> NapiError {
   let message = error_chain(&error);
   match error {
     SdkError::LoadConfig { .. }
-    | SdkError::ProjectConfig { .. }
     | SdkError::BuildEngine { .. }
     | SdkError::UnknownProfile { .. }
     | SdkError::ReloadUnavailable => native_error(CONFIGURATION_ERROR, message),

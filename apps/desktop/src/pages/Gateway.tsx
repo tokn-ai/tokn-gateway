@@ -307,9 +307,7 @@ export function Gateway({ active }: { active: boolean }) {
                     <td>
                       {listener.client_auth === "local_keys"
                         ? "Local keys"
-                        : listener.client_auth === "none"
-                          ? "None"
-                          : "—"}
+                        : "None"}
                     </td>
                   </tr>
                 ))}

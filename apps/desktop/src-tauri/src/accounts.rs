@@ -291,7 +291,7 @@ mod tests {
     for cancelled in [false, true] {
       let (cancel, _) = watch::channel(cancelled);
       let login = PendingLogin {
-        provider: tokn_accounts::context::ResolvedProviderAuth::legacy("github-copilot").unwrap(),
+        provider: tokn_accounts::context::ResolvedProviderAuth::preset("github-copilot").unwrap(),
         client: reqwest::Client::new(),
         account_id: "test".into(),
         handle: Mutex::new(None),

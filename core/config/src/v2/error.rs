@@ -26,7 +26,7 @@ impl fmt::Display for Error {
       Self::MissingSchemaVersion { path } => {
         write!(
           formatter,
-          "v2 config `{}` is missing integer `schema_version`",
+          "config `{}` requires `schema_version = 2`. To convert an unversioned file, run `config migrate-v2` with the previous gateway build",
           path.display()
         )
       }

@@ -89,7 +89,7 @@ pub struct SendArgs {
 }
 
 pub async fn run(cfg_path: Option<PathBuf>, args: SendArgs) -> Result<()> {
-  let runtime = super::load_effective_v2_config(cfg_path.as_deref())?;
+  let runtime = super::load_runtime(cfg_path.as_deref())?;
   let accounts = runtime.accounts;
   let compiled = runtime.compiled;
   let (plan, service) = compiled.into_parts();

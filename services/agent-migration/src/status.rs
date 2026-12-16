@@ -1,5 +1,6 @@
 use crate::adapter::{adapter_for, source_provider_id, supported_agents, ProviderRoute};
 use crate::adapters::opencode::projected_config_matches;
+use crate::gateway::Gateway;
 #[cfg(test)]
 use crate::projection::SHARED_PROVIDER_ID;
 use crate::projection::{compile_opencode_publications, AgentConfigProjection};
@@ -8,7 +9,7 @@ use anyhow::{anyhow, Result};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use tokn_auth::{AuthSource, AuthStore};
-use tokn_config::{Account, AgentAccountSource, AgentConfig, Config, RouteMode};
+use tokn_config::{Account, AgentAccountSource, AgentConfig, RouteMode};
 use tokn_core::AgentId;
 
 #[derive(Debug, Clone)]
@@ -16,6 +17,7 @@ pub struct AgentStatus {
   pub agent: AgentId,
   pub supported: bool,
   pub detected: bool,
+  pub requires_client_key: bool,
   pub auth_path: PathBuf,
   pub config_path: PathBuf,
   pub binding: Option<AgentBindingStatus>,
@@ -43,8 +45,7 @@ pub fn list_agents(
   gateway_auth_path: Option<&Path>,
   agent_home: Option<&Path>,
 ) -> Result<Vec<AgentStatus>> {
-  let (mut cfg, config_path) = Config::load(gateway_config_path)?;
-  cfg.agents = crate::load_agent_config_with_legacy(&config_path, &cfg)?.agents;
+  let (cfg, config_path) = Gateway::load(gateway_config_path)?;
   let auth_path = resolve_gateway_auth_path(gateway_auth_path)?;
   let store = AuthStore::load(Some(&auth_path), Some(&config_path))?;
   let home = resolve_home(agent_home)?;
@@ -62,28 +63,15 @@ pub fn show_agent(
   agent_home: Option<&Path>,
   agent: AgentId,
 ) -> Result<AgentStatus> {
-  let (cfg, config_path) = Config::load(gateway_config_path)?;
-  show_agent_with_config(&cfg, &config_path, gateway_auth_path, agent_home, agent)
-}
-
-/// Inspect one agent using an already-loaded effective gateway configuration.
-pub fn show_agent_with_config(
-  cfg: &Config,
-  config_path: &Path,
-  gateway_auth_path: Option<&Path>,
-  agent_home: Option<&Path>,
-  agent: AgentId,
-) -> Result<AgentStatus> {
-  let mut cfg = cfg.clone();
-  cfg.agents = crate::load_agent_config_with_legacy(config_path, &cfg)?.agents;
+  let (cfg, config_path) = Gateway::load(gateway_config_path)?;
   let auth_path = resolve_gateway_auth_path(gateway_auth_path)?;
-  let store = AuthStore::load(Some(&auth_path), Some(config_path))?;
+  let store = AuthStore::load(Some(&auth_path), Some(&config_path))?;
   let home = resolve_home(agent_home)?;
-  status_for_agent(&cfg, &store, config_path, &home, agent)
+  status_for_agent(&cfg, &store, &config_path, &home, agent)
 }
 
 fn status_for_agent(
-  cfg: &Config,
+  cfg: &Gateway,
   store: &AuthStore,
   gateway_config_path: &Path,
   home: &Path,
@@ -115,6 +103,7 @@ fn status_for_agent(
     agent,
     supported,
     detected,
+    requires_client_key: cfg.requires_client_key,
     auth_path,
     config_path,
     binding,
@@ -128,7 +117,7 @@ fn linked_config_points_at_gateway(
   gateway_config_path: &Path,
   home: &Path,
   agent: &AgentId,
-  cfg: &Config,
+  cfg: &Gateway,
   store: &AuthStore,
 ) -> bool {
   let Some(binding) = cfg.agents.get(agent.as_str()) else {
@@ -184,12 +173,10 @@ fn manifest_boundary_matches(
   let Ok(gateway_config_path) = std::path::absolute(gateway_config_path) else {
     return false;
   };
-  let gateway_config_fragment_path =
-    tokn_config::paths::agent_config_fragment_path(&gateway_config_path, agent.as_str());
   manifest
-    .files
-    .iter()
-    .any(|file| same_path(&file.original, &gateway_config_fragment_path))
+    .gateway_profiles
+    .as_ref()
+    .is_some_and(|change| same_path(&change.path, &gateway_config_path) && change.matches_disk())
     && manifest_account_source(manifest) == account_source
 }
 
@@ -219,11 +206,10 @@ fn same_path(left: &Path, right: &Path) -> bool {
       .unwrap_or(false)
 }
 
-fn config_points_at_gateway(config_path: &Path, agent: &AgentId, cfg: &Config, store: &AuthStore) -> bool {
+fn config_points_at_gateway(config_path: &Path, agent: &AgentId, cfg: &Gateway, store: &AuthStore) -> bool {
   if !config_path.exists() {
     return false;
   }
-  let default_base = format!("http://{}:{}/v1", cfg.server.host, cfg.server.port);
   let Some(binding) = cfg.agents.get(agent.as_str()) else {
     return false;
   };
@@ -237,16 +223,13 @@ fn config_points_at_gateway(config_path: &Path, agent: &AgentId, cfg: &Config, s
   if mode == RouteMode::Exact && !adapter.supports_exact_mode() {
     return false;
   }
-  if cfg.api_key.enabled {
+  if cfg.requires_client_key {
     return false;
   }
   if !materialized_profile_matches_binding(cfg, store, agent, binding, mode) {
     return false;
   }
-  let expected = match binding.profile.as_deref() {
-    Some(profile) => format!("http://{}:{}/{profile}/v1", cfg.server.host, cfg.server.port),
-    None => default_base.clone(),
-  };
+  let expected = cfg.base_url(binding.profile.as_deref());
   match agent {
     AgentId::Opencode => {
       let Ok(raw) = std::fs::read_to_string(config_path) else {
@@ -265,7 +248,7 @@ fn config_points_at_gateway(config_path: &Path, agent: &AgentId, cfg: &Config, s
   }
 }
 
-fn opencode_source_auth_is_absent(home: &Path, agent: &AgentId, cfg: &Config, store: &AuthStore) -> bool {
+fn opencode_source_auth_is_absent(home: &Path, agent: &AgentId, cfg: &Gateway, store: &AuthStore) -> bool {
   if *agent != AgentId::Opencode
     || cfg
       .agents
@@ -297,7 +280,7 @@ fn opencode_source_auth_is_absent(home: &Path, agent: &AgentId, cfg: &Config, st
 }
 
 fn with_opencode_projection<T>(
-  cfg: &Config,
+  cfg: &Gateway,
   store: &AuthStore,
   agent: &AgentId,
   binding: &AgentConfig,
@@ -324,7 +307,7 @@ fn with_opencode_projection<T>(
         .map(|provider| vec![provider.clone()])
     })
     .ok_or_else(|| anyhow!("OpenCode binding profile '{profile_name}' has no provider scope"))?;
-  let target_base_url = gateway_profile_base_url(cfg, profile_name);
+  let target_base_url = cfg.base_url(Some(profile_name));
 
   let (accounts, publication_routes, credential_routes) = match binding.account_source {
     AgentAccountSource::Main => {
@@ -395,7 +378,7 @@ fn with_opencode_projection<T>(
               gateway_provider_id: account.provider.clone(),
               account_id: account.id.clone(),
               profile: route_profile.clone(),
-              base_url: gateway_profile_base_url(cfg, &route_profile),
+              base_url: cfg.base_url(Some(&route_profile)),
               transfer_source_auth: false,
             })
           })
@@ -430,12 +413,8 @@ fn with_opencode_projection<T>(
   })
 }
 
-fn gateway_profile_base_url(cfg: &Config, profile: &str) -> String {
-  format!("http://{}:{}/{profile}/v1", cfg.server.host, cfg.server.port)
-}
-
 fn materialized_profile_matches_binding(
-  cfg: &Config,
+  cfg: &Gateway,
   store: &AuthStore,
   agent: &AgentId,
   binding: &AgentConfig,
@@ -451,7 +430,7 @@ fn materialized_profile_matches_binding(
     return false;
   }
   if binding.account_source == AgentAccountSource::Main {
-    if profile.accounts.is_some() {
+    if option_string_set(profile.accounts.as_deref()) != option_string_set(cfg.defaults.accounts.as_deref()) {
       return false;
     }
     if mode.is_verbatim() {
@@ -505,7 +484,7 @@ fn linked_agent_accounts<'a>(store: &'a AuthStore, agent: &AgentId) -> Vec<&'a t
     .collect()
 }
 
-fn effective_main_provider_ids<'a>(cfg: &'a Config, store: &'a AuthStore) -> BTreeSet<&'a str> {
+fn effective_main_provider_ids<'a>(cfg: &'a Gateway, store: &'a AuthStore) -> BTreeSet<&'a str> {
   crate::effective_main_accounts(cfg, store)
     .map(|account| account.provider.as_str())
     .collect()
@@ -516,7 +495,7 @@ fn option_string_set(values: Option<&[String]>) -> Option<BTreeSet<&str>> {
 }
 
 fn materialized_provider_profile_matches_binding(
-  cfg: &Config,
+  cfg: &Gateway,
   agent: &AgentId,
   binding: &AgentConfig,
   mode: RouteMode,
@@ -614,8 +593,8 @@ mod tests {
     account_source: AgentAccountSource,
     default_provider_id: Option<&str>,
     account_ids: &[&str],
-  ) -> Config {
-    let mut cfg = Config::default();
+  ) -> Gateway {
+    let mut cfg = Gateway::default();
     let provider_filter = (account_source != AgentAccountSource::Main || !mode.is_verbatim())
       .then(|| vec![tokn_core::provider::ID_OPENAI.to_string()]);
     let profile_providers = match account_source {
@@ -660,7 +639,7 @@ mod tests {
     cfg
   }
 
-  fn write_synced_opencode_config(path: &Path, cfg: &Config, store: &AuthStore) {
+  fn write_synced_opencode_config(path: &Path, cfg: &Gateway, store: &AuthStore) {
     let binding = cfg.agents.get(AgentId::Opencode.as_str()).unwrap();
     let mode = binding.mode.unwrap_or(RouteMode::Route);
     let rewritten = with_opencode_projection(cfg, store, &AgentId::Opencode, binding, mode, |projection| {
@@ -676,7 +655,7 @@ mod tests {
     std::fs::write(path, serde_json::to_vec_pretty(&json).unwrap()).unwrap();
   }
 
-  fn add_generated_provider_profile(cfg: &mut Config, mode: RouteMode, provider: &str) {
+  fn add_generated_provider_profile(cfg: &mut Gateway, mode: RouteMode, provider: &str) {
     cfg.profiles.insert(
       format!("work-{provider}"),
       tokn_config::ProfileConfig {
@@ -709,6 +688,10 @@ mod tests {
       previous_manifest: None,
       unlinked: false,
       credentials_handoff_complete: true,
+      gateway_profiles: Some(crate::gateway_profiles::GatewayProfiles {
+        path: gateway_config_fragment_path.to_owned(),
+        resources: Default::default(),
+      }),
       agent_config_change: None,
       imported_account_ids: Vec::new(),
       files: vec![crate::manifest::FileBackup {
@@ -735,10 +718,9 @@ mod tests {
   fn active_manifest_account_source_must_match_the_binding() {
     let dir = tempfile::tempdir().unwrap();
     let gateway_config_path = dir.path().join("config.toml");
-    let fragment_path =
-      tokn_config::paths::agent_config_fragment_path(&gateway_config_path, AgentId::Opencode.as_str());
+    std::fs::write(&gateway_config_path, crate::TEST_GATEWAY).unwrap();
 
-    let main_manifest = status_manifest(&fragment_path, AgentAccountSource::Main);
+    let main_manifest = status_manifest(&gateway_config_path, AgentAccountSource::Main);
     assert!(manifest_boundary_matches(
       Some(&main_manifest),
       &gateway_config_path,
@@ -752,7 +734,7 @@ mod tests {
       AgentAccountSource::Agent,
     ));
 
-    let agent_manifest = status_manifest(&fragment_path, AgentAccountSource::Agent);
+    let agent_manifest = status_manifest(&gateway_config_path, AgentAccountSource::Agent);
     assert!(manifest_boundary_matches(
       Some(&agent_manifest),
       &gateway_config_path,
@@ -771,9 +753,8 @@ mod tests {
   fn active_manifest_must_be_complete_and_scoped_to_the_gateway_config() {
     let dir = tempfile::tempdir().unwrap();
     let gateway_config_path = dir.path().join("config.toml");
-    let fragment_path =
-      tokn_config::paths::agent_config_fragment_path(&gateway_config_path, AgentId::Opencode.as_str());
-    let manifest = status_manifest(&fragment_path, AgentAccountSource::Main);
+    std::fs::write(&gateway_config_path, crate::TEST_GATEWAY).unwrap();
+    let manifest = status_manifest(&gateway_config_path, AgentAccountSource::Main);
 
     let incomplete = crate::manifest::MigrationManifest {
       completed: false,
@@ -812,20 +793,24 @@ mod tests {
     let config_path = dir.path().join("config.toml");
     let auth_path = dir.path().join("auth.yaml");
     let home = dir.path().join("home");
+    crate::write_binding(&config_path, "work", "agent");
     std::fs::write(
       &config_path,
-      r#"
-[agents.opencode]
-profile = "work"
-mode = "route"
-sync = true
-
+      format!(
+        r#"{}
 [profiles.work]
-mode = "route"
-agent_id = "opencode"
+route = "work"
+wire_identity = {{ named = "opencode" }}
+account_pool = {{accounts = ["opencode-openai"]}}
+[routes.work]
+kind = "managed"
+provider = {{kind = "any"}}
 providers = ["openai"]
-accounts = ["opencode-openai"]
+model = {{kind = "capability"}}
+operation = "translate_compatible"
 "#,
+        crate::TEST_GATEWAY
+      ),
     )
     .unwrap();
     let opencode_config = home.join(".config/opencode/opencode.jsonc");
@@ -845,7 +830,7 @@ accounts = ["opencode-openai"]
       .insert("import".into(), toml::Value::Table(historical_import));
     store.upsert(historical);
     store.save().unwrap();
-    let cfg = Config::load(Some(&config_path)).unwrap().0;
+    let cfg = Gateway::load(Some(&config_path)).unwrap().0;
     write_synced_opencode_config(&opencode_config, &cfg, &store);
     let raw = std::fs::read_to_string(&opencode_config).unwrap();
     std::fs::write(
@@ -1365,7 +1350,7 @@ accounts = ["opencode-openai"]
     import.insert("ownership".into(), toml::Value::String("gateway".into()));
     account.settings.insert("import".into(), toml::Value::Table(import));
     store.upsert_in_shard(AgentId::CodexCli.as_str(), account).unwrap();
-    let mut cfg = Config::default();
+    let mut cfg = Gateway::default();
     cfg.agents.insert(
       AgentId::CodexCli.as_str().into(),
       AgentConfig {
@@ -1459,7 +1444,7 @@ wire_api = "responses"
     store.upsert(sample_account("main-deepseek", "deepseek"));
 
     let mut managed = config_with_opencode_binding(RouteMode::Route, AgentAccountSource::Main, None, &[]);
-    managed.api_key.enabled = true;
+    managed.requires_client_key = true;
     managed.profiles.get_mut("work").unwrap().providers = Some(vec!["deepseek".into()]);
     managed
       .agents
@@ -1476,7 +1461,7 @@ wire_api = "responses"
 
     let mut passthrough =
       config_with_opencode_binding(RouteMode::Passthrough, AgentAccountSource::Main, Some("deepseek"), &[]);
-    passthrough.api_key.enabled = true;
+    passthrough.requires_client_key = true;
     write_synced_opencode_config(&config_path, &passthrough, &store);
     assert!(!config_points_at_gateway(
       &config_path,
@@ -1512,6 +1497,7 @@ wire_api = "responses"
     let config_path = dir.path().join("config.toml");
     let auth_path = dir.path().join("auth.yaml");
     let home = dir.path().join("home");
+    std::fs::write(&config_path, crate::TEST_GATEWAY).unwrap();
     let status = show_agent(Some(&config_path), Some(&auth_path), Some(&home), AgentId::CodexCli).unwrap();
     assert_eq!(status.agent, AgentId::CodexCli);
     assert!(status.binding.is_none());

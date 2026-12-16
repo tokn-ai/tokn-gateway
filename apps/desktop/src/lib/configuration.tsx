@@ -12,7 +12,6 @@ import type { ConfigDocument, ConfigEdit, GatewayRuntime } from "./types";
 
 type Operation = "reading" | "editing" | "validating" | "saving" | "applying";
 type ApplyState = "idle" | "saved" | "reloaded" | "restart_required";
-const fragment_sections = new Set(["profiles", "agents", "model_scores"]);
 
 function useWorkspace(enabled: boolean, active: boolean) {
   const [document, setDocument] = useState<ConfigDocument>();
@@ -69,20 +68,9 @@ function useWorkspace(enabled: boolean, active: boolean) {
             );
             return !new_section || old_section?.toml !== new_section.toml;
           });
-          if (
-            document.fragment_revision !== loaded.fragment_revision &&
-            Object.keys(drafts).some((id) => fragment_sections.has(id))
-          ) {
+          if (overlap) {
             setError(
-              "A legacy fragment changed and can override your draft. Your edits are still available for comparison.",
-            );
-            return;
-          }
-          if (document.schema !== loaded.schema || overlap) {
-            setError(
-              overlap
-                ? `The saved ${overlap.replaceAll("_", " ")} section changed. Your draft is still available for comparison.`
-                : "The file’s configuration schema changed. Your drafts are still available for comparison.",
+              `The saved ${overlap.replaceAll("_", " ")} section changed. Your draft is still available for comparison.`,
             );
             return;
           }

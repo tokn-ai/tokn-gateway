@@ -1,5 +1,4 @@
 use clap::{Parser, Subcommand};
-use std::path::Path;
 use std::path::PathBuf;
 
 use crate::logging::{self, RunMode};
@@ -13,7 +12,6 @@ mod error;
 mod headers;
 mod history;
 mod import;
-mod lan_bootstrap;
 #[cfg(unix)]
 mod lifecycle;
 mod login;
@@ -27,7 +25,6 @@ mod sessions;
 mod smoke;
 mod update;
 mod usage;
-mod v2_projection;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum OutputFormat {
@@ -125,18 +122,7 @@ impl Cli {
       }) => return lifecycle::stop_frontend(cfg_path.as_deref()).await.map_err(Error::from),
       _ => {}
     }
-    if matches!(&self.cmd, Cmd::Config(args) if args.requires_pristine_startup()) {
-      let Cmd::Config(args) = self.cmd else {
-        unreachable!("the pristine startup predicate only matches config commands")
-      };
-      return config_cmd::run(cfg_path, args).await.map_err(Error::from);
-    }
-    prepare_default_config_home(cfg_path.as_deref())?;
-
-    // Initialize logging *before* dispatching with the schema-aware settings:
-    // legacy [logging] or native-v2 [service.logging]. If
-    // config loading fails we fall back to a stderr-only emergency
-    // subscriber so the resulting error still gets logged sanely.
+    // Configuration errors are reported by the selected command.
     let mode = run_mode_for(&self.cmd);
     let _guard = match config_context::ConfigContext::load(cfg_path.as_deref()) {
       Ok(context) => Some(logging::init(context.logging(), mode)),
@@ -187,20 +173,6 @@ async fn serve_gateway(config: Option<PathBuf>, args: serve::ServeArgs) -> anyho
   .await
 }
 
-fn prepare_default_config_home(cfg_path: Option<&Path>) -> anyhow::Result<()> {
-  if cfg_path.is_some() {
-    return Ok(());
-  }
-  let Some(home) = tokn_core::util::paths::router_home() else {
-    return Ok(());
-  };
-  let report = tokn_router_legacy_config::ensure_latest_home(&home)?;
-  if !report.is_empty() {
-    eprintln!("migrated legacy tokn-router config into {}", home.display());
-  }
-  Ok(())
-}
-
 /// Read-only subcommands keep stdout uncluttered by suppressing
 /// info-level chatter from `tokn_router`. Mutating commands surface
 /// progress at info; the long-running server gets full info logging.
@@ -208,7 +180,8 @@ fn run_mode_for(cmd: &Cmd) -> RunMode {
   use account::AccountCmd;
   use config_cmd::ConfigCmd::*;
   match cmd {
-    Cmd::Serve(_) | Cmd::Proxy(_) => RunMode::Server,
+    Cmd::Serve(_) => RunMode::Server,
+    Cmd::Proxy(_) => RunMode::ReadOnlyCli,
     #[cfg(unix)]
     Cmd::Frontend(_) | Cmd::Worker(_) => RunMode::Server,
     Cmd::Requests(

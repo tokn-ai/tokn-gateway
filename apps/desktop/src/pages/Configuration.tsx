@@ -1,6 +1,5 @@
 import { useEffect, useId, useState } from "react";
 import {
-  Cable,
   Code2,
   Network,
   Server,
@@ -37,41 +36,6 @@ const section_details: Record<
     title: "Service",
     description: "Logging, outbound connections, history, and model refresh.",
     icon: Settings2,
-  },
-  server: {
-    title: "API server",
-    description: "The API address, port, and client access settings.",
-    icon: Network,
-  },
-  proxy: {
-    title: "Outbound proxy",
-    description: "Proxy settings for connections to upstream providers.",
-    icon: Cable,
-  },
-  proxy_mode: {
-    title: "Forward proxy",
-    description: "The listener and connection policy for proxy clients.",
-    icon: Cable,
-  },
-  api_key: {
-    title: "Client authentication",
-    description: "API key requirements for clients of this gateway.",
-    icon: ShieldCheck,
-  },
-  logging: {
-    title: "Logging",
-    description: "Log levels, output format, and destination.",
-    icon: Settings2,
-  },
-  usage: {
-    title: "Usage storage",
-    description: "Files and capture settings for request history.",
-    icon: Server,
-  },
-  db: {
-    title: "Database",
-    description: "Files and capture settings for request history.",
-    icon: Server,
   },
 };
 

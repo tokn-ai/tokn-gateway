@@ -27,8 +27,6 @@ import "./RoutingBrowser.css";
 interface RoutingBrowserProps {
   overview: RoutingOverview;
   query: string;
-  config_path: string;
-  legacy: boolean;
   disabled: boolean;
   selection: RoutingSelection;
   onSelect: (selection: RoutingSelection) => void;
@@ -40,8 +38,6 @@ interface RoutingBrowserProps {
 export function RoutingBrowser({
   overview,
   query,
-  config_path,
-  legacy,
   disabled,
   selection,
   onSelect,
@@ -90,8 +86,8 @@ export function RoutingBrowser({
       <div className="route-map" ref={map}>
         <div className="route-map-columns">
           <span>Profile</span>
-          <span>{legacy ? "Routing mode" : "Route"}</span>
-          <span>{legacy ? "Default provider" : "Target"} &amp; accounts</span>
+          <span>Route</span>
+          <span>Target &amp; accounts</span>
         </div>
         <div className="route-map-paths">
           {groups.map(({ key, paths }) => {
@@ -139,10 +135,8 @@ export function RoutingBrowser({
                 )}
                 <MapNode
                   title={title}
-                  subtitle={
-                    legacy ? "Legacy mode" : shared ? kind + " · Shared" : kind
-                  }
-                  role={legacy ? "Routing mode" : "Route"}
+                  subtitle={shared ? kind + " · Shared" : kind}
+                  role="Route"
                   selected={whole_route}
                   linked={active}
                   icon={Route}
@@ -181,8 +175,6 @@ export function RoutingBrowser({
           key={current.key + tab}
           path={current}
           tab={tab}
-          legacy={legacy}
-          config_path={config_path}
           disabled={disabled}
           onEdit={onEdit}
           onAccounts={onAccounts}
@@ -281,15 +273,13 @@ function MapNode({
 function PathInspector({
   path,
   tab,
-  legacy,
-  config_path,
   disabled,
   onEdit,
   onAccounts,
   onSelect,
 }: Pick<
   RoutingBrowserProps,
-  "legacy" | "config_path" | "disabled" | "onEdit" | "onAccounts" | "onSelect"
+  "disabled" | "onEdit" | "onAccounts" | "onSelect"
 > & {
   path: RoutingPath;
   tab: NonNullable<RoutingSelection["node"]>;
@@ -304,13 +294,7 @@ function PathInspector({
         ? profile?.route_kind
         : item.id;
   const kind =
-    tab === "profile"
-      ? "Profile"
-      : tab === "target"
-        ? "Target"
-        : legacy
-          ? "Routing mode"
-          : "Route";
+    tab === "profile" ? "Profile" : tab === "target" ? "Target" : "Route";
   return (
     <aside className="route-inspector" aria-label="Path details">
       <div className="route-inspector-head">
@@ -327,7 +311,6 @@ function PathInspector({
         ) : (
           <EditSource
             source={item.source}
-            config_path={config_path}
             disabled={disabled}
             onEdit={onEdit}
           />
@@ -405,7 +388,6 @@ function PathInspector({
         {tab === "target" && (
           <EditSource
             source={item.source}
-            config_path={config_path}
             disabled={disabled}
             onEdit={onEdit}
           />
@@ -417,13 +399,11 @@ function PathInspector({
 
 function EditSource({
   source,
-  config_path,
   disabled,
   onEdit,
-}: Pick<RoutingBrowserProps, "config_path" | "disabled" | "onEdit"> & {
+}: Pick<RoutingBrowserProps, "disabled" | "onEdit"> & {
   source: RoutingSource;
 }) {
-  if (source.path !== config_path) return <small>Read-only fragment</small>;
   return (
     <button
       type="button"

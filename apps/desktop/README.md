@@ -84,7 +84,7 @@ The timeline and summary cover the entries loaded so far.
   Select a shared route to see which profiles use it. Choose a profile to
   copy its API address or jump to its source. Inspect model scores or edit
   section-level TOML for defaults, profiles, routes, scores, retries and proxy
-  routing rules. Legacy configurations expose their corresponding sections.
+  routing rules.
 - **Trends** shows counts, reported tokens and request database sizes for
   the last 7 or 30 UTC days including today, plus a 365-day calendar.
   Sizes reflect files currently on disk, including compressed archives and
@@ -143,12 +143,10 @@ Account drafts survive closing the panel, account selection and filtering.
 The list marks each unsaved account. Press Escape or click the backdrop to return
 to the list. Dismissal is disabled during account operations.
 
-The app uses `~/.tokn/router/config.toml` and the normal auth store. It supports both
-legacy and v2 configuration with a fixed loopback API port. It does not migrate
-configuration on launch. Legacy fragments are included in validation and
-revision checks; the editor lists them because their profiles/scores can override
-primary settings. Fragment editing remains in the CLI. Use the CLI to initialize
-a workspace first. Config errors appear in the app.
+The app reads a single v2 `~/.tokn/router/config.toml` and the normal auth
+store. Configure a fixed loopback API port. Use `tokn-gateway config init`
+to initialize a new workspace or [convert an older file](../../README.md#upgrade-an-unversioned-file)
+before opening it. The editor checks the primary file for concurrent changes.
 
 The app starts its bundled gateway with `serve` and reports readiness once the
 worker registers with its frontend and the API passes a health check. Stop and

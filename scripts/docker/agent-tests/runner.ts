@@ -55,7 +55,6 @@ export function gatewayMounts(suite: AgentTestSuite, volume_name: string): strin
     "--mount", `type=volume,src=${volume_name},dst=${state_root}`,
     ...bind(suite.config_file, config_path),
     ...bind(suite.auth_file, `${state_root}/auth.yaml`),
-    ...(suite.config_dir ? bind(suite.config_dir, `${state_root}/config.d`) : []),
     ...(suite.auth_dir ? bind(suite.auth_dir, `${state_root}/auth.d`) : []),
   ];
 }

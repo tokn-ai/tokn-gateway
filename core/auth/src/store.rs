@@ -140,8 +140,7 @@ impl AuthStore {
   /// Load the root `auth.yaml` and sorted `auth.d/*.yaml` fragments.
   ///
   /// `auth_path` overrides the default router auth path. `config_path` is
-  /// accepted for source compatibility but is no longer consulted; callers
-  /// should run `tokn-router-legacy-config` before latest auth loading.
+  /// accepted for source compatibility and is never read.
   pub fn load(auth_path: Option<&Path>, _config_path: Option<&Path>) -> Result<Self> {
     Self::load_from_path(resolve_auth_path(auth_path)?)
   }
@@ -362,12 +361,8 @@ impl AuthStore {
     self.source_paths.values().cloned().collect()
   }
 
-  /// Whether a modern root or shard credential source existed when loaded or
-  /// has since been written by this store.
-  ///
-  /// A present, valid source is authoritative even when it contains no
-  /// accounts. Callers can use this to decide whether legacy embedded
-  /// credentials are eligible for one-time import.
+  /// Whether the root or a shard existed when loaded or has since been
+  /// written by this store. Empty credential files count as persisted sources.
   pub fn has_persisted_sources(&self) -> bool {
     self
       .source_snapshots

@@ -1,26 +1,27 @@
-use super::{fragment_revision, routing, snapshot_revision, RoutingOverview};
+use super::{revision, routing, RoutingOverview};
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, path::Path};
-use tokn_config::{files::ConfigFragments, ConfigSchema};
 use toml_edit::{DocumentMut, Item, Table, Value};
 
 mod fields;
 mod protection;
 
-const ROUTING: &[&str] = &["defaults", "profiles", "model_scores"];
-const V2_ROUTING: &[&str] = &["routes", "retry_policies", "bindings", "connect_rules"];
-const LEGACY_ROUTING: &[&str] = &["pool", "agents", "model_families"];
-const LEGACY_SETTINGS: &[&str] = &["server", "proxy", "proxy_mode", "api_key", "logging"];
-const V2_SETTINGS: &[&str] = &["listeners", "providers", "service"];
+const ROUTING: &[&str] = &[
+  "defaults",
+  "profiles",
+  "model_scores",
+  "routes",
+  "retry_policies",
+  "bindings",
+  "connect_rules",
+];
+const SETTINGS: &[&str] = &["listeners", "providers", "service"];
 
 #[derive(Debug, Serialize)]
 pub struct ConfigDocument {
   pub(crate) config_path: String,
   pub(crate) revision: String,
-  fragment_revision: String,
-  schema: &'static str,
-  overlay_paths: Vec<String>,
   pub(crate) sections: Vec<ConfigSection>,
   pub(crate) overview: Option<RoutingOverview>,
   pub(crate) overview_error: Option<String>,
@@ -52,8 +53,6 @@ pub struct ConfigEdit {
 struct Snapshot {
   contents: String,
   document: DocumentMut,
-  schema: ConfigSchema,
-  fragments: ConfigFragments,
 }
 
 impl Snapshot {
@@ -61,54 +60,30 @@ impl Snapshot {
     let contents =
       std::fs::read_to_string(path).with_context(|| format!("Read configuration at {}", path.display()))?;
     let document = parse_document(&contents, "The saved configuration")?;
-    let schema = tokn_config::detect_edit_config_schema(&document, path)?;
-    let fragments = ConfigFragments::read(path, schema)?;
-    Ok(Self {
-      contents,
-      document,
-      schema,
-      fragments,
-    })
-  }
-
-  fn section_ids(&self, document: &DocumentMut) -> Vec<&'static str> {
-    let mut ids = ROUTING.to_vec();
-    match self.schema {
-      ConfigSchema::V2 => {
-        ids.extend(V2_ROUTING);
-        ids.extend(V2_SETTINGS);
-      }
-      ConfigSchema::Legacy => {
-        ids.extend(LEGACY_ROUTING);
-        ids.extend(LEGACY_SETTINGS);
-        ids.push(if document.contains_key("usage") { "usage" } else { "db" });
-        if document.contains_key("usage") && document.contains_key("db") {
-          ids.push("db");
-        }
-      }
-    }
-    ids
+    tokn_config::validate_edit_schema(&document, path)?;
+    Ok(Self { contents, document })
   }
 
   fn check_revision(&self, expected: &str) -> Result<()> {
     ensure!(
-      snapshot_revision(&self.contents, &self.fragments) == expected,
+      revision(&self.contents) == expected,
       "Configuration changed on disk. Reload it before saving or applying."
     );
     Ok(())
   }
 
-  fn view(&self, path: &Path, contents: &str, document: &DocumentMut) -> ConfigDocument {
-    let (overview, overview_error) = match routing::summarize(path, contents, document, &self.fragments, self.schema) {
+  fn view(path: &Path, contents: &str, document: &DocumentMut) -> ConfigDocument {
+    let (overview, overview_error) = match routing::summarize(path, contents) {
       Ok(mut overview) => {
         protection::redact_overview(&mut overview);
         (Some(overview), None)
       }
       Err(error) => (None, Some(protection::redact_diagnostic(&error.to_string(), document))),
     };
-    let sections = self
-      .section_ids(document)
-      .into_iter()
+    let sections = ROUTING
+      .iter()
+      .chain(SETTINGS)
+      .copied()
       .map(|id| {
         // Take the authored entry from the candidate so new and removed sections
         // are displayed without a second read of the configuration path.
@@ -117,17 +92,7 @@ impl Snapshot {
       .collect();
     ConfigDocument {
       config_path: path.display().to_string(),
-      revision: snapshot_revision(contents, &self.fragments),
-      fragment_revision: fragment_revision(&self.fragments),
-      schema: match self.schema {
-        ConfigSchema::V2 => "v2",
-        ConfigSchema::Legacy => "legacy",
-      },
-      overlay_paths: self
-        .fragments
-        .iter()
-        .map(|(path, _)| path.display().to_string())
-        .collect(),
+      revision: revision(contents),
       sections,
       overview,
       overview_error,
@@ -135,12 +100,11 @@ impl Snapshot {
   }
 
   fn candidate(&self, path: &Path, edits: Vec<ConfigEdit>) -> Result<DocumentMut> {
-    let allowed = self.section_ids(&self.document);
     let mut document = self.document.clone();
     let mut updated = BTreeSet::new();
     for ConfigEdit { section, toml } in edits {
       ensure!(
-        allowed.contains(&section.as_str()),
+        section_area(&section).is_some(),
         "This section is not editable for the configured schema."
       );
       ensure!(
@@ -167,25 +131,15 @@ impl Snapshot {
     }
 
     let contents = document.to_string();
-    match self.schema {
-      ConfigSchema::V2 => {
-        tokn_config::v2::parse_config(&contents, path)
-          .map_err(|error| anyhow!(protection::redact_diagnostic(&error.to_string(), &document)))?;
-      }
-      ConfigSchema::Legacy => {
-        self
-          .fragments
-          .parse_legacy(&contents)
-          .map_err(|error| anyhow!(protection::redact_diagnostic(&error.to_string(), &document)))?;
-      }
-    }
+    tokn_config::v2::parse_config(&contents, path)
+      .map_err(|error| anyhow!(protection::redact_diagnostic(&error.to_string(), &document)))?;
     Ok(document)
   }
 }
 
 pub fn read_workspace(path: &Path) -> Result<ConfigDocument> {
   let snapshot = Snapshot::read(path)?;
-  Ok(snapshot.view(path, &snapshot.contents, &snapshot.document))
+  Ok(Snapshot::view(path, &snapshot.contents, &snapshot.document))
 }
 
 pub(super) fn diagnostic(error: impl std::fmt::Display) -> anyhow::Error {
@@ -209,11 +163,6 @@ pub fn save_workspace(path: &Path, revision: &str, edits: Vec<ConfigEdit>) -> Re
   snapshot.check_revision(revision)?;
   let candidate = snapshot.candidate(path, edits)?;
   let contents = candidate.to_string();
-  let current_fragments = ConfigFragments::read(path, snapshot.schema)?;
-  ensure!(
-    snapshot_revision(&snapshot.contents, &current_fragments) == revision,
-    "Configuration fragments changed during validation. Reload before saving."
-  );
   if contents == snapshot.contents {
     ensure!(
       std::fs::read(path)? == snapshot.contents.as_bytes(),
@@ -222,13 +171,13 @@ pub fn save_workspace(path: &Path, revision: &str, edits: Vec<ConfigEdit>) -> Re
   } else {
     lock.replace_contents_if_unchanged(Some(snapshot.contents.as_bytes()), contents.as_bytes())?;
   }
-  Ok(snapshot.view(path, &contents, &candidate))
+  Ok(Snapshot::view(path, &contents, &candidate))
 }
 
 fn section_area(id: &str) -> Option<ConfigArea> {
-  if ROUTING.contains(&id) || V2_ROUTING.contains(&id) || LEGACY_ROUTING.contains(&id) {
+  if ROUTING.contains(&id) {
     Some(ConfigArea::Routing)
-  } else if V2_SETTINGS.contains(&id) || LEGACY_SETTINGS.contains(&id) || matches!(id, "db" | "usage") {
+  } else if SETTINGS.contains(&id) {
     Some(ConfigArea::Configuration)
   } else {
     None

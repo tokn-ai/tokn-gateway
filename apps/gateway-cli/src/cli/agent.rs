@@ -4,11 +4,10 @@ use anyhow::{bail, Context, Result};
 use clap::{Args, Subcommand};
 use std::path::{Path, PathBuf};
 use tokn_agent_migration::{
-  apply_reconcile, import_accounts, list_agents, plan_reconcile, show_agent_with_config, unlink,
-  unlink_with_legacy_root, AgentProfileLayout, AgentStatus, ImportRequest, ReconcilePlan, ReconcileRequest,
-  UnlinkRequest,
+  apply_reconcile, import_accounts, list_agents, plan_reconcile, show_agent, unlink, unlink_with_legacy_root,
+  AgentProfileLayout, AgentStatus, ImportRequest, ReconcilePlan, ReconcileRequest, UnlinkRequest,
 };
-use tokn_config::{AgentAccountSource, Config, RouteMode};
+use tokn_config::{AgentAccountSource, RouteMode};
 use tokn_core::AgentId;
 
 #[derive(Subcommand, Debug)]
@@ -47,7 +46,8 @@ pub struct AgentLinkArgs {
   pub target: AgentTargetArgs,
   #[arg(long)]
   pub profile: Option<String>,
-  /// Gateway routing mode. Fresh links default to `route`; relinks preserve
+  /// Gateway routing mode (route, fuzzy, exact, switch).
+  /// Fresh links default to `route`. Relinks preserve
   /// their current mode when this option is omitted. `exact` requires an agent
   /// that can encode provider-qualified model IDs (currently OpenCode).
   #[arg(long, value_parser = parse_route_mode)]
@@ -59,8 +59,8 @@ pub struct AgentLinkArgs {
   /// source. Unlink before linking again with a different source.
   #[arg(long)]
   pub use_main_accounts: bool,
-  /// Provider used by a main-account passthrough or switch link. If omitted,
-  /// a prior binding target or `[defaults].default_provider_id` is used.
+  /// Provider used by a main-account switch link. If omitted,
+  /// a prior binding target or the default route's fixed provider is used.
   #[arg(long, requires = "use_main_accounts", conflicts_with = "provider_filters")]
   pub provider: Option<String>,
   /// Limit main-account provider discovery to this provider ID.
@@ -124,10 +124,8 @@ fn list(cfg_path: Option<PathBuf>) -> Result<()> {
 }
 
 fn show(cfg_path: Option<PathBuf>, args: AgentTargetArgs) -> Result<()> {
-  let (cfg, resolved_config_path) = Config::load(cfg_path.as_deref())?;
-  let status = show_agent_with_config(&cfg, &resolved_config_path, None, None, args.agent)?;
-  let displayed_config_path = cfg_path.as_ref().map(|_| resolved_config_path.as_path());
-  print_status(&status, displayed_config_path, cfg.api_key.enabled);
+  let status = show_agent(cfg_path.as_deref(), None, None, args.agent)?;
+  print_status(&status, cfg_path.as_deref());
   Ok(())
 }
 
@@ -247,7 +245,7 @@ fn parse_supported_agent(value: &str) -> Result<AgentId, String> {
 
 fn parse_route_mode(value: &str) -> Result<RouteMode, String> {
   match value.trim() {
-    "passthrough" => Ok(RouteMode::Passthrough),
+    "passthrough" => Err("agent links require an account pool. Use switch for a fixed-provider relay".into()),
     "switch" => Ok(RouteMode::Switch),
     "exact" => Ok(RouteMode::Exact),
     "route" => Ok(RouteMode::Route),
@@ -260,8 +258,9 @@ fn resolve_sync_agents(cfg_path: Option<&std::path::Path>, args: &AgentSyncArgs)
   match (&args.agent, args.all) {
     (Some(agent), false) => Ok(vec![agent.clone()]),
     (None, true) => {
-      let (cfg, resolved_config_path) = Config::load(cfg_path)?;
-      let agent_config = tokn_agent_migration::load_agent_config_with_legacy(&resolved_config_path, &cfg)?;
+      let resolved_config_path = tokn_config::resolve_config_path(cfg_path)?;
+      tokn_config::v2::load_config(&resolved_config_path)?;
+      let agent_config = tokn_agent_migration::load_agent_config(&resolved_config_path)?;
       let mut agents = agent_config
         .agents
         .iter()
@@ -310,7 +309,7 @@ fn print_list_row(status: &AgentStatus) {
   );
 }
 
-fn print_status(status: &AgentStatus, gateway_config_path: Option<&Path>, api_key_enabled: bool) {
+fn print_status(status: &AgentStatus, gateway_config_path: Option<&Path>) {
   println!("agent: {}", status.agent);
   println!("supported: {}", status.supported);
   println!("detected: {}", status.detected);
@@ -365,19 +364,22 @@ fn print_status(status: &AgentStatus, gateway_config_path: Option<&Path>, api_ke
   }
   println!("link_in_sync: {}", status.link_in_sync);
   if status.binding.is_some() && !status.link_in_sync {
-    println!("{}", drift_hint(&status.agent, gateway_config_path, api_key_enabled));
+    println!(
+      "{}",
+      drift_hint(&status.agent, gateway_config_path, status.requires_client_key)
+    );
   }
 }
 
-fn drift_hint(agent: &AgentId, gateway_config_path: Option<&Path>, api_key_enabled: bool) -> String {
-  if api_key_enabled {
+fn drift_hint(agent: &AgentId, gateway_config_path: Option<&Path>, requires_client_key: bool) -> String {
+  if requires_client_key {
     return match gateway_config_path {
       Some(path) => format!(
-        "hint: disable `[api_key].enabled` in {} before syncing; generated agent client keys are not supported yet",
+        "hint: use a dedicated loopback llm_api listener with client_auth = 'none' in {} before syncing. Agent links cannot provision local client keys yet",
         path.display()
       ),
       None => {
-        "hint: disable `[api_key].enabled` before syncing; generated agent client keys are not supported yet".into()
+        "hint: use a dedicated loopback llm_api listener with client_auth = 'none' before syncing. Agent links cannot provision local client keys yet".into()
       }
     };
   }
@@ -402,14 +404,7 @@ fn print_plan(kind: &str, plan: &ReconcilePlan) {
   }
   println!("target_base_url: {}", plan.target_base_url);
   println!("agent_config: {}", plan.agent_config_path.display());
-  if plan.migrates_legacy_agent_config {
-    println!("migration: move legacy [agents.*] state to agent.yaml");
-  }
   println!("gateway_config: {}", plan.gateway_config_path.display());
-  println!(
-    "gateway_config_fragment: {}",
-    plan.gateway_config_fragment_path.display()
-  );
   if let Some(auth_shard) = &plan.gateway_auth_shard_path {
     println!("gateway_auth_root: unchanged");
     println!("gateway_auth_fragment: {}", auth_shard.display());
@@ -586,16 +581,17 @@ mod tests {
   }
 
   #[test]
-  fn sync_all_reads_agent_yaml_instead_of_stale_legacy_bindings() {
+  fn sync_all_reads_agent_yaml_next_to_native_v2() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
     std::fs::write(
       &path,
-      r#"[server]
-port = 4141
-
-[agents.opencode]
-sync = true
+      r#"schema_version = 2
+[defaults]
+[listeners.api]
+kind = "llm_api"
+bind = "127.0.0.1:4141"
+client_auth = "none"
 "#,
     )
     .unwrap();
@@ -721,14 +717,14 @@ agents:
   }
 
   #[test]
-  fn drift_hint_explains_when_api_key_enforcement_blocks_sync() {
+  fn drift_hint_explains_when_local_keys_block_sync() {
     assert_eq!(
       drift_hint(
         &AgentId::Opencode,
         Some(Path::new("/tmp/router/config.toml")),
         true
       ),
-      "hint: disable `[api_key].enabled` in /tmp/router/config.toml before syncing; generated agent client keys are not supported yet"
+      "hint: use a dedicated loopback llm_api listener with client_auth = 'none' in /tmp/router/config.toml before syncing. Agent links cannot provision local client keys yet"
     );
   }
 

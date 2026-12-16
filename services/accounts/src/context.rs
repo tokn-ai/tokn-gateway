@@ -1,47 +1,36 @@
-use crate::auth_registry::{known_providers, provider_auth_for, provider_descriptor_for};
+use crate::auth_registry::provider_descriptor_for;
 use anyhow::{anyhow, bail, Result};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use tokn_auth::ProviderAuth;
-use tokn_config::SchemaConfig;
+use tokn_config::v2::CompiledConfig;
 use tokn_core::account::AccountConfig;
 use tokn_core::provider::official_provider_preset;
 use tokn_policy::{AccountPoolPlan, GatewayPlan, ProviderSelector, RelayDestination, RoutePlan};
 
-/// Schema-aware configuration details needed by CLI startup and account commands.
-///
-/// This intentionally does not expose either complete schema. These callers
-/// only need logging, the auth store location, outbound HTTP policy,
-/// configured-provider mapping, and read-only account selection views.
+/// Gateway configuration used for account management and onboarding.
 pub struct ConfigContext {
-  source: SchemaConfig,
+  path: PathBuf,
+  config: CompiledConfig,
 }
 
 impl ConfigContext {
-  pub fn from_v2(path: PathBuf, config: tokn_config::v2::CompiledConfig) -> Self {
-    Self {
-      source: SchemaConfig::V2 {
-        config: Box::new(config),
-        path,
-      },
-    }
+  pub fn from_v2(path: PathBuf, config: CompiledConfig) -> Self {
+    Self { path, config }
   }
 
   pub fn load(explicit_path: Option<&Path>) -> Result<Self> {
-    Ok(Self {
-      source: tokn_config::load_config(explicit_path)?,
-    })
+    let path = tokn_config::resolve_config_path(explicit_path)?;
+    let config = tokn_config::v2::load_config(&path)?;
+    Ok(Self { path, config })
   }
 
   pub fn path(&self) -> &Path {
-    self.source.path()
+    &self.path
   }
 
   pub fn logging(&self) -> &tokn_config::LoggingConfig {
-    match &self.source {
-      SchemaConfig::Legacy(loaded) => &loaded.config.logging,
-      SchemaConfig::V2 { config, .. } => config.service().logging(),
-    }
+    self.config.service().logging()
   }
 
   pub fn build_http_client(&self, no_proxy: bool) -> Result<reqwest::Client> {
@@ -52,53 +41,44 @@ impl ConfigContext {
     if no_proxy {
       tokn_core::util::http::HttpClientOptions::default()
     } else {
-      match &self.source {
-        SchemaConfig::Legacy(loaded) => loaded.config.proxy.to_http_options(),
-        SchemaConfig::V2 { config, .. } => config.service().outbound().to_http_client_options(),
-      }
+      self.config.service().outbound().to_http_client_options()
     }
   }
 
   /// Provider ids available for onboarding. Disabled v2 presets are omitted.
   pub fn provider_ids(&self) -> Vec<String> {
-    match &self.source {
-      SchemaConfig::Legacy(_) => known_providers().into_iter().map(str::to_string).collect(),
-      SchemaConfig::V2 { config, .. } => config
-        .gateway()
-        .providers()
-        .iter()
-        .filter_map(|(provider_id, provider)| {
-          provider_descriptor_for(provider_id.as_str(), provider.driver().as_str())
-            .and_then(|descriptor| descriptor.provider_auth())
-            .map(|_| provider_id.to_string())
-        })
-        .collect(),
-    }
+    self
+      .config
+      .gateway()
+      .providers()
+      .iter()
+      .filter_map(|(provider_id, provider)| {
+        provider_descriptor_for(provider_id.as_str(), provider.driver().as_str())
+          .and_then(|descriptor| descriptor.provider_auth())
+          .map(|_| provider_id.to_string())
+      })
+      .collect()
   }
 
   /// Resolve an enabled provider for onboarding a new account.
   pub fn resolve_provider(&self, provider_id: &str) -> Result<ResolvedProviderAuth> {
-    match &self.source {
-      SchemaConfig::Legacy(_) => ResolvedProviderAuth::legacy(provider_id),
-      SchemaConfig::V2 { config, .. } => {
-        let Some((_, provider)) = config
-          .gateway()
-          .providers()
-          .iter()
-          .find(|(id, _)| id.as_str() == provider_id)
-        else {
-          bail!(
-            "provider '{provider_id}' is not enabled by the v2 config. Try one of: {}",
-            self.provider_ids().join(" | ")
-          );
-        };
-        ResolvedProviderAuth::v2(
-          provider_id,
-          provider.driver().as_str(),
-          provider.base_url().map(str::to_string),
-        )
-      }
-    }
+    let Some((_, provider)) = self
+      .config
+      .gateway()
+      .providers()
+      .iter()
+      .find(|(id, _)| id.as_str() == provider_id)
+    else {
+      bail!(
+        "provider '{provider_id}' is not enabled by the v2 config. Try one of: {}",
+        self.provider_ids().join(" | ")
+      );
+    };
+    ResolvedProviderAuth::v2(
+      provider_id,
+      provider.driver().as_str(),
+      provider.base_url().map(str::to_string),
+    )
   }
 
   /// Resolve the provider attached to an existing stored account. An
@@ -108,15 +88,12 @@ impl ConfigContext {
   pub fn resolve_account_provider(&self, account: &AccountConfig) -> Result<ResolvedProviderAuth> {
     match self.resolve_provider(&account.provider) {
       Ok(provider) => Ok(provider),
-      Err(error) => match &self.source {
-        SchemaConfig::V2 { .. } => {
-          let Some(preset) = official_provider_preset(&account.provider) else {
-            return Err(error);
-          };
-          ResolvedProviderAuth::v2(&account.provider, preset.driver, account.base_url.clone())
-        }
-        SchemaConfig::Legacy(_) => Err(error),
-      },
+      Err(error) => {
+        let Some(preset) = official_provider_preset(&account.provider) else {
+          return Err(error);
+        };
+        ResolvedProviderAuth::v2(&account.provider, preset.driver, account.base_url.clone())
+      }
     }
   }
 
@@ -129,38 +106,14 @@ impl ConfigContext {
       bail!("`--pool` and `--profile` are mutually exclusive");
     }
 
-    match (&self.source, pool, profile) {
-      (_, None, None) => Ok(None),
-      (SchemaConfig::Legacy(_), Some(_), None) => {
-        bail!("`--pool` requires a schema_version = 2 configuration")
-      }
-      (SchemaConfig::Legacy(loaded), None, Some(profile_id)) => {
-        let config = &loaded.config;
-        let profile = config
-          .profiles
-          .get(profile_id)
-          .ok_or_else(|| anyhow!("unknown profile '{profile_id}'"))?;
-        Ok(Some(AccountView {
-          description: format!("profile '{profile_id}'"),
-          accounts: profile
-            .accounts
-            .clone()
-            .or_else(|| config.defaults.accounts.clone())
-            .map(|accounts| accounts.into_iter().collect()),
-          providers: profile
-            .providers
-            .clone()
-            .or_else(|| config.defaults.providers.clone())
-            .map(|providers| providers.into_iter().collect()),
-        }))
-      }
-      (SchemaConfig::V2 { config, .. }, Some(pool_id), None) => {
-        let gateway = config.gateway();
+    let gateway = self.config.gateway();
+    match (pool, profile) {
+      (None, None) => Ok(None),
+      (Some(pool_id), None) => {
         let (canonical_id, pool) = find_pool(gateway, pool_id)?;
         Ok(Some(v2_account_view(gateway, pool, format!("pool '{canonical_id}'"))))
       }
-      (SchemaConfig::V2 { config, .. }, None, Some(profile_id)) => {
-        let gateway = config.gateway();
+      (None, Some(profile_id)) => {
         let (canonical_profile_id, profile) = gateway
           .profiles()
           .iter()
@@ -270,18 +223,13 @@ pub struct ResolvedProviderAuth {
   provider_id: String,
   auth: &'static dyn ProviderAuth,
   base_url: Option<String>,
-  provider_owns_base_url: bool,
 }
 
 impl ResolvedProviderAuth {
-  pub fn legacy(provider_id: &str) -> Result<Self> {
-    let auth = provider_auth_for(provider_id).ok_or_else(|| anyhow!("unknown provider '{provider_id}'"))?;
-    Ok(Self {
-      provider_id: provider_id.to_string(),
-      auth,
-      base_url: auth.default_base_url().map(str::to_string),
-      provider_owns_base_url: false,
-    })
+  /// Resolve a built-in preset when onboarding without a configured provider.
+  pub fn preset(provider_id: &str) -> Result<Self> {
+    let preset = official_provider_preset(provider_id).ok_or_else(|| anyhow!("unknown provider '{provider_id}'"))?;
+    Self::v2(provider_id, preset.driver, None)
   }
 
   fn v2(provider_id: &str, driver_id: &str, configured_base_url: Option<String>) -> Result<Self> {
@@ -294,7 +242,6 @@ impl ResolvedProviderAuth {
       provider_id: provider_id.to_string(),
       auth,
       base_url: Some(configured_base_url.unwrap_or_else(|| descriptor.base_url.to_string())),
-      provider_owns_base_url: true,
     })
   }
 
@@ -308,9 +255,7 @@ impl ResolvedProviderAuth {
 
   fn prepare_for_auth(&self, account: &mut AccountConfig) {
     account.provider = self.auth.id().to_string();
-    if self.provider_owns_base_url || account.base_url.is_none() {
-      account.base_url.clone_from(&self.base_url);
-    }
+    account.base_url.clone_from(&self.base_url);
   }
 
   pub fn account_for_auth(&self, account: &AccountConfig) -> AccountConfig {
@@ -323,9 +268,7 @@ impl ResolvedProviderAuth {
   /// provider config remains the sole owner of the destination URL.
   pub fn finish_account(&self, account: &mut AccountConfig) {
     account.provider.clone_from(&self.provider_id);
-    if self.provider_owns_base_url {
-      account.base_url = None;
-    }
+    account.base_url = None;
   }
 }
 
@@ -335,7 +278,7 @@ mod tests {
   use tokn_core::account::{AccountTier, AuthType};
 
   #[test]
-  fn logging_settings_load_identically_from_both_schemas() {
+  fn logging_settings_load_from_service() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("config.toml");
     let expected = tokn_config::LoggingConfig {
@@ -347,19 +290,15 @@ mod tests {
       include_spans: true,
     };
     let settings = toml::to_string(&expected).unwrap();
-    for prefix in [
-      "[logging]",
-      r#"schema_version = 2
+    let prefix = r#"schema_version = 2
 [listeners.local]
 kind = "llm_api"
 bind = "127.0.0.1:4141"
 client_auth = "none"
-[service.logging]"#,
-    ] {
-      std::fs::write(&path, format!("{prefix}\n{settings}")).unwrap();
-      let context = ConfigContext::load(Some(&path)).unwrap();
-      assert_eq!(context.logging(), &expected);
-    }
+[service.logging]"#;
+    std::fs::write(&path, format!("{prefix}\n{settings}")).unwrap();
+    let context = ConfigContext::load(Some(&path)).unwrap();
+    assert_eq!(context.logging(), &expected);
   }
 
   fn account(provider: &str, base_url: Option<&str>) -> AccountConfig {
@@ -466,30 +405,12 @@ enable = false
   }
 
   #[test]
-  fn legacy_auth_preserves_an_account_level_base_url() {
-    let provider = ResolvedProviderAuth::legacy("openai").unwrap();
-    let stored = account("openai", Some("https://legacy.example.test/v1"));
-
-    let mut auth_account = provider.account_for_auth(&stored);
-    assert_eq!(auth_account.base_url.as_deref(), Some("https://legacy.example.test/v1"));
-    provider.finish_account(&mut auth_account);
-    assert_eq!(auth_account.provider, "openai");
-    assert_eq!(auth_account.base_url.as_deref(), Some("https://legacy.example.test/v1"));
-  }
-
-  #[test]
-  fn legacy_context_uses_defaults_and_rejects_unknown_account_providers() {
+  fn onboarding_rejects_unversioned_configuration() {
     let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("missing-config.toml");
-    let context = ConfigContext::load(Some(&path)).unwrap();
-
-    assert_eq!(context.path(), path);
-    assert!(context.http_client_options(false).url.is_none());
-    assert!(context.provider_ids().contains(&"openai".to_string()));
-    assert_eq!(context.resolve_provider("openai").unwrap().auth().id(), "openai");
-
-    let unknown = account("missing", None);
-    assert!(context.resolve_account_provider(&unknown).is_err());
+    let path = directory.path().join("config.toml");
+    std::fs::write(&path, "[defaults]").unwrap();
+    let err = ConfigContext::load(Some(&path)).err().unwrap();
+    assert!(err.to_string().contains("schema_version = 2"));
   }
 
   #[test]
@@ -589,43 +510,5 @@ base_url = "https://llm.example.test/v1"
     assert!(context
       .resolve_account_view(Some("profile.coding"), Some("coding"))
       .is_err());
-  }
-
-  #[test]
-  fn legacy_profile_account_view_applies_inherited_filters() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("config.toml");
-    std::fs::write(
-      &path,
-      r#"
-[defaults]
-providers = ["openai"]
-accounts = ["default"]
-
-[profiles.batch]
-accounts = ["batch"]
-"#,
-    )
-    .unwrap();
-    let context = ConfigContext::load(Some(&path)).unwrap();
-    let selected = AccountConfig {
-      id: "batch".into(),
-      ..account("openai", None)
-    };
-    let wrong_account = AccountConfig {
-      id: "default".into(),
-      ..account("openai", None)
-    };
-    let wrong_provider = AccountConfig {
-      id: "batch".into(),
-      ..account("zai", None)
-    };
-
-    let profile = context.resolve_account_view(None, Some("batch")).unwrap().unwrap();
-    assert_eq!(profile.description(), "profile 'batch'");
-    assert!(profile.contains(&selected));
-    assert!(!profile.contains(&wrong_account));
-    assert!(!profile.contains(&wrong_provider));
-    assert!(context.resolve_account_view(Some("primary"), None).is_err());
   }
 }

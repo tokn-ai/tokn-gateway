@@ -50,7 +50,7 @@ openai = 10
   assert_eq!(overview.routes.len(), 1);
   let profile = &overview.profiles[0];
   assert_eq!(profile.id, "default");
-  assert_eq!(profile.route_id.as_deref(), Some("default"));
+  assert_eq!(profile.route_id, "default");
   assert_eq!(profile.api_path.as_deref(), Some("/v1"));
   assert_eq!(profile.source.section, "defaults");
   assert!(profile.source.generated);
@@ -153,78 +153,6 @@ base_url = "https://api.example.test/v1"
 }
 
 #[test]
-fn legacy_overlays_override_profiles_and_scores_with_real_source_paths() {
-  let directory = tempfile::tempdir().unwrap();
-  let path = directory.path().join("work.toml");
-  std::fs::write(
-    &path,
-    r#"[defaults]
-providers = ["openai"]
-accounts = ["default-account"]
-[profiles.coding]
-agent_id = "codex-cli"
-mode = "exact"
-accounts = ["primary-account"]
-[model_scores."gpt-*"]
-openai = 1
-deepseek = -4
-[copilot]
-api_key = "never-expose-this-credential"
-"#,
-  )
-  .unwrap();
-  let fragments = directory.path().join("work.d");
-  std::fs::create_dir(&fragments).unwrap();
-  let fragment = fragments.join("codex-cli.toml");
-  std::fs::write(
-    &fragment,
-    r#"[profiles.coding]
-agent_id = "codex-cli"
-mode = "fuzzy"
-accounts = ["fragment-account"]
-[model_scores."gpt-*"]
-openai = 7
-codex = 5
-[model_scores."claude-*"]
-openai = 2
-"#,
-  )
-  .unwrap();
-  let trailing_fragment = fragments.join("scores.toml");
-  std::fs::write(&trailing_fragment, "[model_scores.\"gpt-*\"]\nopenai = 12\n").unwrap();
-  let document = read_workspace(&path).unwrap();
-  assert!(document.overview_error.is_none(), "{:?}", document.overview_error);
-  let overview = document.overview.unwrap();
-  assert!(overview.routes.is_empty());
-  assert_eq!(overview.model_scores.len(), 2);
-  let rule = overview
-    .model_scores
-    .iter()
-    .find(|rule| rule.pattern == "gpt-*")
-    .unwrap();
-  for (provider, value, source) in [
-    ("openai", 12, &trailing_fragment),
-    ("deepseek", -4, &path),
-    ("codex", 5, &fragment),
-  ] {
-    let score = rule.scores.iter().find(|score| score.provider == provider).unwrap();
-    assert_eq!(score.score, value);
-    assert_eq!(score.source.path, source.display().to_string());
-  }
-  let profile = overview.profiles.iter().find(|profile| profile.id == "coding").unwrap();
-  assert_eq!(profile.route_kind, "fuzzy");
-  assert_eq!(profile.source.path, fragment.display().to_string());
-  assert_eq!(profile.source.section, "profiles.coding");
-  assert!(!profile.source.generated);
-  assert_eq!(value(&profile.fields, "Account selection"), "fragment-account");
-  assert_eq!(value(&profile.fields, "Provider restrictions"), "openai");
-  assert_eq!(profile.api_path.as_deref(), Some("/coding/v1"));
-  assert!(!serde_json::to_string(&overview)
-    .unwrap()
-    .contains("never-expose-this-credential"));
-}
-
-#[test]
 fn invalid_semantics_do_not_hide_the_editor_or_change_its_file() {
   let directory = tempfile::tempdir().unwrap();
   let path = directory.path().join("config.toml");
@@ -241,124 +169,20 @@ fn invalid_semantics_do_not_hide_the_editor_or_change_its_file() {
 fn overview_uses_captured_bytes_when_live_files_change() {
   let directory = tempfile::tempdir().unwrap();
   let path = directory.path().join("config.toml");
-  let contents = "[defaults]\naccounts = ['captured-account']\n";
-  let overlay_path = directory.path().join("config.d/codex-cli.toml");
-  std::fs::create_dir(overlay_path.parent().unwrap()).unwrap();
-  std::fs::write(
-    &overlay_path,
-    "[profiles.coding]\nagent_id = 'codex-cli'\naccounts = ['captured-profile']\n",
-  )
-  .unwrap();
-  let fragments = ConfigFragments::read(&path, ConfigSchema::Legacy).unwrap();
-  std::fs::write(&path, "this is not the captured configuration").unwrap();
-  std::fs::write(&overlay_path, "this is not the captured fragment").unwrap();
-  let document: DocumentMut = contents.parse().unwrap();
-  let overview = summarize(&path, contents, &document, &fragments, ConfigSchema::Legacy).unwrap();
+  let contents = r#"schema_version = 2
+[listeners.local]
+kind = "llm_api"
+bind = "127.0.0.1:4141"
+client_auth = "none"
+[defaults.account_pool]
+accounts = ["captured-account"]
+"#;
+  std::fs::write(&path, "this is not the captured file").unwrap();
+  let overview = summarize(&path, contents).unwrap();
   assert_eq!(
     value(&overview.profiles[0].fields, "Account selection"),
     "captured-account"
   );
-  let profile = overview.profiles.iter().find(|profile| profile.id == "coding").unwrap();
-  assert_eq!(value(&profile.fields, "Account selection"), "captured-profile");
-  assert_eq!(profile.source.path, overlay_path.display().to_string());
-}
-
-#[test]
-fn legacy_modes_and_model_families_follow_runtime_inheritance() {
-  let document = read(
-    r#"[server]
-route_mode = "switch"
-[defaults]
-default_provider_id = "openai"
-[[model_families]]
-name = "coding"
-members = ["gpt-5"]
-[profiles.work]
-"#,
-  );
-  assert!(document.overview_error.is_none());
-  let overview = document.overview.unwrap();
-  let work = overview.profiles.iter().find(|profile| profile.id == "work").unwrap();
-  assert_eq!(work.route_kind, "switch");
-  assert_eq!(value(&work.fields, "Default provider"), "openai");
-  assert_eq!(value(&work.fields, "Model families"), "coding: gpt-5");
-}
-
-#[test]
-fn legacy_defaults_and_a_named_default_profile_have_distinct_sources() {
-  let document = read("[profiles.default]\n");
-  let overview = document.overview.unwrap();
-  assert_eq!(overview.profiles.len(), 2);
-  assert_eq!(overview.profiles[0].id, "default");
-  assert_eq!(overview.profiles[1].id, "default");
-  assert_eq!(overview.profiles[0].source.section, "defaults");
-  assert_eq!(overview.profiles[1].source.section, "profiles.default");
-  assert_eq!(overview.profiles[0].api_path.as_deref(), Some("/v1"));
-  assert_eq!(overview.profiles[1].api_path.as_deref(), Some("/default/v1"));
-}
-
-#[test]
-fn invalid_legacy_overlay_keeps_the_primary_editor_available() {
-  let directory = tempfile::tempdir().unwrap();
-  let path = directory.path().join("config.toml");
-  let contents = "[defaults]\naccounts = ['primary-account']\n";
-  std::fs::write(&path, contents).unwrap();
-  let fragments = directory.path().join("config.d");
-  std::fs::create_dir(&fragments).unwrap();
-  let fragment = fragments.join("codex-cli.toml");
-  std::fs::write(&fragment, "[profiles.coding]\nmode = 'exact'\n").unwrap();
-  let document = read_workspace(&path).unwrap();
-  assert!(document.overview.is_none());
-  let error = document.overview_error.as_deref().unwrap();
-  assert!(error.contains(&fragment.display().to_string()));
-  assert!(error.contains("agent_id"));
-  assert!(section_toml(&document, "defaults").contains("primary-account"));
-  assert_eq!(std::fs::read_to_string(&path).unwrap(), contents);
-}
-
-#[test]
-fn malformed_fragment_errors_hide_source_lines_on_read_and_save() {
-  let directory = tempfile::tempdir().unwrap();
-  let path = directory.path().join("config.toml");
-  let primary = "[defaults]\naccounts = ['primary-account']\n";
-  std::fs::write(&path, primary).unwrap();
-  let fragments = directory.path().join("config.d");
-  std::fs::create_dir(&fragments).unwrap();
-  let fragment = fragments.join("scores.toml");
-  std::fs::write(&fragment, "key = 'private-fragment-value' invalid\n").unwrap();
-
-  let document = read_workspace(&path).unwrap();
-  let read_error = document.overview_error.expect("malformed fragment");
-  let save_error = save_workspace(
-    &path,
-    &document.revision,
-    vec![ConfigEdit {
-      section: "defaults".into(),
-      toml: "[defaults]\naccounts = ['changed']\n".into(),
-    }],
-  )
-  .expect_err("malformed fragment must block saves");
-  for error in [read_error, format!("{save_error:#}")] {
-    assert!(error.contains(&fragment.display().to_string()));
-    assert!(!error.contains("private-fragment-value"));
-  }
-  assert_eq!(std::fs::read_to_string(path).unwrap(), primary);
-}
-
-#[test]
-fn legacy_profile_api_mounts_escape_reserved_bytes_like_the_runtime() {
-  let document = read("[profiles.'team blue']\n[profiles.'a%2Fb']\n[profiles.'研究']\n");
-  let overview = document.overview.unwrap();
-  for (id, expected) in [
-    ("team blue", "/team%20blue/v1"),
-    ("a%2Fb", "/a%252Fb/v1"),
-    ("研究", "/%E7%A0%94%E7%A9%B6/v1"),
-  ] {
-    let profile = overview.profiles.iter().find(|profile| profile.id == id).unwrap();
-    assert_eq!(profile.api_path.as_deref(), Some(expected));
-  }
-  assert!(legacy_api_path(".").is_err());
-  assert!(legacy_api_path("..").is_err());
 }
 
 #[test]
@@ -423,7 +247,7 @@ operation = "translate_compatible"
   assert_eq!(overview.routes[0].id, "second");
   assert_eq!(overview.routes[0].target, "deepseek");
   assert_eq!(overview.routes[0].used_by, ["work"]);
-  assert_eq!(overview.profiles[0].route_id.as_deref(), Some("second"));
+  assert_eq!(overview.profiles[0].route_id, "second");
   assert_eq!(value(&overview.profiles[0].fields, "Account selection"), "after");
   let persisted = std::fs::read_to_string(&path).unwrap();
   assert!(persisted.contains("# Keep listener and service settings intact."));

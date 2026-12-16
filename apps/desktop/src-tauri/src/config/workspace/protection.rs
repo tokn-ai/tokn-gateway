@@ -231,7 +231,7 @@ pub(super) fn redact_overview(overview: &mut RoutingOverview) {
   for profile in &mut overview.profiles {
     profile.id = redact_urls(&profile.id);
     profile.api_path = profile.api_path.as_deref().map(redact_urls);
-    profile.route_id = profile.route_id.as_deref().map(redact_urls);
+    profile.route_id = redact_urls(&profile.route_id);
     for field in &mut profile.fields {
       field.value = redact_urls(&field.value);
     }

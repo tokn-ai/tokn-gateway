@@ -89,39 +89,8 @@ assert.deepEqual(
   [shared.paths[0]],
 );
 
-const named: RoutingProfileSummary = {
-  ...profile("default", "Atlas"),
-  route_id: null,
-  route_kind: "switch",
-  fields: [{ label: "Default provider", value: "example" }],
-};
-const legacy: RoutingOverview = {
-  ...overview,
-  profiles: [
-    {
-      ...named,
-      api_path: "/v1",
-      source: { ...named.source, section: "defaults", generated: true },
-    },
-    named,
-  ],
-  routes: [],
-};
-const legacy_groups = routingGroups(legacy, "");
-assert.equal(legacy_groups.length, 2);
-const legacy_paths = legacy_groups.flatMap((g) => g.paths);
-assert.equal(legacy_paths[0].target, "example");
-assert.equal(legacy_paths[0].route, undefined);
-assert.equal(selectedPath(legacy_paths, { profile_id: "default" }), undefined);
-assert.equal(
-  selectedPath(legacy_paths, {
-    profile_id: "default",
-    profile_section: "defaults",
-  }),
-  legacy_paths[0],
-);
-assert.equal(
-  selectedPath(legacy_paths, selectionFor(legacy_paths[1], "profile")),
-  legacy_paths[1],
-);
+const missing = routingGroups({ ...overview, routes: [] }, "");
+assert.equal(missing.length, 2);
+assert.equal(missing[0].paths[0].target, "Route unavailable");
+assert.equal(missing[0].paths[0].route, undefined);
 console.log("Routing map tests passed");

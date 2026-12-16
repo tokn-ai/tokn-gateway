@@ -1,58 +1,58 @@
-use std::{fs, io::ErrorKind};
-use tokn_config::{
-  error::Error,
-  files::{fragment_paths, ConfigFragments},
-  paths::config_fragment_dir,
-  ConfigSchema,
-};
+#![cfg(feature = "std")]
+
+use std::fs;
+use tokn_config::{edit_primary_in_place, load_config, v2};
+
+const CONFIG: &str = r#"
+schema_version = 2
+[defaults]
+[listeners.api]
+kind = "llm_api"
+bind = "127.0.0.1:4141"
+client_auth = "none"
+"#;
 
 #[test]
-fn source_lookup_and_merged_scores_use_the_same_ordered_files() {
+fn gateway_and_sdk_require_v2_before_reading_overlays_or_credentials() {
   let dir = tempfile::tempdir().unwrap();
-  let primary = dir.path().join("work.toml");
-  let fragments = config_fragment_dir(&primary);
-  fs::create_dir(&fragments).unwrap();
-  let first = fragments.join("a.toml");
-  let last = fragments.join("z.toml");
-  fs::write(&last, "[model_scores.'gpt-*']\nopenai = 30\n").unwrap();
-  fs::write(&first, "[model_scores.'gpt-*']\nopenai = 10\ndeepseek = 20\n").unwrap();
-  fs::create_dir(fragments.join("ignored.toml")).unwrap();
-  fs::write(fragments.join("notes.txt"), "not TOML").unwrap();
-
-  let files = ConfigFragments::read(&primary, ConfigSchema::Legacy).unwrap();
-  fs::remove_file(&last).unwrap();
-  let snapshot = files.parse_legacy("[profiles.local]\nmode = 'route'").unwrap();
-  let scores = &snapshot.config.model_scores["gpt-*"];
-  assert_eq!(scores["openai"], 30);
-  assert_eq!(scores["deepseek"], 20);
-  assert_eq!(snapshot.fragment_source("model_scores", "gpt-*"), Some(first.as_path()));
-  assert_eq!(snapshot.fragment_source("profiles", "local"), None);
-  assert_eq!(fragment_paths(&primary).unwrap(), vec![first]);
+  let path = dir.path().join("config.toml");
+  fs::create_dir(dir.path().join("config.d")).unwrap();
+  fs::write(dir.path().join("config.d/invalid.toml"), [0xff]).unwrap();
+  for input in ["", "[server]\nport=4141", "[[accounts]]\nprovider='openai'\nid='one'"] {
+    fs::write(&path, input).unwrap();
+    for error in [
+      load_config(Some(&path)).unwrap_err().to_string(),
+      v2::load_execution_config(&path).unwrap_err().to_string(),
+      edit_primary_in_place(&path, |_| panic!("unversioned input reached the editor"))
+        .unwrap_err()
+        .to_string(),
+    ] {
+      assert!(error.contains("schema_version = 2"), "{error}");
+      assert!(error.contains("migrate-v2"), "{error}");
+    }
+    assert_eq!(fs::read_to_string(&path).unwrap(), input);
+    assert!(!dir.path().join("auth.yaml").exists());
+  }
 }
 
 #[test]
-fn invalid_fragment_bytes_are_captured_and_reported_at_the_original_path() {
+fn only_the_primary_v2_document_contributes_to_gateway_and_sdk_settings() {
   let dir = tempfile::tempdir().unwrap();
-  let primary = dir.path().join("work.toml");
-  let fragments = config_fragment_dir(&primary);
-  fs::create_dir(&fragments).unwrap();
-  let path = fragments.join("invalid.toml");
-  fs::write(&path, [0xff]).unwrap();
-
-  let files = ConfigFragments::read(&primary, ConfigSchema::Legacy).unwrap();
-  fs::remove_file(&path).unwrap();
-  assert_eq!(files.iter().next(), Some((path.as_path(), &[0xff][..])));
-  assert!(matches!(
-    files.parse_legacy(""),
-    Err(Error::Read { path: source_path, source }) if source_path == path && source.kind() == ErrorKind::InvalidData
-  ));
+  let path = dir.path().join("work.toml");
+  fs::write(dir.path().join("work.d"), "a file where a directory would be").unwrap();
+  fs::write(&path, CONFIG).unwrap();
+  let gateway = load_config(Some(&path)).unwrap();
+  let execution = v2::load_execution_config(&path).unwrap();
+  assert_eq!(gateway.gateway().profiles().len(), 1);
+  assert_eq!(execution.into_parts().0.profiles().len(), 1);
+  assert_eq!(fs::read_to_string(path).unwrap(), CONFIG);
 }
 
 #[test]
-fn v2_skips_even_an_unreadable_fragment_directory() {
+fn missing_file_never_starts_a_gateway_from_implicit_defaults() {
   let dir = tempfile::tempdir().unwrap();
-  let primary = dir.path().join("work.toml");
-  fs::write(config_fragment_dir(&primary), "a file where a directory would be").unwrap();
-  let files = ConfigFragments::read(&primary, ConfigSchema::V2).unwrap();
-  assert_eq!(files.iter().count(), 0);
+  let path = dir.path().join("config.toml");
+  assert!(load_config(Some(&path)).is_err());
+  assert!(edit_primary_in_place(&path, |_| panic!("missing file reached the editor")).is_err());
+  assert!(!path.exists());
 }

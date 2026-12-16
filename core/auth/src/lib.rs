@@ -6,8 +6,7 @@
 //!   [`AuthError`]). Provider crates implement this trait; everything
 //!   above the provider layer programs against it.
 //! * The [`AuthStore`] backing `auth.yaml` — the latest home for account
-//!   records. Legacy schema conversion from `config.toml` lives in
-//!   `tokn-router-legacy-config`.
+//!   records. Configuration files never supply credentials.
 //!
 //! Note: the provider-id → [`ProviderAuth`] *registry* deliberately does
 //! **not** live here. `tokn-auth` is the bottom of the auth stack and must

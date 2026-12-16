@@ -23,7 +23,7 @@ pub struct MigrationArgs {
 
 pub async fn run(cfg_path: Option<PathBuf>, args: MigrationArgs) -> Result<()> {
   let config = tokn_config::load_config(cfg_path.as_deref())?;
-  let paths = config.persistence().resolve_paths()?;
+  let paths = config.service().persistence().resolve_paths()?;
   let usage_db = paths.usage_db;
   let sessions_db = paths.sessions_db;
   let requests_dir = paths.requests_dir;

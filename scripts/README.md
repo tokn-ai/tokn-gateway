@@ -8,10 +8,11 @@ and a native history import, use the [container agent-test harness](docker/agent
 
 ## Docker PR harness
 
-For native v2 configurations, use [the standard Docker setup](../docs/docker.md).
-The older Bun Docker helper below still supplies legacy `serve --with-proxy`
-flags and requires a compatible v1 config with client authentication enabled.
-It stops containers with a 40-second grace period before removing them.
+The Bun helper starts `serve` with the listeners in your v2 file.
+Use [the Docker setup](../docs/docker.md) for an authenticated API reachable
+from the container network. When publishing a proxy port, configure a
+`forward_proxy` listener on container port 4142. The helper allows 40 seconds
+for shutdown before removing a container.
 
 Download and load the `tokn-gateway-cli-image` artifact from CI, build the agent
 runner image once, and start the gateway:

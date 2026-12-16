@@ -244,62 +244,46 @@ test("the native client loads configured credentials and completes a provider re
 
     const legacyConfig =
       '[server]\nhost = "sdk.private.example"\n[defaults]\nmode = "exact"\n';
-    const legacyAuth = [
-      "version: 1",
-      "accounts:",
-      "  - id: local-llama",
-      "    provider: llama-cpp",
-      `    base_url: http://127.0.0.1:${address.port}`,
-      "",
-    ].join("\n");
+    const auth = await readFile(authPath, "utf8");
     await writeFile(configPath, legacyConfig);
-    await writeFile(authPath, legacyAuth);
-    const legacyClient = await Client.create({
-      config_path: configPath,
-      auth_path: authPath,
-    });
-    try {
-      const legacyResponse = await legacyClient
-        .generate("llama-cpp/mock-model")
-        .prompt("legacy input")
-        .send();
-      assert.equal(legacyResponse.text, "native answer");
-      assert.equal(requests.length, 4);
-      assert.equal(requests[3]?.body["model"], "mock-model");
-      assert.equal(await readFile(configPath, "utf8"), legacyConfig);
-      assert.equal(await readFile(authPath, "utf8"), legacyAuth);
-      const media_response = await legacyClient
-        .generate("llama-cpp/mock-model")
-        .user([
+    await assert.rejects(
+      Client.create({ config_path: configPath, auth_path: authPath }),
+      ConfigurationError,
+    );
+    await assert.rejects(client.reload(), ConfigurationError);
+    assert.equal(requests.length, 3);
+    assert.equal(await readFile(configPath, "utf8"), legacyConfig);
+    assert.equal(await readFile(authPath, "utf8"), auth);
+
+    const media_response = await client
+      .generate("llama-cpp/mock-model")
+      .user([
+        { type: "text", text: "Describe this image." },
+        {
+          type: "image",
+          resource: {
+            source: { type: "inline", data: "aW1hZ2U=" },
+            media_type: "image/png",
+          },
+        },
+      ])
+      .send();
+    assert.deepEqual(requests[3]?.body["messages"], [
+      {
+        role: "user",
+        content: [
           { type: "text", text: "Describe this image." },
           {
-            type: "image",
-            resource: {
-              source: { type: "inline", data: "aW1hZ2U=" },
-              media_type: "image/png",
-            },
+            type: "image_url",
+            image_url: { url: "data:image/png;base64,aW1hZ2U=" },
           },
-        ])
-        .send();
-      assert.deepEqual(requests[4]?.body["messages"], [
-        {
-          role: "user",
-          content: [
-            { type: "text", text: "Describe this image." },
-            {
-              type: "image_url",
-              image_url: { url: "data:image/png;base64,aW1hZ2U=" },
-            },
-          ],
-        },
-      ]);
-      assert.deepEqual(media_response.content, [
-        { type: "text", text: "native answer" },
-      ]);
-      assert.equal(media_response.endpoint, "responses");
-    } finally {
-      await legacyClient.close();
-    }
+        ],
+      },
+    ]);
+    assert.deepEqual(media_response.content, [
+      { type: "text", text: "native answer" },
+    ]);
+    assert.equal(media_response.endpoint, "responses");
   } finally {
     await client?.close();
     await new Promise<void>((resolve, reject) => {

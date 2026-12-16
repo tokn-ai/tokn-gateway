@@ -460,7 +460,6 @@ fn sdk_error(error: SdkError) -> PyErr {
   let message = error_chain(&error);
   match error {
     SdkError::LoadConfig { .. }
-    | SdkError::ProjectConfig { .. }
     | SdkError::BuildEngine { .. }
     | SdkError::UnknownProfile { .. }
     | SdkError::ReloadUnavailable => ConfigurationError::new_err(message),

@@ -94,7 +94,7 @@ pub async fn read_storage_summary() -> Result<tokn_viewer::StorageSummary, Strin
 #[tauri::command(rename_all = "snake_case")]
 pub async fn read_recent_requests(active_starts_ms: Vec<i64>) -> Result<Vec<tokn_viewer::RecentRequest>, String> {
   blocking(move || {
-    let dir = config::load()?.persistence().resolve_paths()?.requests_dir;
+    let dir = config::load()?.service().persistence().resolve_paths()?.requests_dir;
     let now_ms: i64 = std::time::SystemTime::now()
       .duration_since(std::time::UNIX_EPOCH)?
       .as_millis()

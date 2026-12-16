@@ -134,21 +134,34 @@ assert.equal(
 assert.equal(recordedPolicy(detail({ profile_id: 7 })).profile_id, undefined);
 assert.equal(recordedPolicy(detail("not an object")).route_id, undefined);
 
-const defaults = { ...primary, route_id: null };
+const defaults = primary;
 const named = {
   ...defaults,
   api_path: "/default/v1",
   source: { ...source, section: "profiles.default", generated: false },
 };
-const legacy = { profiles: [defaults, named], routes: [], model_scores: [] };
+const duplicateProfiles = {
+  profiles: [defaults, named],
+  routes: [],
+  model_scores: [],
+};
 const ambiguous = detail({ profile_id: "default" });
-assert.equal(match(null, ambiguous, legacy).profile, undefined);
-assert.equal(match("/v1/messages", ambiguous, legacy).profile, defaults);
-assert.equal(match("/default/v1/messages", ambiguous, legacy).profile, named);
-assert.equal(match("/default/v1/messages", ambiguous, legacy).route, undefined);
+assert.equal(match(null, ambiguous, duplicateProfiles).profile, undefined);
+assert.equal(
+  match("/v1/messages", ambiguous, duplicateProfiles).profile,
+  defaults,
+);
+assert.equal(
+  match("/default/v1/messages", ambiguous, duplicateProfiles).profile,
+  named,
+);
+assert.equal(
+  match("/default/v1/messages", ambiguous, duplicateProfiles).route,
+  undefined,
+);
 assert.equal(
   match("/v1/messages", undefined, {
-    ...legacy,
+    ...duplicateProfiles,
     profiles: [defaults, defaults],
   }).profile,
   undefined,

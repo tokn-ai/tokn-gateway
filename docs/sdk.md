@@ -10,7 +10,7 @@ with caller-supplied networking in `no_std + alloc` environments.
 
 The `tokn-sdk` crate is the stable façade. It provides:
 
-- default and explicit legacy or v2 `config.toml` loading, with `auth.yaml`
+- default and explicit v2 `config.toml` loading, with `auth.yaml`
   and `auth.d` credential fragments;
 - atomic `reload()` of configuration and credentials;
 - default and per-request profile selection;
@@ -22,12 +22,10 @@ The `tokn-sdk` crate is the stable façade. It provides:
 - a raw JSON request escape hatch;
 - buffered typed responses and live byte streams.
 
-The standard client accepts native v2 documents with `schema_version = 2`
-and legacy documents with no schema marker. Legacy configuration and its sorted
-`config.d` overlays are projected into v2 in memory, then enter the same compiler
-and request runtime as native v2 input.
-A missing config file, malformed schema marker, or unsupported schema version
-is an error. A minimal native v2 config needs no listener:
+The standard client reads a single `config.toml` with `schema_version = 2`.
+Missing files and absent, malformed or unsupported schema markers are errors.
+See [upgrading an unversioned file](../README.md#upgrade-an-unversioned-file).
+A minimal embedded configuration needs no listener.
 
 ```toml
 schema_version = 2
@@ -55,26 +53,17 @@ clients. A failed `reload()` preserves the previous configuration and credential
 successful reloads keep event subscriptions valid and let in-flight requests
 finish with their original snapshot.
 
-Legacy loading does not migrate or rewrite configuration or credentials. It
-loads accounts from `auth.yaml` and `auth.d`, then adds inline legacy accounts
-whose IDs are absent from that store. Store accounts take precedence when an
-inline account has the same ID. Account-level destinations are promoted to v2
-provider destinations; conflicting destinations within a provider are rejected.
-Native v2 takes the destination from `[providers.<id>].base_url` or the
-provider default. An enabled account with a conflicting URL produces a
-`ConfigWarning::AccountBaseUrlIgnored` warning with the affected provider
-and account count. The warning omits both URLs. To use distinct destinations
-for the same driver, configure separate provider IDs.
+The client loads credentials from `auth.yaml` and `auth.d`. It uses
+`[providers.<id>].base_url` or the provider default for each destination.
+When an enabled account specifies a conflicting URL, `client.config_warnings()`
+reports `ConfigWarning::AccountBaseUrlIgnored` with the provider and affected
+account count. The warning omits both URLs. Configure separate provider IDs
+to use distinct destinations for the same driver.
 
-Projection follows v2 routing and selection semantics. Unsupported legacy
-recipes fail during loading. Inspect `client.config_warnings()` for behavior
-changes, promoted account destinations, and renamed profile resources. Builder
-and request profile options accept original legacy names. Generated resource
-IDs are also accepted unless an original name shadows them; original names
-take precedence in a projected legacy snapshot. Legacy API/proxy listener
-settings are outside SDK execution; the client neither compiles nor starts those
-listeners. A successful reload replaces the warning list along with the
-active snapshot. A failed reload preserves the previous warnings and runtime.
+Builder and request options select a profile by its configured ID. The SDK
+compiles execution settings without opening gateway listeners. A successful
+reload replaces the warning list along with the active configuration.
+A failed reload preserves both.
 
 The client-bound builder is the shortest path for a one-off request:
 
@@ -463,7 +452,6 @@ and credentials from files and constructing this same client. The client owns
 its reload source and atomically publishes successful replacement snapshots.
 In-flight requests retain their original state and exchanges; failed reloads
 leave the active snapshot unchanged. Event subscriptions survive reloads.
-Legacy normalization stays in the standard configuration-loading boundary.
 
 Disable default features to use `no_std + alloc`. `Adapter::new(transport,
 runtime)` contains services only; rules, accounts, model inventories, and
@@ -553,8 +541,7 @@ Native provider transformations and credential policy are shared. Model
 discovery and cache refresh happen outside request execution; routing parity
 depends on matching execution rules, accounts, capability inventories, and pool state.
 The SDK accepts in-memory v2 rules with either standard or custom services.
-Filesystem loading and legacy projection prepare input before constructing the
-client. Gateway API profiles use the same `ExecutionRules` and session; gateway
+The standard client compiles the selected file at startup. Gateway API profiles use the same `ExecutionRules` and session; gateway
 admission and original-destination proxy wiring remain in `tokn-router`.
 
 Retry configuration and replay decisions share `tokn_requests::retry::RetryPolicy`.
@@ -642,8 +629,8 @@ The SDK with standard and custom adapters uses the same session implementation
 and shares provider preparation, buffered response normalization, stream
 processing, and pool feedback. Adapter services supply transport I/O, time, and event delivery;
 the response owns the exchange and completion state until delivery, failure, or
-cancellation. Gateway original-destination and legacy compatibility wiring
-remain outside this SDK session contract.
+cancellation. Gateway original-destination handling
+remains outside this SDK session contract.
 `tokn-policy` owns execution rules and `tokn-convert` owns protocol conversion.
 The implementation stays in the existing crates; there is no separate direct
 client or engine crate.

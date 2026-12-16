@@ -185,10 +185,6 @@ export function up(args: string[] = []): void {
     `${names.routerStateVolume}:/root/.tokn/router`,
     names.gatewayImage,
     "serve",
-    "--host",
-    "0.0.0.0",
-    "--with-proxy",
-    "--insecure-allow-remote",
   ]);
   if (parsed.port !== undefined) {
     console.log(`API: http://127.0.0.1:${parsed.port}/v1`);

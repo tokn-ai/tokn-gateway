@@ -192,7 +192,7 @@ mod tests {
   use super::*;
 
   fn provider(id: &str) -> ResolvedProviderAuth {
-    ResolvedProviderAuth::legacy(id).unwrap()
+    ResolvedProviderAuth::preset(id).unwrap()
   }
 
   fn args() -> ImportArgs {
