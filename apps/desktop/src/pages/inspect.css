@@ -114,6 +114,14 @@
   font-weight: 585;
   font-size: 13px;
 }
+.recorded-decision {
+  margin-block: 18px;
+  padding-left: 12px;
+  border-left: 2px solid var(--ui-border-strong);
+}
+.recorded-decision p {
+  margin-block: 4px;
+}
 .context-action,
 .follow-result,
 .connect-guide > button {

@@ -82,7 +82,7 @@ export function AppShell() {
   );
   const [focus, setFocus] = useState<PolicyFocus>();
   const [change, setChange] = useState<InvestigationChange>();
-  const [show_path, setShowPath] = useState(true);
+  const [show_path, setShowPath] = useState(false);
   const [editing, setEditing] = useState<string>();
   const directory = useAccountDirectory();
   const drawer = useRef<HTMLElement>(null);
@@ -234,6 +234,7 @@ export function AppShell() {
                   }}
                 >
                   <PanelRight size={17} aria-hidden="true" />
+                  <span className="context-shortcut-label">Context</span>
                 </button>
               )}
             </div>

@@ -10,6 +10,7 @@ import {
   UsersRound,
 } from "lucide-react";
 import { requestOutcome } from "../../inspect/format";
+import { routingSummary } from "../../inspect/routing-summary";
 import type { RequestDetail, RequestSummary } from "../../lib/types";
 import type { AccountDirectory } from "../../pages/Accounts";
 import type { RoutingFocus as PolicyFocus } from "../routing/routing-paths";
@@ -42,6 +43,7 @@ export function RequestContext(props: ContextProps) {
       (item) => item.id !== account_id && item.provider === provider_id,
     ) ?? [];
   const issue = requestOutcome(request).tone === "error";
+  const routing = routingSummary(props.detail?.request.ctx_json);
   return (
     <aside className="context-pane" aria-label="Request context">
       <div className="context-title">
@@ -80,6 +82,16 @@ export function RequestContext(props: ContextProps) {
               </div>
             </li>
           </ol>
+          {routing && (
+            <div
+              className="recorded-decision"
+              aria-label="Recorded routing decision"
+            >
+              <h3>Recorded routing</h3>
+              {routing.policy && <p>{routing.policy}</p>}
+              {routing.decision && <strong>{routing.decision}</strong>}
+            </div>
+          )}
           {account ? (
             <button
               type="button"

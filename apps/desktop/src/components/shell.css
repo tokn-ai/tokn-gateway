@@ -206,6 +206,7 @@
   }
 }
 @media (max-width: 960px) {
+  .context-shortcut-label,
   .endpoint-shortcut code {
     display: none;
   }

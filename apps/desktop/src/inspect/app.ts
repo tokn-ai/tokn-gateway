@@ -1,4 +1,6 @@
 import inspectorStyles from "./styles.css?inline";
+import readerStyles from "./reader.css?inline";
+import sessionStyles from "./session-detail.css?inline";
 import { LitElement, html, nothing, unsafeCSS, type PropertyValues } from "lit";
 import { guard } from "lit/directives/guard.js";
 import { InspectorError, readInspector, isAbortError } from "./api";
@@ -218,7 +220,9 @@ class InspectApp extends LitElement {
     this.session_node_state = "idle";
   }
 
-  static styles = unsafeCSS(inspectorStyles);
+  static styles = [inspectorStyles, readerStyles, sessionStyles].map((style) =>
+    unsafeCSS(style),
+  );
 
   protected updated(changed: PropertyValues<this>) {
     const requests = this.active_view === "requests";
@@ -1240,7 +1244,9 @@ class InspectApp extends LitElement {
             ? detail.nodes.find((node) => node.request_id === request_id)
             : undefined);
         if (selected_node) {
-          void this.loadSessionNode(selected_node, false, "replace");
+          // A linked request is positioned after its messages give the
+          // session pane its final height.
+          await this.loadSessionNode(selected_node, false, "replace");
         } else {
           this.selected_session_node_id = undefined;
           this.selected_session_node_detail = undefined;

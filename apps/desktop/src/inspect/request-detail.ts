@@ -19,7 +19,7 @@ import type {
   TimezoneMode,
 } from "./types";
 import { isCodexWebSearchEndpoint } from "./web-search";
-import { routingSummary } from "./routing-summary";
+import { icon, type IconName } from "./icons";
 import { isLlmRequest, tokenSummary } from "./llm-request";
 import {
   classificationSourceLabel,
@@ -413,25 +413,33 @@ export class RequestDetailView extends LitElement {
   private renderSummary(request: Record<string, unknown>) {
     const elapsed = nestedValue(request, "ctx_json", "latency_ms");
     const first = nestedValue(request, "ctx_json", "latency_header_ms");
-    const metrics = [
+    const metrics: [IconName, string, string][] = [
       [
+        "time",
         "Duration",
         formatMilliseconds(typeof elapsed === "number" ? elapsed : undefined),
       ],
       [
+        "first",
         "First response",
         formatMilliseconds(typeof first === "number" ? first : undefined),
       ],
     ];
     for (const [label, count] of tokenSummary(request)) {
-      metrics.push([label, count?.toLocaleString() ?? "—"]);
+      const symbol =
+        label === "Input tokens"
+          ? "input"
+          : label === "Output tokens"
+            ? "output"
+            : "tokens";
+      metrics.push([symbol, label, count?.toLocaleString() ?? "—"]);
     }
     return html`
       <dl class="request-summary" aria-label="Request metrics">
         ${metrics.map(
-          ([label, value]) => html`
+          ([symbol, label, value]) => html`
             <div>
-              <dt>${label}</dt>
+              <dt>${icon(symbol, 15)} ${label}</dt>
               <dd>${value}</dd>
             </div>
           `,
@@ -519,16 +527,21 @@ export class RequestDetailView extends LitElement {
         null,
     });
     const timestamp = numberField(request, "ts") ?? this.summary?.ts;
-    const model = stringField(request, "model") ?? this.summary?.model;
+    const raw_model = stringField(request, "model") ?? this.summary?.model;
+    const model = raw_model && raw_model !== "unknown" ? raw_model : undefined;
+    const provider =
+      stringField(request, "provider_id") ?? this.summary?.provider_id;
+    const account =
+      stringField(request, "account_id") ?? this.summary?.account_id;
+    const route = [provider, account].filter(Boolean).join(" / ");
+    const llm = isLlmRequest(request);
     const provider_status =
       numberField(request, "outbound_resp_status") ??
       this.summary?.outbound_resp_status;
-    const routing = routingSummary(request.ctx_json);
     const failed = outcome.tone === "error";
     const provider_failed = provider_status != null && provider_status >= 400;
-    const title = failed
-      ? (reason[outcome.label] ?? "Request failed")
-      : model || `${method} ${endpoint}`;
+    const title = model || `${method} ${endpoint}`;
+    const failure_title = reason[outcome.label] ?? "Request failed";
     const failure_message =
       error ||
       (provider_failed
@@ -537,7 +550,7 @@ export class RequestDetailView extends LitElement {
           ? "An error was recorded without a response status."
           : `The gateway recorded HTTP ${outcome.label}.`);
     return html`
-      <section class="detail-content">
+      <section class="detail-content request-reader">
         <header class="exchange-header">
           <button
             type="button"
@@ -547,31 +560,33 @@ export class RequestDetailView extends LitElement {
             ← Requests
           </button>
           <div class="detail-outcome">
+            <h2>${title}</h2>
             <span class="status ${outcome.tone}" title=${outcome.title}
               >${outcome.label}</span
             >
-            <h2>${title}</h2>
           </div>
           <div class="detail-actions">
             ${
               session_id
-                ? html`<button
+                ? html` <button
                     type="button"
-                    class="secondary-button"
+                    class="session-link"
+                    aria-label="Open session"
+                    title="Open session"
                     @click=${() => this.openSession(session_id)}
                   >
-                    Open session
+                    ${icon("session")} <span>Open session</span>
                   </button>`
                 : nothing
             }
             <button
               type="button"
-              class="icon-button refresh-button"
+              class="icon-button"
               aria-label="Refresh request detail"
               title="Refresh request detail"
               @click=${this.retry}
             >
-              ↻
+              ${icon("refresh", 17)}
             </button>
             <button
               type="button"
@@ -580,23 +595,16 @@ export class RequestDetailView extends LitElement {
               title="Close request detail"
               @click=${this.close}
             >
-              ×
+              ${icon("close", 18)}
             </button>
           </div>
-          ${
-            model || failed
-              ? html`
-                  <div class="exchange-path">
-                    ${model && failed ? html`<strong>${model}</strong>` : nothing}
-                    <code>${method} ${endpoint}</code>
-                  </div>
-                `
-              : nothing
-          }
           <div class="exchange-meta">
+            ${route ? html`<strong title=${route}>${route}</strong>` : nothing}
+            ${model ? html`<code title=${`${method} ${endpoint}`}>${method} ${endpoint}</code>` : nothing}
             ${timestamp !== undefined ? html`<time>${formatTimestamp(timestamp, this.timezone)}${this.timezone === "utc" ? " UTC" : ""}</time>` : nothing}
-            <span title=${request_id}>${request_id}</span>
+            <span class="exchange-id" title=${request_id}>${request_id}</span>
           </div>
+          ${this.renderSummary(request)}
         </header>
         ${
           this.state === "loading"
@@ -618,8 +626,12 @@ export class RequestDetailView extends LitElement {
         }
         ${
           failed
-            ? html` <div class="request-error">
-                <div>${failure_message}</div>
+            ? html` <section class="request-error" aria-label="Request error">
+                ${icon("alert", 18)}
+                <div>
+                  <h3>${failure_title}</h3>
+                  <p>${failure_message}</p>
+                </div>
                 <button
                   type="button"
                   @click=${() => this.selectTab(provider_failed ? "provider" : "client")}
@@ -627,22 +639,9 @@ export class RequestDetailView extends LitElement {
                   ${provider_failed ? "Inspect provider response" : "Inspect client response"}
                   <span aria-hidden="true">→</span>
                 </button>
-              </div>`
-            : nothing
-        }
-        ${
-          routing
-            ? html`<section
-                class="request-routing"
-                aria-label="Recorded routing decision"
-              >
-                <strong>Routing</strong>
-                ${routing.policy ? html`<span>${routing.policy}</span>` : nothing}
-                ${routing.decision ? html`<span>${routing.decision}</span>` : nothing}
               </section>`
             : nothing
         }
-        ${this.renderSummary(request)}
         <div
           class="detail-tabs"
           role="tablist"
@@ -660,7 +659,8 @@ export class RequestDetailView extends LitElement {
                 tabindex=${this.active_tab === tab.id ? "0" : "-1"}
                 @click=${() => this.selectTab(tab.id)}
               >
-                ${tab.id === "overview" && isLlmRequest(request) ? "Conversation" : tab.label}
+                ${icon(tab.id === "overview" && llm ? "conversation" : tab.id)}
+                ${tab.id === "overview" && llm ? "Conversation" : tab.label}
               </button>
             `,
           )}

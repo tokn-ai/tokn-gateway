@@ -77,9 +77,12 @@ The timeline and summary cover the entries loaded so far.
    For model calls, the summary shows recorded input and output token counts
    or the total when only that is available. Expand **Request details** for
    the full token breakdown. A dash indicates a missing measurement.
-   Open the client or provider tab for headers and bodies. **Open session**
-   takes you to the corresponding conversation node when available.
-2. **Request path** shows the recorded provider, model and account.
+   The conversation opens on the latest exchange. Expand **Earlier messages**
+   above it to see older inputs. Select a message to load its full text or
+   inspect the raw data. The **Client** and **Provider** tabs show headers
+   and bodies. **Open session** jumps to the request in the session tree.
+2. Open **Context** in the toolbar to see the recorded provider, model,
+   account and routing decision when available.
    Open **Status & quota** to check the account on demand. Changing an
    account's active, fallback or disabled state affects every profile that
    uses the account.

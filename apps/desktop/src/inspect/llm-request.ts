@@ -12,6 +12,18 @@ const toolActions = new Map([
   ["tool_result", "Tool result"],
 ]);
 
+export function messageRole({
+  kind,
+  role,
+}: Pick<LlmMessageSummary, "kind" | "role">) {
+  const action = toolActions.get(kind);
+  if (action === "Tool call") return "call";
+  if (action === "Tool result" || role === "tool") return "result";
+  if (role === "user") return "person";
+  if (role === "assistant") return "assistant";
+  return "system";
+}
+
 export function messageHeading({
   role,
   phase,

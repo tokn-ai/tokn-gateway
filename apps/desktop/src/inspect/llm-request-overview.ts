@@ -9,8 +9,11 @@ import {
 } from "./llm-request";
 import { classificationSourceLabel } from "./request-classification";
 import "./llm-expandable-item";
+import { splitExchange } from "./exchange";
+import { icon } from "./icons";
 import type {
   LlmRequestContentSummary,
+  LlmMessageSummary,
   LoadState,
   TimezoneMode,
 } from "./types";
@@ -58,6 +61,7 @@ export class LlmRequestOverview extends LitElement {
     row_id: { type: String },
     timezone: { type: String },
     content_state: { type: String, state: true },
+    history_open: { type: Boolean, state: true },
     content_summary: { attribute: false, state: true },
     content_error: { type: String, state: true },
   };
@@ -68,6 +72,7 @@ export class LlmRequestOverview extends LitElement {
   declare row_id: string;
   declare timezone: TimezoneMode;
   declare content_state: LoadState;
+  declare history_open: boolean;
   declare content_summary: LlmRequestContentSummary | undefined;
   declare content_error: string | undefined;
 
@@ -79,6 +84,7 @@ export class LlmRequestOverview extends LitElement {
     this.request_id = "";
     this.row_id = "";
     this.content_state = "idle";
+    this.history_open = false;
   }
 
   createRenderRoot() {
@@ -108,6 +114,8 @@ export class LlmRequestOverview extends LitElement {
     this.content_controller?.abort();
     const controller = new AbortController();
     this.content_controller = controller;
+    this.history_open = false;
+    this.content_summary = undefined;
     this.content_state = "loading";
     this.content_error = undefined;
     try {
@@ -128,11 +136,6 @@ export class LlmRequestOverview extends LitElement {
       }
       this.content_summary = summary;
       this.content_state = "ready";
-      await this.updateComplete;
-      const message_list = this.querySelector<HTMLElement>(".llm-message-list");
-      if (message_list) {
-        message_list.scrollTop = message_list.scrollHeight;
-      }
     } catch (error) {
       if (this.content_controller !== controller || isAbortError(error)) {
         return;
@@ -157,6 +160,35 @@ export class LlmRequestOverview extends LitElement {
       index: String(index),
     });
     return `${endpoint}?${params}`;
+  }
+
+  private renderMessage(message: LlmMessageSummary) {
+    const { title, meta } = messageHeading(message);
+    return html`<llm-expandable-item
+      .message=${message}
+      .title=${title || "Message"}
+      .meta=${meta}
+      .preview=${message.preview || undefined}
+      .size_label=${formatBytes(message.content_bytes)}
+      .load_url=${this.itemUrl("/api/request-llm-message", message.index)}
+    ></llm-expandable-item>`;
+  }
+
+  private async toggleHistory(event: Event) {
+    const history = event.currentTarget as HTMLDetailsElement;
+    this.history_open = history.open;
+    await this.updateComplete;
+    const pane = history.closest(".detail-pane");
+    if (!pane) return;
+    if (!history.open) {
+      pane.scrollTop = 0;
+      return;
+    }
+    // Start at the boundary with the latest exchange. Older inputs are
+    // immediately above it, even if the request contains thousands of items.
+    const boundary = history.getBoundingClientRect().bottom;
+    const target = pane.getBoundingClientRect().top + pane.clientHeight * 0.75;
+    pane.scrollTop += Math.max(0, boundary - target);
   }
 
   private renderContentSummary() {
@@ -185,73 +217,71 @@ export class LlmRequestOverview extends LitElement {
     if (!summary) {
       return nothing;
     }
+    const { earlier, current } = splitExchange(summary.messages);
     return html`
       ${summary.warning ? html`<p class="llm-content-warning">${summary.warning}</p>` : nothing}
-      <div class="llm-content-grid">
-        <section
-          class="llm-content-panel"
-          aria-labelledby="llm-messages-heading"
-        >
-          <header>
-            <h3 id="llm-messages-heading">Messages</h3>
-            <span
-              >${summary.messages.length.toLocaleString()}
-              ${summary.messages.length === 1 ? "item" : "items"}${summary.messages.length > 1 ? " · oldest first" : ""}</span
-            >
-          </header>
-          <div
-            class="llm-message-list"
-            tabindex="0"
-            aria-label="All conversation items in chronological order"
-          >
-            ${
-              summary.messages.length === 0
-                ? html`<p class="llm-content-empty">
-                    No conversational messages recorded.
-                  </p>`
-                : summary.messages.map((message) => {
-                    const { title, meta } = messageHeading(message);
-                    return html`
-                      <llm-expandable-item
-                        data-role=${message.role}
-                        .title=${title}
-                        .meta=${meta}
-                        .preview=${message.preview ? message.preview + (message.truncated ? "…" : "") : undefined}
-                        .size_label=${formatBytes(message.content_bytes)}
-                        .load_url=${this.itemUrl("/api/request-llm-message", message.index)}
-                      ></llm-expandable-item>
-                    `;
-                  })
-            }
-          </div>
-        </section>
+      <section class="llm-content-panel" aria-label="Conversation">
+        ${
+          earlier.length
+            ? html` <details
+                class="earlier-messages"
+                .open=${this.history_open}
+                @toggle=${this.toggleHistory}
+              >
+                <summary>
+                  ${icon("history")} ${earlier.length.toLocaleString()} earlier
+                  ${earlier.length === 1 ? "message" : "messages"}
+                  ${this.history_open ? html`<span>Back to latest</span>` : nothing}
+                  ${icon("down", 14)}
+                </summary>
+                ${
+                  this.history_open
+                    ? html` <div
+                        class="llm-message-list"
+                        aria-label="Earlier messages"
+                      >
+                        ${earlier.map((message) => this.renderMessage(message))}
+                      </div>`
+                    : nothing
+                }
+              </details>`
+            : nothing
+        }
+        <div class="llm-message-list" aria-label="Latest exchange">
+          ${
+            current.length
+              ? current.map((message) => this.renderMessage(message))
+              : html`<p class="llm-content-empty">
+                  No conversation was recorded for this request.
+                </p>`
+          }
+        </div>
+      </section>
 
-        <details class="llm-tools">
-          <summary>
-            Tool definitions
-            <span>${summary.tool_definitions.length.toLocaleString()}</span>
-          </summary>
-          <div class="llm-tool-definition-list">
-            ${
-              summary.tool_definitions.length === 0
-                ? html`<p class="llm-content-empty">
-                    No structured tool definitions were persisted.
-                  </p>`
-                : summary.tool_definitions.map(
-                    (tool) => html`
-                      <llm-expandable-item
-                        .title=${tool.name}
-                        .meta=${tool.kind}
-                        .preview=${tool.description ?? undefined}
-                        .size_label=${tool.schema_bytes > 0 ? `${formatBytes(tool.schema_bytes)} schema` : "No schema"}
-                        .load_url=${this.itemUrl("/api/request-llm-tool-definition", tool.index)}
-                      ></llm-expandable-item>
-                    `,
-                  )
-            }
-          </div>
-        </details>
-      </div>
+      ${
+        summary.tool_definitions.length
+          ? html` <details class="llm-tools">
+              <summary>
+                ${icon("tools")} Tool definitions
+                <span>${summary.tool_definitions.length.toLocaleString()}</span>
+                ${icon("down", 15)}
+              </summary>
+              <div class="llm-tool-definition-list">
+                ${summary.tool_definitions.map(
+                  (tool) => html`
+                    <llm-expandable-item
+                      .title=${tool.name}
+                      .meta=${tool.kind}
+                      .preview=${tool.description ?? undefined}
+                      .size_label=${tool.schema_bytes > 0 ? `${formatBytes(tool.schema_bytes)} schema` : "No schema"}
+                      .load_url=${this.itemUrl("/api/request-llm-tool-definition", tool.index)}
+                    ></llm-expandable-item>
+                  `,
+                )}
+              </div>
+            </details>`
+          : nothing
+      }
     `;
   }
 
@@ -272,7 +302,9 @@ export class LlmRequestOverview extends LitElement {
         ${this.renderContentSummary()}
 
         <details class="llm-technical">
-          <summary>Request details</summary>
+          <summary>
+            ${icon("overview")} Request details ${icon("down", 15)}
+          </summary>
           <section class="llm-route-flow" aria-label="Model request route">
             <div class="llm-route-step">
               <span class="eyebrow">Client</span>
