@@ -7,6 +7,7 @@ import type {
   LlmToolDefinitionSummary,
   LoadState,
 } from "./types";
+import { jsonRecord, stringField } from "./format";
 import { icon } from "./icons";
 import { messageHeading, messageRole } from "./llm-request";
 import { messageText } from "./message-text";
@@ -48,6 +49,44 @@ function renderParameters({ parameters, strict }: ToolDefinition) {
         : html`<p class="no-parameters">No named parameters.</p>`
     }
   `;
+}
+
+function renderToolGroup(members: unknown[]) {
+  if (!members.length)
+    return html`<p class="no-parameters">This group has no tools.</p>`;
+  return html` <section class="tool-members" aria-label="Tools in this group">
+    ${members.map((value, index) => {
+      const member = readToolDefinition(value);
+      const name =
+        member.name ??
+        stringField(jsonRecord(value) ?? {}, "type") ??
+        `Tool ${index + 1}`;
+      return html`
+        <details
+          class="tool-member"
+          @toggle=${(event: Event) => {
+            const row = event.currentTarget as HTMLDetailsElement;
+            if (row.open) revealDetail(row);
+          }}
+        >
+          <summary>
+            ${icon("tools", 15)}
+            <code title=${name}>${name}</code>
+            ${icon("down", 15)}
+            ${member.description ? html`<span class="tool-preview">${member.description}</span>` : nothing}
+          </summary>
+          <div class="member-content">
+            ${member.description ? html`<p>${member.description}</p>` : nothing}
+            ${member.has_schema ? renderParameters(member) : nothing}
+            <payload-panel
+              label="Raw definition"
+              .value=${value}
+            ></payload-panel>
+          </div>
+        </details>
+      `;
+    })}
+  </section>`;
 }
 
 export class LlmExpandableItem extends LitElement {
@@ -182,6 +221,8 @@ export class LlmExpandableItem extends LitElement {
         : undefined;
     const description = definition?.description ?? tool.description;
     const name = definition?.name ?? tool.name;
+    const group = tool.kind === "namespace";
+    const count = definition?.members?.length;
     return html`
       <details
         class="tool-definition"
@@ -189,12 +230,12 @@ export class LlmExpandableItem extends LitElement {
         @toggle=${this.toggle}
       >
         <summary>
-          <span class="tool-glyph">${icon("tools", 16)}</span>
+          <span class="tool-glyph">${icon(group ? "group" : "tools", 16)}</span>
           <span class="tool-heading">
             <code title=${name}>${name}</code>
             ${tool.kind && tool.kind !== name ? html`<span class="tool-kind" title=${tool.kind}>${tool.kind}</span>` : nothing}
           </span>
-          ${tool.schema_bytes > 0 ? html`<span class="schema-size">${formatBytes(tool.schema_bytes)} schema</span>` : nothing}
+          ${count !== undefined ? html`<span class="schema-size">${count.toLocaleString()} ${count === 1 ? "tool" : "tools"}</span>` : tool.schema_bytes > 0 ? html`<span class="schema-size">${formatBytes(tool.schema_bytes)} schema</span>` : nothing}
           ${icon("down", 15)}
           ${!definition && description ? html`<span class="tool-preview">${description}</span>` : nothing}
         </summary>
@@ -204,8 +245,9 @@ export class LlmExpandableItem extends LitElement {
             ? html` <div class="tool-content">
                 ${description ? html`<p>${description}</p>` : nothing}
                 ${definition.has_schema ? renderParameters(definition) : nothing}
+                ${definition.members ? renderToolGroup(definition.members) : nothing}
                 <payload-panel
-                  label="Raw definition"
+                  label=${group ? "Raw group" : "Raw definition"}
                   .value=${this.value}
                 ></payload-panel>
               </div>`

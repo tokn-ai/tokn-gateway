@@ -14,6 +14,7 @@ export interface ToolDefinition {
   strict?: boolean;
   parameters: ToolParameter[];
   has_schema: boolean;
+  members?: unknown[];
 }
 
 function text(value: unknown): value is string {
@@ -65,6 +66,11 @@ export function readToolDefinition(value: unknown): ToolDefinition {
     has_schema: !!schema || typeof input === "boolean",
     parameters: [],
   };
+  // The viewer indexes a namespace once. Its tools belong to the same
+  // loaded definition and have no independent message or definition index.
+  if (tool?.type === "namespace" && Array.isArray(tool.tools)) {
+    result.members = tool.tools;
+  }
   if (text(name)) result.name = name;
   if (text(description)) result.description = description;
   if (typeof strict === "boolean") result.strict = strict;

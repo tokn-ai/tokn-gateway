@@ -74,3 +74,28 @@ assert.deepEqual(
     { name: "disabled", type: "never", required: false },
   ],
 );
+
+const members = [
+  { name: "lookup", type: "function", parameters },
+  { type: "function", function: { name: "lookup", parameters: {} } },
+];
+const group = readToolDefinition({
+  type: "namespace",
+  name: "files",
+  tools: members,
+});
+assert.equal(group.members?.length, 2);
+assert.equal(readToolDefinition(group.members?.[0]).parameters[0].name, "path");
+assert.equal(readToolDefinition(group.members?.[1]).name, "lookup");
+assert.deepEqual(
+  readToolDefinition({ type: "namespace", tools: [] }).members,
+  [],
+);
+assert.equal(
+  readToolDefinition({ type: "namespace", tools: "not an array" }).members,
+  undefined,
+);
+assert.equal(
+  readToolDefinition({ type: "function", tools: members }).members,
+  undefined,
+);

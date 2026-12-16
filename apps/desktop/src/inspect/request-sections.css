@@ -95,7 +95,8 @@
 .tool-definition > .llm-item-error {
   margin: 0 0 20px 42px;
 }
-.tool-content > p {
+.tool-content > p,
+.member-content > p {
   font-size: var(--font-reading);
   white-space: pre-wrap;
   line-height: 1.6;
@@ -162,6 +163,49 @@
 .tool-content payload-panel {
   display: block;
   margin-top: 12px;
+}
+
+.tool-members {
+  margin-top: 12px;
+}
+.tool-member {
+  border-top: 1px solid var(--border);
+}
+.tool-member > summary {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) 16px;
+  align-items: center;
+  column-gap: 10px;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 12px 0;
+  list-style: none;
+}
+.tool-member > summary::-webkit-details-marker,
+.tool-member[open] > summary .tool-preview {
+  display: none;
+}
+.tool-member > summary code {
+  font: 600 13px/1.6 var(--mono);
+  color: var(--text);
+}
+.tool-member:not([open]) > summary code {
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.tool-member[open] > summary > svg:last-of-type {
+  transform: rotate(180deg);
+}
+.tool-member > summary:hover code,
+.tool-member[open] > summary code {
+  color: var(--ui-accent-strong);
+}
+.tool-member[open] > summary {
+  padding-bottom: 6px;
+}
+.member-content {
+  margin: 0 0 14px 26px;
 }
 
 /* Payloads follow the journey from the client to the provider and back. */

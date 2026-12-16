@@ -219,14 +219,22 @@ export class LlmRequestOverview extends LitElement {
   }
 
   private renderTools({ tool_definitions }: LlmRequestContentSummary) {
+    const groups = tool_definitions.filter(
+      (tool) => tool.kind === "namespace",
+    ).length;
+    const count = tool_definitions.length - groups;
+    const totals = [
+      groups &&
+        `${groups.toLocaleString()} ${groups === 1 ? "group" : "groups"}`,
+      count && `${count.toLocaleString()} ${count === 1 ? "tool" : "tools"}`,
+    ]
+      .filter(Boolean)
+      .join(" · ");
     return html`
       <section class="llm-tools" aria-label="Tool definitions">
         <header class="section-heading">
           <h3>Tool definitions</h3>
-          <span
-            >${tool_definitions.length.toLocaleString()}
-            ${tool_definitions.length === 1 ? "tool" : "tools"}</span
-          >
+          <span>${totals}</span>
         </header>
         ${
           tool_definitions.length

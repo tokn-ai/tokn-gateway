@@ -81,8 +81,8 @@ request in the session tree when available.
   to see older inputs. Select a message for its full text and raw data.
 - **Tools** lists the tool definitions sent with a model request. Expand
   one to read its description, parameter types, required fields and original
-  definition. Requests outside model endpoints have an **Overview** in
-  place of Conversation and Tools.
+  definition. For a namespace, open the group and select a tool inside it.
+  Other HTTP requests have an **Overview** in place of Conversation and Tools.
 - **Payloads** follows the client request to the provider and back. Open
   individual headers or bodies to load them. For a failure, the shortcut in
   the error message jumps to the relevant response.
