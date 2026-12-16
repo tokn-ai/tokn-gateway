@@ -57,7 +57,8 @@ const older = {
   elapsed_ms: 530,
   total_tokens: 125,
 };
-const feed = requestFeed(snapshot, [error, stored, older]);
+const now = 10_000;
+const feed = requestFeed(snapshot, [error, stored, older], now);
 assert.equal(feed.rows.length, 3);
 assert.equal(feed.rows[0].recorded?.row_id, stored.row_id);
 assert.equal(feed.rows[0].speed, 1536);
@@ -98,7 +99,7 @@ for (const live of [
   { ...snapshot, requests: [] },
   { ...snapshot, reporting: 2, requests: [] },
 ]) {
-  const partial = requestFeed(live, [error, recording]);
+  const partial = requestFeed(live, [error, recording], now);
   assert.equal(partial.in_flight, live?.in_flight ?? null);
   assert.equal(partial.active, 0);
   const view = requestView(partial, "active", "");
@@ -120,10 +121,10 @@ for (const live of [
 
 const idle = { ...snapshot, in_flight: 0, reporting: 2, requests: [] };
 assert.equal(
-  requestView(requestFeed(idle, []), "active", "").selected,
+  requestView(requestFeed(idle, [], now), "active", "").selected,
   "active",
 );
-const starting = requestFeed({ ...idle, requests: [base] }, [stored]);
+const starting = requestFeed({ ...idle, requests: [base] }, [stored], now);
 assert.equal(starting.in_flight, 0);
 assert.equal(requestView(starting, "active", "").rows.length, 1);
 
@@ -134,6 +135,7 @@ const completed = requestFeed(
     requests: [{ ...base, active: false, elapsed_ms: 50 }],
   },
   [stored],
+  now,
 );
 assert.equal(completed.rows.length, 1);
 assert.equal(completed.rows[0].speed, null);
@@ -141,29 +143,75 @@ assert.equal(completed.speed, null);
 assert.equal(completed.recent_speed, null);
 assert.equal(completed.median, 50);
 
-const recorded_rates = requestFeed(null, [
-  { ...error, elapsed_ms: 1000, received_bytes: 500 },
-  { ...older, elapsed_ms: 2000, received_bytes: 3000 },
-  recording,
-]);
+const recorded_rates = requestFeed(
+  null,
+  [
+    { ...error, elapsed_ms: 1000, received_bytes: 500 },
+    { ...older, elapsed_ms: 2000, received_bytes: 3000 },
+    recording,
+  ],
+  now,
+);
 assert.equal(recorded_rates.speed, null);
 assert.equal(recorded_rates.recent_speed, 1000);
 
-const history = requestFeed(null, [
-  { ...stored, input_tokens: null, total_tokens: null },
-]);
+const history = requestFeed(
+  null,
+  [{ ...stored, input_tokens: null, total_tokens: null }],
+  now,
+);
 assert.equal(history.active, 0);
 assert.equal(history.in_flight, null);
 assert.equal(history.median, null);
 assert.equal(history.rows[0].speed, null);
 assert.equal(history.tokens, null);
 
-const many = Array.from({ length: 55 }, (_, index) => ({
+const many = Array.from({ length: 750 }, (_, index) => ({
   ...stored,
   request_id: "test-" + index,
   started_at_ms: 2000 + index,
 }));
-const bounded = requestFeed(snapshot, many);
-assert.equal(bounded.rows.length, 51);
-assert.equal(bounded.rows[0].recorded, undefined);
-assert.equal(bounded.rows[1].request_id, "test-54");
+const burst = requestFeed(snapshot, many, now);
+assert.equal(burst.rows.length, 751);
+assert.equal(burst.rows[0].recorded, undefined);
+assert.equal(burst.rows[1].request_id, "test-749");
+assert.equal(requestView(burst, "all", "test-0").rows.length, 1);
+
+// Keep the inclusive start boundary across UTC midnight. Old workers can
+// still return old completions, and old recordings can be cached on errors.
+const end = Date.parse("2026-01-02T00:02:00Z");
+const start = end - 300_000;
+const boundary = { ...older, started_at_ms: start };
+const ended = { ...base, active: false, started_at_ms: start };
+const expired = { ...error, started_at_ms: start - 1 };
+const future = { ...error, started_at_ms: end + 1 };
+const windowed = requestFeed(
+  {
+    ...idle,
+    requests: [ended, { ...ended, failed: true, started_at_ms: start - 1 }],
+  },
+  [boundary, expired, future, { ...stored, started_at_ms: end }],
+  end,
+);
+assert.equal(windowed.rows.length, 2);
+assert.equal(windowed.rows[1].recorded, boundary);
+assert.equal(windowed.errors, 0);
+assert.equal(windowed.tokens, 224);
+assert.equal(windowed.median, ended.elapsed_ms);
+assert.equal(
+  requestFeed({ ...idle, requests: [ended] }, [boundary], end + 1).rows.length,
+  0,
+);
+assert.equal(requestFeed(null, [expired], end).rows.length, 0);
+
+// A stream stays pinned and inspectable even after its start ages out.
+// A different attempt with the same timestamp must not appear beside it.
+const long = requestFeed(
+  snapshot,
+  [stored, { ...stored, request_id: "unrelated" }],
+  end,
+);
+assert.equal(long.rows.length, 1);
+assert.equal(long.rows[0].recorded, stored);
+assert.equal(long.median, null);
+assert.equal(requestFeed(idle, [stored], end).rows.length, 0);

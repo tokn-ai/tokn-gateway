@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 import { api } from "../../lib/tauri";
 import type { LiveSnapshot, RecordedRequest } from "../../lib/types";
 
@@ -17,6 +17,9 @@ function useSample<T>(
   retention: "keep" | "clear",
 ) {
   const [sample, setSample] = useState<Sample<T>>({});
+  // The next history read needs the latest active timestamps. A new live
+  // snapshot shouldn't interrupt the current read or restart its timer.
+  const readLatest = useEffectEvent(read);
   useEffect(() => {
     if (!enabled) {
       if (retention === "clear") setSample({});
@@ -26,7 +29,7 @@ function useSample<T>(
     let timer: number;
     async function refresh() {
       try {
-        const data = await read();
+        const data = await readLatest();
         if (!cancelled) setSample({ data, updated: Date.now() });
       } catch (error) {
         if (!cancelled)
@@ -42,13 +45,14 @@ function useSample<T>(
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [enabled, read, interval, retention]);
+  }, [enabled, interval, retention]);
   return sample;
 }
 
 interface FeedSample {
   live: Sample<LiveSnapshot | null>;
   history: Sample<RecordedRequest[]>;
+  now_ms: number;
   state?: string;
 }
 
@@ -70,13 +74,18 @@ export function useFeed(active: boolean, state?: string) {
     snapshot && snapshot.in_flight > 0 && snapshot.reporting < snapshot.workers;
   const history = useSample(
     enabled,
-    api.recentRequests,
+    () =>
+      api.recentRequests(
+        snapshot?.requests
+          .filter((r) => r.active)
+          .map((r) => r.started_at_ms) ?? [],
+      ),
     !running ? 15000 : missing_progress ? 1000 : 3000,
     "keep",
   );
   // Keep a frozen frame separate from the polling state. On resume we can
   // show saved rows immediately without presenting old progress as live.
-  const current = { live, history, state };
+  const current = { live, history, state, now_ms: Date.now() };
   return {
     ...(frozen ?? current),
     paused: frozen !== null,

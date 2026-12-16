@@ -1,7 +1,7 @@
 //! A bounded in-memory projection of the same events used by terminal progress.
 
-use super::RequestProgress;
-use std::collections::{HashMap, VecDeque};
+use super::{RequestProgress, MAX_RESPONSE_BYTES, RECENT_WINDOW_MS};
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 use tokn_core::event::{Event, EventHandler};
 use tokn_core::request_event::{RecordEvent, RequestEndpoint, RequestEvent, RequestEventPayload, StageEvent};
@@ -9,7 +9,6 @@ use tokn_core::usage::Usage;
 use tokn_core::util::now_unix_ms;
 
 const MAX_ACTIVE: usize = 128;
-const MAX_COMPLETED: usize = 50;
 const MAX_LABEL_BYTES: usize = 128;
 
 #[derive(Clone, Default)]
@@ -22,20 +21,52 @@ struct Requests {
   admitted: HashMap<String, i64>,
   // StreamProgress identifies only the base ID. Attempts run sequentially.
   active: HashMap<String, RequestProgress>,
-  completed: VecDeque<RequestProgress>,
+  completed: HashMap<String, RequestProgress>,
+  // Starts can be out of completion order. Use a separate index for expiry
+  // so late usage events can still update an attempt by ID in constant time.
+  by_start: BTreeSet<(i64, String)>,
 }
 
 impl ProgressTracker {
   pub(crate) fn snapshot(&self) -> Vec<RequestProgress> {
-    let requests = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut rows: Vec<_> = requests.active.values().chain(&requests.completed).cloned().collect();
+    self.snapshot_at(now_unix_ms())
+  }
+
+  fn snapshot_at(&self, now: i64) -> Vec<RequestProgress> {
+    let mut requests = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    requests.prune(now);
+    let mut rows: Vec<_> = requests
+      .active
+      .values()
+      .chain(requests.completed.values().filter(|row| row.started_at_ms <= now))
+      .cloned()
+      .collect();
     drop(requests);
-    let now = now_unix_ms();
     for row in rows.iter_mut().filter(|row| row.active) {
       row.elapsed_ms = elapsed(row.started_at_ms, now);
     }
-    rows.sort_by_key(|row| std::cmp::Reverse((row.active, row.started_at_ms)));
+    rows.sort_unstable_by(|a, b| {
+      (b.active, b.started_at_ms, &b.request_id).cmp(&(a.active, a.started_at_ms, &a.request_id))
+    });
+    fit_response(&mut rows);
     rows
+  }
+}
+
+// Axum encodes a compact JSON array. Keep active rows first and fill the
+// remaining wire budget with the newest completions. Do this outside the
+// event lock and only when a monitor is reading the worker.
+fn fit_response(rows: &mut Vec<RequestProgress>) {
+  let mut buffer = Vec::new();
+  let mut bytes = 1; // '[' plus a comma or closing ']' for every row
+  for (i, row) in rows.iter().enumerate() {
+    buffer.clear();
+    serde_json::to_writer(&mut buffer, row).expect("request progress serializes to JSON");
+    bytes += buffer.len() + 1;
+    if bytes > MAX_RESPONSE_BYTES {
+      rows.truncate(i);
+      break;
+    }
   }
 }
 
@@ -93,7 +124,7 @@ impl Requests {
             self.active.remove(&oldest.clone());
           }
         }
-        self.completed.retain(|row| row.request_id != id);
+        self.forget(&id);
         let started_at_ms = self.admitted.remove(&id).unwrap_or(event.ts);
         self.active.insert(
           raw_id.to_owned(),
@@ -108,15 +139,18 @@ impl Requests {
       }
       Record(RecordEvent::IngressRejected(rejected)) => {
         self.admitted.remove(&id);
-        self.finish(RequestProgress {
-          request_id: id,
-          started_at_ms: rejected.started_ts,
-          elapsed_ms: elapsed(rejected.started_ts, event.ts),
-          endpoint: endpoint(&rejected.request_endpoint),
-          status: Some(rejected.status),
-          failed: true,
-          ..Default::default()
-        });
+        self.finish(
+          RequestProgress {
+            request_id: id,
+            started_at_ms: rejected.started_ts,
+            elapsed_ms: elapsed(rejected.started_ts, event.ts),
+            endpoint: endpoint(&rejected.request_endpoint),
+            status: Some(rejected.status),
+            failed: true,
+            ..Default::default()
+          },
+          event.ts,
+        );
       }
       Stage(StageEvent::Completed { success, .. }) => {
         if self.active.get(raw_id).is_some_and(|row| row.request_id == id) {
@@ -124,7 +158,7 @@ impl Requests {
           row.active = false;
           row.failed |= !success || row.status.is_some_and(|status| status >= 400);
           row.elapsed_ms = elapsed(row.started_at_ms, event.ts);
-          self.finish(row);
+          self.finish(row, event.ts);
         }
       }
       payload => {
@@ -134,7 +168,7 @@ impl Requests {
           .active
           .get_mut(raw_id)
           .filter(|row| row.request_id == id)
-          .or_else(|| self.completed.iter_mut().find(|row| row.request_id == id))
+          .or_else(|| self.completed.get_mut(&id))
         {
           update(row, payload);
         }
@@ -142,9 +176,29 @@ impl Requests {
     }
   }
 
-  fn finish(&mut self, row: RequestProgress) {
-    self.completed.push_front(row);
-    self.completed.truncate(MAX_COMPLETED);
+  fn forget(&mut self, id: &str) {
+    if let Some(old) = self.completed.remove(id) {
+      self.by_start.remove(&(old.started_at_ms, old.request_id));
+    }
+  }
+
+  fn finish(&mut self, row: RequestProgress, now: i64) {
+    self.forget(&row.request_id);
+    self.by_start.insert((row.started_at_ms, row.request_id.clone()));
+    self.completed.insert(row.request_id.clone(), row);
+    self.prune(now);
+  }
+
+  fn prune(&mut self, now: i64) {
+    let cutoff = now.saturating_sub(RECENT_WINDOW_MS);
+    // Even without a monitor, bound inline row storage to a response's
+    // worth of memory. All heap-backed labels have separate length limits.
+    while self.by_start.first().is_some_and(|(start, _)| {
+      *start < cutoff || self.completed.len() * std::mem::size_of::<RequestProgress>() > MAX_RESPONSE_BYTES
+    }) {
+      let (_, id) = self.by_start.pop_first().expect("nonempty start index");
+      self.completed.remove(&id);
+    }
   }
 }
 

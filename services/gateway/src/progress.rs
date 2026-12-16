@@ -7,6 +7,9 @@ mod tracker;
 #[cfg(all(unix, feature = "runtime"))]
 pub(crate) use tracker::ProgressTracker;
 
+/// Include attempts started during the last five minutes, plus ongoing work.
+pub const RECENT_WINDOW_MS: i64 = 5 * 60 * 1000;
+
 /// Only request identifiers, routing labels and counters cross the socket.
 /// The request ID includes the attempt suffix used by request history.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]

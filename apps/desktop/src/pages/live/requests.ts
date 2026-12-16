@@ -4,6 +4,9 @@ import type {
   RequestProgress,
 } from "../../lib/types";
 
+export const RECENT_WINDOW_MINUTES = 5;
+const RECENT_WINDOW_MS = RECENT_WINDOW_MINUTES * 60_000;
+
 export type FeedRow = (RequestProgress | RecordedRequest) & {
   active: boolean;
   tone: "active" | "error" | "pending" | "complete";
@@ -69,38 +72,48 @@ function median(values: number[]) {
     : (values[middle - 1] + values[middle]) / 2;
 }
 
-// Attempt IDs already include the retry suffix. A request ID may recur in
-// another day's database, so the start time is part of the join.
+// Attempt IDs include retry suffixes but can recur across daily databases.
+function attemptKey(row: RequestProgress | RecordedRequest) {
+  return row.started_at_ms + ":" + row.request_id;
+}
+
 export function requestFeed(
   live: LiveSnapshot | null | undefined,
   recorded: RecordedRequest[],
+  now_ms: number,
 ) {
-  const remaining = new Set(recorded);
+  const since_ms = now_ms - RECENT_WINDOW_MS;
+  const recentStart = (ts: number) => ts >= since_ms && ts <= now_ms;
+  // Index the live rows once. Large bursts can produce thousands of saved
+  // attempts in five minutes, and a long stream can predate the window.
+  const unmatched = new Map<string, FeedRow[]>();
   const rows: FeedRow[] = [];
   for (const request of live?.requests ?? []) {
-    const match = recorded.find(
-      (r) =>
-        r.request_id === request.request_id &&
-        r.started_at_ms === request.started_at_ms &&
-        remaining.has(r),
-    );
-    if (match) remaining.delete(match);
-    rows.push(feedRow(request, match));
+    if (!request.active && !recentStart(request.started_at_ms)) continue;
+    const row = feedRow(request);
+    const key = attemptKey(row);
+    const matches = unmatched.get(key);
+    if (matches) matches.push(row);
+    else unmatched.set(key, [row]);
+    rows.push(row);
   }
-  for (const r of remaining) rows.push(feedRow(r, r));
+  for (const r of recorded) {
+    const match = unmatched.get(attemptKey(r))?.pop();
+    if (match) match.recorded = r;
+    else if (recentStart(r.started_at_ms)) rows.push(feedRow(r, r));
+  }
   rows.sort(
     (a, b) =>
       Number(b.active) - Number(a.active) || b.started_at_ms - a.started_at_ms,
   );
   const active = rows.filter((row) => row.active);
-  const recent = rows.slice(active.length, active.length + 50);
-  const visible = [...active, ...recent];
+  const recent = rows.slice(active.length);
   const rates = active.flatMap((r) => r.speed ?? []);
-  const tokens = visible.flatMap((r) => r.tokens ?? []);
+  const tokens = rows.flatMap((r) => r.tokens ?? []);
   // The frontend counts request leases, while workers track attempts.
   // The two reads can straddle a completion, even with every worker reporting.
   return {
-    rows: visible,
+    rows,
     in_flight: live?.in_flight ?? null,
     can_filter_active:
       active.length > 0 ||
@@ -112,9 +125,9 @@ export function requestFeed(
     median: median(recent.flatMap((r) => r.elapsed_ms ?? [])),
     tokens: tokens.length ? tokens.reduce((sum, n) => sum + n, 0) : null,
     token_reports: tokens.length,
-    errors: visible.filter((r) => r.failed).length,
+    errors: rows.filter((r) => r.failed).length,
     active: active.length,
-    max_speed: Math.max(0, ...visible.map((r) => r.speed ?? 0)),
+    max_speed: rows.reduce((max, r) => Math.max(max, r.speed ?? 0), 0),
   };
 }
 

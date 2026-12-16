@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import {
   Activity,
   ArrowDown,
@@ -19,6 +19,7 @@ import { formatBytes } from "../lib/format";
 import { useGateway } from "../lib/gateway";
 import type { RecordedRequest } from "../lib/types";
 import {
+  RECENT_WINDOW_MINUTES,
   requestFeed,
   requestView,
   type FeedRow,
@@ -52,14 +53,14 @@ export function Live({ active, onOpen, onGateway }: LiveProps) {
   const { data: gateway, error: gateway_error } = useGateway();
   const [filter, setFilter] = useState<FeedFilter>("all");
   const [query, setQuery] = useState("");
-  const { live, history, state, paused, togglePause } = useFeed(
+  const { live, history, state, now_ms, paused, togglePause } = useFeed(
     active,
     gateway?.state,
   );
   const running = state === "running";
   const stopped = state === "stopped";
   const snapshot = running ? live.data : undefined;
-  const feed = requestFeed(snapshot, history.data ?? []);
+  const feed = requestFeed(snapshot, history.data ?? [], now_ms);
   const { rows, filters, selected } = requestView(feed, filter, query);
   const loading = !history.updated && !history.error && !feed.rows.length;
   const updated = snapshot ? live.updated : history.updated;
@@ -94,12 +95,12 @@ export function Live({ active, onOpen, onGateway }: LiveProps) {
     if (loading) return "Reading recent requests…";
     if (searching) return "No matching requests";
     if (selected === "active") return "No requests in flight";
-    if (selected === "errors") return "No recent errors";
+    if (selected === "errors")
+      return `No errors in the last ${RECENT_WINDOW_MINUTES} minutes`;
     if (history.error) return "Request history unavailable";
-    if (feed.in_flight) return "No requests recorded yet";
-    return running && !paused
-      ? "Waiting for the next request"
-      : "No recent requests";
+    if (feed.in_flight)
+      return `No saved requests in the last ${RECENT_WINDOW_MINUTES} minutes`;
+    return `No requests in the last ${RECENT_WINDOW_MINUTES} minutes`;
   }
 
   const notice = sourceNotice();
@@ -107,6 +108,12 @@ export function Live({ active, onOpen, onGateway }: LiveProps) {
     <section className="live-page">
       <header className="live-heading">
         <h1>Live requests</h1>
+        <span
+          className="live-window"
+          title="Recent requests by start time, plus all ongoing requests"
+        >
+          <Clock3 size={14} /> Last {RECENT_WINDOW_MINUTES} min
+        </span>
         <span className="live-last-update">
           {updateLabel()} {updated ? clock.format(updated) : ""}
         </span>
@@ -234,40 +241,96 @@ export function Live({ active, onOpen, onGateway }: LiveProps) {
           <span title="Received bytes divided by elapsed time">Avg. speed</span>
           <span>Tokens</span>
         </div>
-        <div className="live-list">
-          {rows.map((row) => (
-            <TrafficRow
-              key={
-                row.request_id +
-                ":" +
-                row.started_at_ms +
-                ("row_id" in row ? ":" + row.row_id : "")
-              }
-              row={row}
-              max_speed={feed.max_speed}
-              onOpen={onOpen}
-            />
-          ))}
-          {!rows.length && (
-            <div className="live-empty" role="status">
-              <Clock3 size={22} />
-              {emptyMessage()}
-              {(searching || selected !== "all") && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setQuery("");
-                    setFilter("all");
-                  }}
-                >
-                  Show all requests
-                </button>
-              )}
-            </div>
-          )}
-        </div>
+        {rows.length ? (
+          <TrafficList
+            key={selected + ":" + query}
+            rows={rows}
+            max_speed={feed.max_speed}
+            onOpen={onOpen}
+          />
+        ) : (
+          <div className="live-empty" role="status">
+            <Clock3 size={22} />
+            {emptyMessage()}
+            {(searching || selected !== "all") && (
+              <button
+                type="button"
+                onClick={() => {
+                  setQuery("");
+                  setFilter("all");
+                }}
+              >
+                Show all requests
+              </button>
+            )}
+          </div>
+        )}
       </div>
     </section>
+  );
+}
+
+// Five minutes can span thousands of requests. Keep the entire filtered
+// list scrollable, but only mount the viewport and a few rows on either side.
+const ROW_HEIGHT = 58;
+const OVERSCAN = 8;
+
+function TrafficList({
+  rows,
+  max_speed,
+  onOpen,
+}: {
+  rows: FeedRow[];
+  max_speed: number;
+  onOpen: LiveProps["onOpen"];
+}) {
+  const list = useRef<HTMLDivElement>(null);
+  const [viewport, setViewport] = useState({ top: 0, height: 0 });
+  useLayoutEffect(() => {
+    const element = list.current!;
+    function measure() {
+      setViewport({ top: element.scrollTop, height: element.clientHeight });
+    }
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    element.addEventListener("scroll", measure);
+    return () => {
+      observer.disconnect();
+      element.removeEventListener("scroll", measure);
+    };
+  }, []);
+  const height = rows.length * ROW_HEIGHT;
+  const top = Math.max(0, Math.min(viewport.top, height - viewport.height));
+  const first = Math.max(0, Math.floor(top / ROW_HEIGHT) - OVERSCAN);
+  const end = Math.min(
+    rows.length,
+    Math.ceil((top + viewport.height) / ROW_HEIGHT) + OVERSCAN,
+  );
+  return (
+    <div className="live-list" ref={list}>
+      <div
+        style={{
+          paddingTop: first * ROW_HEIGHT,
+          paddingBottom: height - end * ROW_HEIGHT,
+        }}
+      >
+        {rows.slice(first, end).map((row) => (
+          <TrafficRow
+            key={
+              row.started_at_ms +
+              ":" +
+              row.request_id +
+              ":" +
+              (row.recorded?.row_id ?? "")
+            }
+            row={row}
+            max_speed={max_speed}
+            onOpen={onOpen}
+          />
+        ))}
+      </div>
+    </div>
   );
 }
 
@@ -370,6 +433,7 @@ function TrafficRow({
   return recorded ? (
     <button
       className="live-columns live-row"
+      style={{ height: ROW_HEIGHT }}
       data-tone={tone}
       type="button"
       onClick={() => onOpen(recorded)}
@@ -378,7 +442,12 @@ function TrafficRow({
       {content}
     </button>
   ) : (
-    <div className="live-columns live-row" data-tone={tone} title={label}>
+    <div
+      className="live-columns live-row"
+      style={{ height: ROW_HEIGHT }}
+      data-tone={tone}
+      title={label}
+    >
       {content}
     </div>
   );

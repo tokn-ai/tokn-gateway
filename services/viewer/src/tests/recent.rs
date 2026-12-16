@@ -1,6 +1,94 @@
 use super::support::write_request;
-use crate::recent_requests;
+use crate::{recent_requests, requests_in_window};
 use tokn_persistence::requests::open_day_db;
+
+const MIDNIGHT: i64 = 946_684_800_000; // 2000-01-01 UTC
+
+#[test]
+fn request_window_keeps_all_attempts_including_ties_and_both_boundaries() {
+  let tmp = tempfile::tempdir().unwrap();
+  let dir = tmp.path();
+  let since = MIDNIGHT - 120_000;
+  let now = MIDNIGHT + 180_000;
+  assert!(requests_in_window(dir, since, now, &[]).unwrap().is_empty());
+  write_request(dir, "1999-12-31", "expired", since - 1, None, None);
+  write_request(dir, "1999-12-31", "first", since, None, None);
+  write_request(dir, "2000-01-01", "last", now, None, None);
+  write_request(dir, "2000-01-01", "future", now + 1, None, None);
+  let conn = open_day_db(&dir.join("2000-01-01.db")).unwrap();
+  conn
+    .execute(
+      "WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n < 550)
+       INSERT INTO request_connection (request_id, ts) SELECT 'burst-' || n, ? FROM ids",
+      [MIDNIGHT],
+    )
+    .unwrap();
+
+  let rows = requests_in_window(dir, since, now, &[]).unwrap();
+  assert_eq!(rows.len(), 552);
+  assert_eq!(rows[0].request_id, "last");
+  assert_eq!(rows[1].request_id, "burst-550");
+  assert_eq!(rows[550].request_id, "burst-1");
+  assert_eq!(rows[551].request_id, "first");
+  assert_eq!(rows[551].day, "1999-12-31");
+  assert_eq!(rows[551].row_id, 2);
+  assert!(requests_in_window(dir, now + 2, now + 3, &[]).unwrap().is_empty());
+}
+
+#[test]
+fn request_window_looks_up_only_requested_older_times_and_skips_unrelated_days_and_archives() {
+  let tmp = tempfile::tempdir().unwrap();
+  let dir = tmp.path();
+  let previous = MIDNIGHT - 50;
+  let older = MIDNIGHT + 100;
+  write_request(dir, "1999-12-31", "previous", previous, None, None);
+  write_request(dir, "2000-01-01", "old", older - 1, None, None);
+  write_request(dir, "2000-01-01", "slow", older, None, None);
+  write_request(dir, "2000-01-01", "new", older + 1, None, None);
+  std::fs::write(dir.join("1999-12-30.db"), b"unrelated").unwrap();
+  std::fs::write(dir.join("2000-01-02.db.zstd"), b"invalid archive").unwrap();
+
+  let rows = requests_in_window(dir, older + 1, older + 2, &[older, previous, older, older + 1]).unwrap();
+  let ids: Vec<_> = rows.iter().map(|r| r.request_id.as_str()).collect();
+  assert_eq!(ids, ["new", "slow", "previous"]);
+  assert!(
+    requests_in_window(dir, MIDNIGHT + 86_400_000, MIDNIGHT + 86_400_500, &[])
+      .unwrap()
+      .is_empty()
+  );
+}
+
+#[test]
+fn request_window_rounds_legacy_seconds_inward_at_subsecond_bounds() {
+  let tmp = tempfile::tempdir().unwrap();
+  let dir = tmp.path();
+  let conn = rusqlite::Connection::open(dir.join("2000-01-01.db")).unwrap();
+  for migration in &tokn_persistence::requests::MIGRATIONS[..7] {
+    conn.execute_batch(migration.sql).unwrap();
+  }
+  conn
+    .execute_batch(
+      "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_ts INTEGER NOT NULL);
+       INSERT INTO schema_migrations VALUES (7, 'split_requests', 0);
+       INSERT INTO request_connection (request_id, ts)
+       VALUES ('before', 946684800), ('during', 946684801), ('after', 946684802);",
+    )
+    .unwrap();
+  let rows = requests_in_window(dir, MIDNIGHT + 1, MIDNIGHT + 1_999, &[]).unwrap();
+  assert_eq!(rows.len(), 1);
+  assert_eq!(rows[0].request_id, "during");
+  assert_eq!(rows[0].started_at_ms, MIDNIGHT + 1_000);
+
+  let rows = requests_in_window(
+    dir,
+    MIDNIGHT + 1_500,
+    MIDNIGHT + 1_999,
+    &[MIDNIGHT + 999, MIDNIGHT + 1_000],
+  )
+  .unwrap();
+  assert_eq!(rows.len(), 1);
+  assert_eq!(rows[0].request_id, "during");
+}
 
 #[test]
 fn recent_requests_read_metadata_and_sizes_across_midnight_without_restoring_archives() {

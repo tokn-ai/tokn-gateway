@@ -101,7 +101,7 @@ fn progress_distinguishes_retries_and_late_completion_records() {
     chunks: 1,
   });
 
-  let rows = tracker.snapshot();
+  let rows = tracker.snapshot_at(300);
   assert_eq!(rows.len(), 2);
   let row = &rows[0];
   assert!(row.active);
@@ -138,7 +138,7 @@ fn progress_distinguishes_retries_and_late_completion_records() {
       ..Default::default()
     })),
   ));
-  let rows = tracker.snapshot();
+  let rows = tracker.snapshot_at(380);
   let row = &rows[0];
   assert!(!row.active && !row.failed);
   assert_eq!(row.elapsed_ms, 170);
@@ -151,9 +151,39 @@ fn progress_distinguishes_retries_and_late_completion_records() {
 }
 
 #[test]
-fn buffered_attempts_and_labels_are_bounded() {
+fn five_minute_window_uses_start_time_and_keeps_active_attempts() {
   let mut tracker = ProgressTracker::default();
-  for i in 0..(MAX_COMPLETED + 1) {
+  let now = 1_000_000;
+  let cutoff = now - 300_000;
+  for (id, ts) in [
+    ("stream", 10),
+    ("old", cutoff - 1),
+    ("boundary", cutoff),
+    ("fresh", now),
+  ] {
+    tracker.handle(&event(id, 0, ts, started()));
+  }
+  for id in ["fresh", "boundary", "old"] {
+    tracker.handle(&event(id, 0, now, completed(true)));
+  }
+  let rows = tracker.snapshot_at(now);
+  assert_eq!(
+    rows.iter().map(|row| row.request_id.as_str()).collect::<Vec<_>>(),
+    ["stream", "fresh", "boundary"]
+  );
+  assert_eq!(rows[0].elapsed_ms, now as u64 - 10);
+  // Expiry also happens when no new attempts have arrived.
+  assert_eq!(tracker.snapshot_at(now + 1).len(), 2);
+  assert_eq!(tracker.snapshot_at(now + 300_001).len(), 1);
+  tracker.handle(&event("stream", 0, now + 300_002, completed(true)));
+  assert!(tracker.snapshot_at(now + 300_002).is_empty());
+}
+
+#[test]
+fn recent_attempts_can_exceed_fifty_while_active_rows_and_labels_are_bounded() {
+  let mut tracker = ProgressTracker::default();
+  let recent = 75;
+  for i in 0..recent {
     let id = format!("complete-{i}");
     tracker.handle(&event(
       &id,
@@ -178,13 +208,56 @@ fn buffered_attempts_and_labels_are_bounded() {
     tracker.handle(&event(&format!("active-{i}"), 0, i as i64, started()));
   }
   tracker.handle(&event(&"x".repeat(MAX_LABEL_BYTES + 1), 0, 1000, started()));
-  let rows = tracker.snapshot();
-  assert_eq!(rows.len(), MAX_COMPLETED + MAX_ACTIVE);
-  assert!(rows.iter().all(|row| !row.request_id.ends_with("-0")));
+  let rows = tracker.snapshot_at(1000);
+  assert_eq!(rows.len(), recent + MAX_ACTIVE);
+  assert!(rows.iter().all(|row| row.request_id != "active-0"));
   assert!(rows[..MAX_ACTIVE].iter().all(|row| row.active));
   assert!(rows[MAX_ACTIVE..]
     .iter()
     .all(|row| !row.active && row.failed && row.received_bytes == 2 && row.endpoint.is_none()));
   assert!(label(&"曲".repeat(100)).unwrap().len() <= MAX_LABEL_BYTES);
   assert!(label("unsafe\nlabel").is_none());
+}
+
+#[test]
+fn busy_snapshot_keeps_all_tracked_active_rows_and_the_newest_completions_that_fit() {
+  let mut tracker = ProgressTracker::default();
+  let now = 10_000;
+  for ts in 1..=now {
+    let id = format!("request-{ts}");
+    tracker.handle(&event(&id, 0, ts, started()));
+    tracker.handle(&event(&id, 0, ts, completed(true)));
+  }
+  let escaped = "\"".repeat(MAX_LABEL_BYTES);
+  for i in 0..MAX_ACTIVE {
+    let id = format!("{i:03}{}", &escaped[3..]);
+    tracker.handle(&event(&id, 0, 0, started()));
+    tracker.handle(&event(
+      &id,
+      0,
+      1,
+      Stage(StageEvent::Resolve(ResolvedSummary {
+        agent_id: None,
+        model: escaped.as_str().into(),
+        resolved_endpoint: None,
+        upstream_model: escaped.as_str().into(),
+        upstream_endpoint: None,
+        account_id: escaped.as_str().into(),
+        provider_id: escaped.as_str().into(),
+      })),
+    ));
+  }
+  let mut rows = tracker.snapshot_at(now);
+  assert!(rows[..MAX_ACTIVE].iter().all(|row| row.active));
+  assert_eq!(rows[MAX_ACTIVE].started_at_ms, now);
+  assert!(rows[MAX_ACTIVE..]
+    .windows(2)
+    .all(|pair| pair[0].started_at_ms == pair[1].started_at_ms + 1));
+  assert!(serde_json::to_vec(&rows).unwrap().len() <= MAX_RESPONSE_BYTES);
+  let requests = tracker.0.lock().unwrap();
+  assert_eq!(requests.by_start.len(), requests.completed.len());
+  assert!(requests.completed.len() < now as usize);
+  let next = rows.last().unwrap().started_at_ms - 1;
+  rows.push(requests.completed[&format!("request-{next}")].clone());
+  assert!(serde_json::to_vec(&rows).unwrap().len() > MAX_RESPONSE_BYTES);
 }

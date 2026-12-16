@@ -50,12 +50,16 @@ impl RequestSchema {
     }
   }
 
-  pub(super) fn normalized_timestamp(self, ts: i64) -> i64 {
+  pub(super) fn timestamp_unit_ms(self) -> i64 {
     if self.version < CURRENT_TS_MILLIS_SCHEMA_VERSION {
-      ts.saturating_mul(1_000)
+      1_000
     } else {
-      ts
+      1
     }
+  }
+
+  pub(super) fn normalized_timestamp(self, ts: i64) -> i64 {
+    ts.saturating_mul(self.timestamp_unit_ms())
   }
 
   pub(super) fn timestamp_sql(self, column: &str) -> String {

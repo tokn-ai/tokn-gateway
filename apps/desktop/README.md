@@ -26,17 +26,19 @@ builds do not require WebKit/GTK or other desktop libraries.
 
 ## Monitor requests
 
-**Live** opens by default. It pins ongoing requests above the 50 most recent
-attempts. The summary shows the gateway's in-flight count, combined receive
-rate, median recorded time, reported tokens and errors. Search by model,
-provider, account, endpoint, request ID or status. **Pause** freezes updates
-while you read. Select a saved row to open that exact attempt in **Investigate**.
+**Live** opens by default. It shows requests started in the last five minutes
+and pins ongoing requests at the top, even when they started earlier.
+The summary shows the gateway's in-flight count, combined receive rate,
+median recorded time, reported tokens and errors. Search by model, provider,
+account, endpoint, request ID or status. **Pause** freezes the window until
+you resume. Select a saved row to open that exact attempt in **Investigate**.
 
 Live reads the private worker sockets once a second while visible. Each
-worker keeps up to 128 ongoing requests and 50 completions in memory,
-including when recording is disabled. The snapshot contains labels,
-identifiers and counters. The receive rate uses bytes divided by elapsed
-time after the first 50 ms, as in the terminal.
+worker reports up to 128 ongoing requests, then the newest completions
+that fit in its 512 KiB snapshot of labels, identifiers and counters.
+If recording is disabled, very busy workers can omit older completions.
+The receive rate uses bytes divided by elapsed time after the first 50 ms,
+as in the terminal.
 
 The gateway total covers all workers. Filter counts reflect the rows that
 match your search. **In flight** includes only attempts confirmed by worker
@@ -45,9 +47,10 @@ refreshes saved requests every second during traffic. A **Recorded** row
 has no completion time, even if it already has an HTTP status. Live resumes
 the selected filter when progress returns.
 
-Older workers need an upgrade to report individual requests. The app also
-reads the two newest unarchived request databases. When no live rows are
-available, **Median speed** uses recent requests with timing and size data.
+Older workers need an upgrade to report individual requests. Live reads
+all saved requests in the window across UTC midnight and looks up older
+ongoing attempts by start time and ID. When no live rows are available,
+**Median speed** uses recent requests with timing and size data.
 Speeds from saved response sizes are estimates. Missing timings or sizes
 display as a dash. No archives are unpacked for Live.
 
