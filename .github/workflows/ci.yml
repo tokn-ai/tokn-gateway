@@ -47,6 +47,23 @@ jobs:
       - name: Test container agent-test harness without credentials
         run: bun --cwd scripts test
 
+  tokn-agent:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: apps/tokn-agent
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.13
+      - run: bun install --frozen-lockfile
+      - run: bun run check
+      - run: bun test
+      - run: bun run build
+      - run: ./dist/tokn-agent --help
+
   format:
     runs-on: ubuntu-latest
     timeout-minutes: 15

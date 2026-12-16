@@ -725,6 +725,20 @@ for their server lifetime and call `shutdown` when serving ends.
 
 ## Agent integration
 
+### Launch a session
+
+Use [`tokn-agent`](apps/tokn-agent/README.md) to run Codex or OpenCode through
+an existing API profile or forward proxy. The standalone Bun CLI applies
+settings to the launched process. It requires no account import or agent link.
+
+```sh
+tokn-agent codex --via proxy
+tokn-agent opencode --via api --profile work
+tokn-agent models --profile work
+```
+
+### Persistent gateway bindings
+
 `agent link` writes the desired binding to `agent.yaml` and generates native
 v2 profiles and routes in the selected `config.toml`. An explicit `work.toml`
 uses `work.agent.yaml`. Only agent commands read this sidecar.
@@ -834,10 +848,9 @@ tokn-gateway proxy codex --help
 tokn-gateway proxy exec curl https://api.openai.com/v1/models
 ```
 
-Codex clients can reuse a daemon that already has its own proxy settings.
-Use the [Codex proxy tools](scripts/codex-proxy/README.md) to run an isolated
-session, manage the shared daemon, or route model requests through Tokn while
-keeping Remote Control on an encrypted tunnel.
+See [`tokn-agent` proxy mode](apps/tokn-agent/README.md#proxy-mode) for
+isolated sessions, shared services and an example that keeps Codex Remote
+Control on an encrypted tunnel.
 
 ## Version switching and A/B tests
 
@@ -887,7 +900,7 @@ validated routing configuration. Run `pnpm desktop` from that directory.
 | `providers/` | Upstream drivers for Copilot, DeepSeek, llama.cpp, OpenAI, OpenCode, and Z.AI. |
 | `endpoints/` | Chat Completions, Responses, and Messages schemas, shared endpoint types and macros, and cross-endpoint conversion. |
 | `services/` | Account management, request execution, gateway routing and proxying, and SQLite persistence. |
-| `apps/` | The gateway CLI entry point (`gateway-cli`), desktop app (`desktop`), Rust SDK (`sdk`), and Rust re-export crate (`tokn`). |
+| `apps/` | The gateway CLI (`gateway-cli`), Bun agent launcher (`tokn-agent`), desktop app (`desktop`), Rust SDK (`sdk`), and Rust re-export crate (`tokn`). |
 
 The Python and TypeScript SDK bindings live in `bindings/`. The desktop app
 has its own Cargo workspace under `apps/desktop/src-tauri`.
