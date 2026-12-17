@@ -1,0 +1,206 @@
+//! Read the selected bodies under a single database snapshot, then release it
+//! before inflating or parsing potentially large captures.
+use flate2::read::MultiGzDecoder;
+use rusqlite::types::ValueRef;
+use rusqlite::{params_from_iter, Row};
+use serde_json::Value;
+use std::io::Read;
+use std::path::Path;
+use tokn_core::endpoint::llm_operation;
+use tokn_persistence::request_archive::{
+  BODY_IS_DECODED, INBOUND_REQUEST_SLOT, INBOUND_RESPONSE_SLOT, OUTBOUND_REQUEST_SLOT, OUTBOUND_RESPONSE_SLOT,
+};
+
+use crate::database::DayConnection;
+use crate::days::request_day_files;
+use crate::requests::detail::request_lookup_condition;
+use crate::schema::RequestSchema;
+use crate::Result;
+
+// A single saved image edit can use the gateway's whole default capture budget.
+const MAX_DECODED_BODY_BYTES: u64 = 10 * 1024 * 1024;
+
+pub(super) struct Capture {
+  pub image_request: bool,
+  pub request: Option<CapturedBody>,
+  pub response: Option<CapturedBody>,
+}
+
+pub(super) fn load(requests_dir: &Path, day: &str, request_id: &str, row_id: Option<i64>) -> Result<Option<Capture>> {
+  let Some(day_file) = request_day_files(requests_dir)?
+    .into_iter()
+    .find(|file| file.day == day)
+  else {
+    return Ok(None);
+  };
+  let Some(conn) = day_file.open()? else {
+    return Ok(None);
+  };
+
+  let schema = RequestSchema::read(&conn)?;
+  let request_condition = request_lookup_condition(schema, row_id.is_some());
+  let usage = if schema.has_params_json() { "usage_json" } else { "NULL" };
+  let mut values = vec![rusqlite::types::Value::Text(request_id.to_string())];
+  if let Some(row_id) = row_id {
+    values.push(rusqlite::types::Value::Integer(row_id));
+  }
+  let mut statement = conn.prepare(&format!(
+    "SELECT endpoint, provider_id, model, inbound_req_url, outbound_req_url, {usage} AS usage_json,
+            inbound_req_headers, inbound_req_body, outbound_req_headers, outbound_req_body,
+            inbound_resp_headers, inbound_resp_body, outbound_resp_headers, outbound_resp_body
+     FROM requests WHERE {request_condition} LIMIT 1"
+  ))?;
+  let mut rows = statement.query(params_from_iter(values.iter()))?;
+  let Some(row) = rows.next()? else {
+    return Ok(None);
+  };
+
+  let request = read_body(
+    &conn,
+    request_id,
+    row,
+    [
+      (INBOUND_REQUEST_SLOT, "inbound_req_headers", "inbound_req_body"),
+      (OUTBOUND_REQUEST_SLOT, "outbound_req_headers", "outbound_req_body"),
+    ],
+  )?;
+  let response = read_body(
+    &conn,
+    request_id,
+    row,
+    [
+      (INBOUND_RESPONSE_SLOT, "inbound_resp_headers", "inbound_resp_body"),
+      (OUTBOUND_RESPONSE_SLOT, "outbound_resp_headers", "outbound_resp_body"),
+    ],
+  )?;
+
+  Ok(Some(Capture {
+    image_request: is_image_request(row),
+    request,
+    response,
+  }))
+}
+
+fn is_image_request(row: &Row<'_>) -> bool {
+  let text = |column: &str| row.get_ref(column).ok()?.as_str().ok();
+  let usage = text("usage_json").and_then(|raw| serde_json::from_str::<Value>(raw).ok());
+  let operation = llm_operation(
+    text("endpoint"),
+    usage.as_ref().and_then(|usage| usage["kind"].as_str()),
+    [text("model"), text("provider_id")]
+      .into_iter()
+      .flatten()
+      .any(|s| !s.trim().is_empty()),
+    text("inbound_req_url"),
+    text("outbound_req_url"),
+  );
+  matches!(
+    operation,
+    Some("images_edits" | "images_generations" | "images_variations")
+  )
+}
+
+pub(super) struct CapturedBody {
+  headers: Value,
+  bytes: Vec<u8>,
+  decoded: bool,
+}
+
+// Prefer the client capture, falling back to the provider when necessary.
+// Do not make a second copy of a multi-megabyte image in the unused direction.
+fn read_body(
+  conn: &DayConnection,
+  request_id: &str,
+  row: &Row<'_>,
+  candidates: [(u8, &str, &str); 2],
+) -> Result<Option<CapturedBody>> {
+  for (slot, headers, body) in candidates {
+    let (bytes, flags) = match conn.read_body(request_id, slot)? {
+      Some(stored) => stored,
+      None => (sql_bytes(row.get_ref(body)?).to_vec(), 0),
+    };
+    if !bytes.is_empty() {
+      return Ok(Some(CapturedBody {
+        headers: serde_json::from_slice(sql_bytes(row.get_ref(headers)?)).unwrap_or_default(),
+        bytes,
+        decoded: flags & BODY_IS_DECODED != 0,
+      }));
+    }
+  }
+  Ok(None)
+}
+
+fn sql_bytes(value: ValueRef<'_>) -> &[u8] {
+  match value {
+    ValueRef::Text(value) | ValueRef::Blob(value) => value,
+    _ => &[],
+  }
+}
+
+impl CapturedBody {
+  pub(super) fn request_json(self, image_request: bool) -> std::result::Result<Value, String> {
+    let content_type = header_str(&self.headers, "content-type").unwrap_or_default();
+    if image_request
+      && content_type
+        .split(';')
+        .next()
+        .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("multipart/form-data"))
+    {
+      let boundary = multer::parse_boundary(content_type).map_err(|_| "invalid multipart boundary")?;
+      return super::multipart::image_request(self.decode()?, boundary);
+    }
+    serde_json::from_slice(&self.decode()?).map_err(|error| error.to_string())
+  }
+
+  pub(super) fn response_bytes(mut self) -> std::result::Result<Vec<u8>, String> {
+    // Inline captures from earlier gateways can retain a wire encoding
+    // header even when the stored JSON or event stream is already decoded.
+    let raw = self.bytes.trim_ascii_start();
+    self.decoded |= [b"{".as_slice(), b"data:", b"event:", b"id:", b"retry:", b":"]
+      .iter()
+      .any(|prefix| raw.starts_with(prefix));
+    self.decode()
+  }
+
+  fn decode(self) -> std::result::Result<Vec<u8>, String> {
+    let encoding = if self.decoded {
+      String::new()
+    } else {
+      header_str(&self.headers, "content-encoding")
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase()
+    };
+    match encoding.as_str() {
+      "" | "identity" if self.bytes.len() as u64 <= MAX_DECODED_BODY_BYTES => Ok(self.bytes),
+      "" | "identity" => Err(format!("decoded body exceeds {MAX_DECODED_BODY_BYTES} bytes")),
+      "gzip" => bounded_read(MultiGzDecoder::new(self.bytes.as_slice())),
+      "zstd" => {
+        let mut decoder = zstd::stream::read::Decoder::new(self.bytes.as_slice()).map_err(|error| error.to_string())?;
+        decoder.window_log_max(26).map_err(|error| error.to_string())?;
+        bounded_read(decoder)
+      }
+      other => Err(format!("unsupported content encoding {other}")),
+    }
+  }
+}
+
+fn bounded_read(reader: impl Read) -> std::result::Result<Vec<u8>, String> {
+  let mut output = Vec::new();
+  reader
+    .take(MAX_DECODED_BODY_BYTES + 1)
+    .read_to_end(&mut output)
+    .map_err(|error| error.to_string())?;
+  if output.len() as u64 > MAX_DECODED_BODY_BYTES {
+    return Err(format!("decoded body exceeds {MAX_DECODED_BODY_BYTES} bytes"));
+  }
+  Ok(output)
+}
+
+fn header_str<'a>(headers: &'a Value, name: &str) -> Option<&'a str> {
+  headers
+    .as_object()?
+    .iter()
+    .find(|(key, _)| key.eq_ignore_ascii_case(name))
+    .and_then(|(_, value)| value.as_str())
+}
