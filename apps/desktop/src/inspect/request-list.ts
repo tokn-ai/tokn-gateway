@@ -7,6 +7,7 @@ import {
 } from "./format";
 import type { RequestSummary, TimezoneMode } from "./types";
 import { classificationSourceLabel } from "./request-classification";
+import { imageOperation, imageOperationLabel } from "../lib/llm-endpoint";
 
 export class RequestList extends LitElement {
   static properties = {
@@ -44,6 +45,11 @@ export class RequestList extends LitElement {
             .filter(Boolean)
             .join(" ");
           const title = request.model || route;
+          const operation =
+            request.model?.trim() || request.provider_id?.trim()
+              ? (imageOperation(request.endpoint) ??
+                imageOperation(request.inbound_req_url))
+              : undefined;
           const context =
             [request.provider_id, request.account_id]
               .filter(Boolean)
@@ -70,6 +76,7 @@ export class RequestList extends LitElement {
                   >${formatTimestamp(request.ts, this.timezone, true)}</time
                 >
                 <span class="row-context">
+                  ${operation ? html`<span class="request-classification-badge">${imageOperationLabel(operation)}</span>` : nothing}
                   ${
                     request.request_classification?.purpose === "compaction"
                       ? html`<span

@@ -37,10 +37,13 @@ The bracketed text icon beside a model marks context compaction. The
 lightning bolt marks **Fast** when the prepared outbound request uses the priority
 service tier. Each indicator can appear on its own or alongside the other.
 Older workers and recordings may lack priority metadata.
+The picture icon identifies image requests. Search for **Image edit**,
+**Image generation** or **Image variation** to narrow the list.
 
 **LLM only** starts on and applies to the list, filter counts and summary.
 Turn it off to include other HTTP traffic. Live remembers the choice on this
-device. Chat completions, messages, responses and routed compaction calls
+device. Chat completions, messages, responses, routed compaction calls and
+routed `/images/edits`, `/images/generations` and `/images/variations` requests
 qualify even when they fail. A model name alone does not qualify a request.
 When workers report only an aggregate count, Live shows a dash for the
 unknown LLM count. Turn off **LLM only** to see the gateway total.
@@ -79,6 +82,16 @@ request in the session tree when available.
 
 - **Conversation** opens on the latest exchange. Expand **Earlier messages**
   to see older inputs. Select a message for its full text and raw data.
+  Expand a message containing images or an **Image generation** call to see
+  its recorded images. Declaring a tool alone does not count as a generation.
+- Direct image requests open on the **Image edit**, **Image generation**
+  or **Image variation** tab. Compare the selected source and result, select
+  other images or a mask from the menus, and click a preview to enlarge it.
+  Press Escape to close it. The prompt, image settings and image and text
+  token counts appear when recorded. The viewer reads saved JSON and
+  multipart form uploads and complete results from JSON or event streams.
+  It only previews embedded PNG, JPEG, WebP and GIF data. It never fetches
+  remote URLs or file references.
 - **Tools** lists the tool definitions sent with a model request. Expand
   one to read its description, parameter types, required fields and original
   definition. For a namespace, open the group and select a tool inside it.

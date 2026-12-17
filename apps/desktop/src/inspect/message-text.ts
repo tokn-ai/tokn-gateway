@@ -17,6 +17,26 @@ function textPart(value: unknown): string | undefined {
   return typeof text === "string" ? text : undefined;
 }
 
+// Used only when the image parts and the original message are also visible.
+export function imageMessageText(value: unknown): string | undefined {
+  const message = jsonRecord(value);
+  if (message?.type === "image_generation_call") {
+    return typeof message.revised_prompt === "string"
+      ? message.revised_prompt
+      : undefined;
+  }
+  const parts = message?.content ?? message?.output ?? value;
+  if (!Array.isArray(parts)) return undefined;
+  const lines = parts.flatMap((part) => {
+    const block = jsonRecord(part);
+    if (block?.type !== "tool_result") return textPart(part) ?? [];
+    return Array.isArray(block.content)
+      ? block.content.map(textPart)
+      : (textPart(block.content) ?? []);
+  });
+  return lines.filter(Boolean).join("\n") || undefined;
+}
+
 export function messageText(value: unknown): string | undefined {
   if (typeof value === "string") return value.trim() ? value : undefined;
   const message = jsonRecord(value);

@@ -1,6 +1,9 @@
 import { html } from "lit";
 
 const paths = {
+  image:
+    "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM3 17l5-5 3 3 5-6 5 6M10 8a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0Z",
+  expand: "M9 3H3v6m12-6h6v6M3 15v6h6m6 0h6v-6",
   person:
     "M4 20v-1a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v1 M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0",
   assistant:

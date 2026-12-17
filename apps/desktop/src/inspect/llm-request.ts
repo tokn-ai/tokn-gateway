@@ -1,4 +1,8 @@
-import { isLlmEndpoint } from "../lib/llm-endpoint.js";
+import {
+  imageOperation,
+  isLlmEndpoint,
+  type ImageOperation,
+} from "../lib/llm-endpoint.js";
 import { jsonRecord, numberField, stringField } from "./format.js";
 import { readRequestClassification } from "./request-classification.js";
 import type { LlmMessageSummary, RequestClassification } from "./types.js";
@@ -16,6 +20,7 @@ export function messageRole({
   kind,
   role,
 }: Pick<LlmMessageSummary, "kind" | "role">) {
+  if (kind === "image_generation_call") return "image";
   const action = toolActions.get(kind);
   if (action === "Tool call") return "call";
   if (action === "Tool result" || role === "tool") return "result";
@@ -30,12 +35,23 @@ export function messageHeading({
   kind,
   name,
   call_id,
-}: Pick<LlmMessageSummary, "role" | "phase" | "kind" | "name" | "call_id">) {
+  image_count,
+}: Pick<
+  LlmMessageSummary,
+  "role" | "phase" | "kind" | "name" | "call_id" | "image_count"
+>) {
+  if (kind === "image_generation_call") {
+    return {
+      title: "Image generation",
+      meta: phase === "input" ? "Input" : "Output",
+    };
+  }
   const action = toolActions.get(kind);
   const title = action && name ? `${action} · ${name}` : (action ?? role);
   const meta = [
     phase === "input" ? "Input" : phase === "output" ? "Output" : phase,
     !action && kind !== "message" && kind !== role && kind.replaceAll("_", " "),
+    image_count && `${image_count} ${image_count === 1 ? "image" : "images"}`,
     call_id && (call_id.length > 8 ? `…${call_id.slice(-8)}` : call_id),
   ]
     .filter(Boolean)
@@ -104,29 +120,43 @@ function endpointPath(value: unknown): string | undefined {
   }
 }
 
-export function isLlmRequest(request: Record<string, unknown>): boolean {
+export type RequestKind = "http" | "conversation" | ImageOperation;
+
+// Mirror the monitor's trust boundary. A known label is enough, but an
+// arbitrary proxy path also needs a model or provider before we inspect it.
+export function requestKind(request: Record<string, unknown>): RequestKind {
   const usage = jsonRecord(request.usage_json);
-  if (
-    isLlmEndpoint(stringField(usage ?? {}, "kind")) ||
-    isLlmEndpoint(stringField(request, "endpoint"))
-  ) {
-    return true;
+  for (const label of [
+    stringField(request, "endpoint"),
+    stringField(usage ?? {}, "kind"),
+  ]) {
+    if (isLlmEndpoint(label)) return imageOperation(label) ?? "conversation";
   }
 
   const has_route_identity =
     stringField(request, "model")?.trim() ||
     stringField(request, "provider_id")?.trim();
   if (!has_route_identity) {
-    return false;
+    return "http";
   }
 
-  return [request.endpoint, request.inbound_req_url, request.outbound_req_url]
-    .map(endpointPath)
-    .some(
-      (path) =>
-        path !== undefined &&
-        LLM_PATH_SUFFIXES.some((suffix) => path.endsWith(suffix)),
-    );
+  for (const value of [
+    request.endpoint,
+    request.inbound_req_url,
+    request.outbound_req_url,
+  ]) {
+    const path = endpointPath(value);
+    if (!path) continue;
+    const operation = imageOperation(path);
+    if (operation) return operation;
+    if (LLM_PATH_SUFFIXES.some((suffix) => path.endsWith(suffix)))
+      return "conversation";
+  }
+  return "http";
+}
+
+export function isLlmRequest(request: Record<string, unknown>): boolean {
+  return requestKind(request) !== "http";
 }
 
 function readUsage(request: Record<string, unknown>): LlmUsage {

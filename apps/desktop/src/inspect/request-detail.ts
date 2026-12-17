@@ -21,7 +21,7 @@ import type {
 } from "./types";
 import { isCodexWebSearchEndpoint } from "./web-search";
 import { icon, type IconName } from "./icons";
-import { isLlmRequest, tokenSummary } from "./llm-request";
+import { requestKind, tokenSummary, type RequestKind } from "./llm-request";
 
 const reason: Record<string, string> = {
   400: "Bad request",
@@ -258,19 +258,23 @@ export class RequestDetailView extends LitElement {
     `;
   }
 
-  private renderTab(detail: RequestDetail, request_id: string, llm: boolean) {
+  private renderTab(
+    detail: RequestDetail,
+    request_id: string,
+    kind: RequestKind,
+  ) {
     switch (this.active_tab) {
       case "payloads":
         return renderPayloads(detail, request_id);
       case "metadata":
         return renderMetadata(detail, this.timezone);
       default:
-        return llm
+        return kind !== "http"
           ? html` <llm-request-overview
+              .image_operation=${kind === "conversation" ? undefined : kind}
+              .request_detail=${detail}
               .tab=${this.active_tab}
-              .day=${detail.day}
               .request_id=${request_id}
-              .row_id=${detail.row_id}
             ></llm-request-overview>`
           : this.renderHttpOverview(detail.request);
     }
@@ -400,7 +404,7 @@ export class RequestDetailView extends LitElement {
     const account =
       stringField(request, "account_id") ?? this.summary?.account_id;
     const route = [provider, account].filter(Boolean).join(" / ");
-    const llm = isLlmRequest(request);
+    const kind = requestKind(request);
     const provider_status =
       numberField(request, "outbound_resp_status") ??
       this.summary?.outbound_resp_status;
@@ -514,7 +518,7 @@ export class RequestDetailView extends LitElement {
           aria-label="Request detail sections"
           @keydown=${this.tabKeydown}
         >
-          ${detailTabs(llm).map(
+          ${detailTabs(kind).map(
             (tab) => html`
               <button
                 id="request-tab-${tab.id}"
@@ -537,7 +541,7 @@ export class RequestDetailView extends LitElement {
           aria-labelledby="request-tab-${this.active_tab}"
           tabindex="0"
         >
-          ${this.renderTab(this.detail, request_id, llm)}
+          ${this.renderTab(this.detail, request_id, kind)}
         </section>
       </section>
     `;

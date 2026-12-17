@@ -1,4 +1,6 @@
 import type { DetailTab } from "./types";
+import type { RequestKind } from "./llm-request";
+import { imageOperationLabel } from "../lib/llm-endpoint";
 
 const sharedTabs = [
   { id: "payloads", label: "Payloads", icon: "payloads" },
@@ -14,8 +16,13 @@ const httpTabs = [
   ...sharedTabs,
 ] as const;
 
-export function detailTabs(llm: boolean) {
-  return llm ? llmTabs : httpTabs;
+export function detailTabs(kind: RequestKind) {
+  if (kind === "conversation") return llmTabs;
+  if (kind === "http") return httpTabs;
+  return [
+    { id: "overview", label: imageOperationLabel(kind), icon: "image" },
+    ...sharedTabs,
+  ] as const;
 }
 
 export function parseDetailTab(tab: string | null): DetailTab {

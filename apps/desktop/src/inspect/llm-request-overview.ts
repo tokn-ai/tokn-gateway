@@ -4,7 +4,10 @@ import { readInspector, isAbortError } from "./api";
 import "./llm-expandable-item";
 import { splitExchange } from "./exchange";
 import { icon } from "./icons";
+import { renderImageRequest } from "./image-request";
+import type { ImageOperation } from "../lib/llm-endpoint";
 import type {
+  RequestDetail,
   LlmRequestContentSummary,
   LlmMessageSummary,
   LoadState,
@@ -14,9 +17,9 @@ import type {
 export class LlmRequestOverview extends LitElement {
   static properties = {
     tab: { type: String },
-    day: { type: String },
+    request_detail: { attribute: false },
+    image_operation: { attribute: false },
     request_id: { type: String },
-    row_id: { type: String },
     content_state: { type: String, state: true },
     history_open: { type: Boolean, state: true },
     content_summary: { attribute: false, state: true },
@@ -24,9 +27,9 @@ export class LlmRequestOverview extends LitElement {
   };
 
   declare tab: DetailTab;
-  declare day: string;
+  declare request_detail: RequestDetail;
+  declare image_operation?: ImageOperation;
   declare request_id: string;
-  declare row_id: string;
   declare content_state: LoadState;
   declare history_open: boolean;
   declare content_summary: LlmRequestContentSummary | undefined;
@@ -37,9 +40,7 @@ export class LlmRequestOverview extends LitElement {
   constructor() {
     super();
     this.tab = "overview";
-    this.day = "";
     this.request_id = "";
-    this.row_id = "";
     this.content_state = "idle";
     this.history_open = false;
   }
@@ -53,21 +54,21 @@ export class LlmRequestOverview extends LitElement {
     super.disconnectedCallback();
   }
 
-  protected updated(changed_properties: PropertyValues<this>) {
+  protected willUpdate(changed_properties: PropertyValues<this>) {
+    // Refresh the summary when the same in-flight request is read again.
     if (
-      changed_properties.has("day") ||
-      changed_properties.has("request_id") ||
-      changed_properties.has("row_id")
+      changed_properties.has("request_detail") ||
+      changed_properties.has("request_id")
     ) {
       void this.loadContentSummary();
     }
   }
 
   private async loadContentSummary() {
-    if (!this.day || !this.request_id || !this.row_id) {
+    const { request_detail, request_id } = this;
+    if (!request_detail?.day || !request_id || !request_detail.row_id) {
       return;
     }
-    const identity = `${this.day}:${this.request_id}:${this.row_id}`;
     this.content_controller?.abort();
     const controller = new AbortController();
     this.content_controller = controller;
@@ -77,9 +78,9 @@ export class LlmRequestOverview extends LitElement {
     this.content_error = undefined;
     try {
       const params = new URLSearchParams({
-        day: this.day,
-        request_id: this.request_id,
-        row_id: this.row_id,
+        day: request_detail.day,
+        request_id,
+        row_id: request_detail.row_id,
       });
       const summary = await readInspector<LlmRequestContentSummary>(
         `/api/request-llm-summary?${params}`,
@@ -87,7 +88,8 @@ export class LlmRequestOverview extends LitElement {
       );
       if (
         this.content_controller !== controller ||
-        identity !== `${this.day}:${this.request_id}:${this.row_id}`
+        request_detail !== this.request_detail ||
+        request_id !== this.request_id
       ) {
         return;
       }
@@ -101,7 +103,7 @@ export class LlmRequestOverview extends LitElement {
       this.content_error =
         error instanceof Error
           ? error.message
-          : "Unable to load messages and tools";
+          : "Unable to load request content";
     } finally {
       if (this.content_controller === controller) {
         this.content_controller = undefined;
@@ -111,9 +113,9 @@ export class LlmRequestOverview extends LitElement {
 
   private itemUrl(endpoint: string, index: number): string {
     const params = new URLSearchParams({
-      day: this.day,
+      day: this.request_detail.day,
       request_id: this.request_id,
-      row_id: this.row_id,
+      row_id: this.request_detail.row_id,
       index: String(index),
     });
     return `${endpoint}?${params}`;
@@ -144,11 +146,12 @@ export class LlmRequestOverview extends LitElement {
   }
 
   render() {
+    const topic = this.image_operation ? "image details" : "messages and tools";
     if (this.content_state === "idle" || this.content_state === "loading") {
       return html`
         <section class="llm-content-state" aria-live="polite">
           <span class="spinner" aria-hidden="true"></span>
-          <span>Loading messages and tools…</span>
+          <span>Loading ${topic}…</span>
         </section>
       `;
     }
@@ -156,7 +159,7 @@ export class LlmRequestOverview extends LitElement {
       return html`
         <section class="llm-content-state error-state" role="alert">
           <div>
-            <strong>Messages and tools could not be loaded</strong
+            <strong>Could not load ${topic}</strong
             ><span>${this.content_error}</span>
           </div>
           <button type="button" @click=${() => void this.loadContentSummary()}>
@@ -171,7 +174,15 @@ export class LlmRequestOverview extends LitElement {
     }
     return html`
       ${summary.warning ? html`<p class="llm-content-warning">${summary.warning}</p>` : nothing}
-      ${this.tab === "tools" ? this.renderTools(summary) : this.renderConversation(summary)}
+      ${
+        this.image_operation
+          ? renderImageRequest(summary, this.image_operation, (index) =>
+              this.itemUrl("/api/request-llm-message", index),
+            )
+          : this.tab === "tools"
+            ? this.renderTools(summary)
+            : this.renderConversation(summary)
+      }
     `;
   }
 

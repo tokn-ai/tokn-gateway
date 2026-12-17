@@ -1,5 +1,29 @@
 import { strict as assert } from "node:assert";
-import { messageText } from "./message-text";
+import { imageMessageText, messageText } from "./message-text";
+
+const picture = { type: "input_image", image_url: "private" };
+assert.equal(
+  imageMessageText({
+    content: [
+      picture,
+      { type: "input_text", text: "Compare" },
+      {
+        type: "tool_result",
+        content: [picture, { type: "text", text: "Second" }],
+      },
+    ],
+  }),
+  "Compare\nSecond",
+);
+assert.equal(imageMessageText({ output: [picture] }), undefined);
+assert.equal(
+  imageMessageText({
+    type: "image_generation_call",
+    result: "bytes",
+    revised_prompt: "A still life",
+  }),
+  "A still life",
+);
 
 const source = '  const value = "hello";\n  return value;\n';
 assert.equal(messageText(source), source);

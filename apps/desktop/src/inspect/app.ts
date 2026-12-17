@@ -1,5 +1,6 @@
 import inspectorStyles from "./styles.css?inline";
 import readerStyles from "./reader.css?inline";
+import imageStyles from "./images.css?inline";
 import sectionStyles from "./request-sections.css?inline";
 import sessionStyles from "./session-detail.css?inline";
 import { LitElement, html, nothing, unsafeCSS, type PropertyValues } from "lit";
@@ -14,7 +15,7 @@ import {
 import { investigationTarget, requestTimeline } from "./request-timeline";
 import { renderRequestSnapshot } from "./request-snapshot";
 import { parseDetailTab } from "./detail-tabs";
-import { isLlmRequest } from "./llm-request";
+import { requestKind } from "./llm-request";
 import "./request-detail";
 import "./request-list";
 import "./session-views";
@@ -217,6 +218,7 @@ class InspectApp extends LitElement {
   static styles = [
     inspectorStyles,
     readerStyles,
+    imageStyles,
     sectionStyles,
     sessionStyles,
   ].map((style) => unsafeCSS(style));
@@ -829,7 +831,8 @@ class InspectApp extends LitElement {
         this.selected_request_row_id = detail.row_id;
         this.request_detail_state = "ready";
         const reset_tools =
-          this.active_detail_tab === "tools" && !isLlmRequest(detail.request);
+          this.active_detail_tab === "tools" &&
+          requestKind(detail.request) !== "conversation";
         if (reset_tools) this.active_detail_tab = "overview";
         if (history_mode || locator_changed || reset_tools) {
           this.syncUrl("replace");

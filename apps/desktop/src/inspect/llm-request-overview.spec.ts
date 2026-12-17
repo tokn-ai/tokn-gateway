@@ -3,6 +3,7 @@ import {
   cacheReadPercent,
   isLlmRequest,
   messageHeading,
+  requestKind,
   tokenSummary,
 } from "./llm-request.js";
 import {
@@ -284,6 +285,55 @@ assertEqual(
 );
 
 const overview = buildLlmRequestOverview(request);
+assertEqual(
+  requestKind({ model: "gpt-image-2", endpoint: "/proxy/images/edits" }),
+  "images_edits",
+  "recognize a routed image edit without token metadata",
+);
+assertEqual(
+  requestKind({
+    provider_id: "test",
+    inbound_req_url: "https://example.test/V1/images/GENERATIONS/?key=private",
+  }),
+  "images_generations",
+  "recognize paths without query parameters",
+);
+assertEqual(
+  requestKind({ endpoint: "images_variations" }),
+  "images_variations",
+  "typed image labels do not need a route",
+);
+assertEqual(
+  requestKind({ model: "gpt-image-2", endpoint: "responses" }),
+  "conversation",
+  "an image model alone does not identify an Images endpoint",
+);
+assertEqual(
+  requestKind({ endpoint: "/v1/images/edits" }),
+  "http",
+  "an unmatched path alone does not trigger image inspection",
+);
+assertEqual(
+  requestKind({ provider_id: "test", endpoint: "/other?next=/images/edits" }),
+  "http",
+  "queries cannot select a detail type",
+);
+assertEqual(
+  messageHeading({ ...call, kind: "image_generation_call", phase: "output" }),
+  { title: "Image generation", meta: "Output" },
+  "hosted image generation is named in the conversation",
+);
+assertEqual(
+  messageHeading({
+    ...call,
+    role: "user",
+    kind: "message",
+    image_count: 2,
+    call_id: null,
+  }),
+  { title: "user", meta: "Input · 2 images" },
+  "show images even alongside a nonempty text preview",
+);
 assertDefined(overview, "LLM overview is built");
 assertEqual(
   overview.usage,

@@ -1,8 +1,7 @@
 import { LitElement, html, nothing } from "lit";
 import type { PropertyValues } from "lit";
-import { readInspector, isAbortError } from "./api";
+import { readLlmItem, isAbortError } from "./api";
 import type {
-  LlmItemDetail,
   LlmMessageSummary,
   LlmToolDefinitionSummary,
   LoadState,
@@ -10,7 +9,9 @@ import type {
 import { jsonRecord, stringField } from "./format";
 import { icon } from "./icons";
 import { messageHeading, messageRole } from "./llm-request";
-import { messageText } from "./message-text";
+import { imageMessageText, messageText } from "./message-text";
+import { messageImages } from "./image-source";
+import { renderImageSettings } from "./image-request";
 import { revealDetail } from "./reveal-detail";
 import { readToolDefinition, type ToolDefinition } from "./tool-definition";
 import "./payload-panel";
@@ -166,23 +167,11 @@ export class LlmExpandableItem extends LitElement {
     this.load_state = "loading";
     this.error_message = undefined;
     try {
-      const detail = await readInspector<LlmItemDetail>(
-        load_url,
-        controller.signal,
-      );
-      const expected_index = Number(
-        new URL(load_url, window.location.origin).searchParams.get("index"),
-      );
+      const value = await readLlmItem(load_url, controller.signal);
       if (this.load_controller !== controller || this.load_url !== load_url) {
         return;
       }
-      if (
-        !Number.isInteger(expected_index) ||
-        detail.index !== expected_index
-      ) {
-        throw new Error("LLM item response did not match the requested index");
-      }
-      this.value = detail.value;
+      this.value = value;
       this.load_state = "ready";
     } catch (error) {
       if (this.load_controller !== controller || isAbortError(error)) {
@@ -244,6 +233,7 @@ export class LlmExpandableItem extends LitElement {
           definition
             ? html` <div class="tool-content">
                 ${description ? html`<p>${description}</p>` : nothing}
+                ${tool.kind === "image_generation" ? renderImageSettings(jsonRecord(this.value) ?? {}) : nothing}
                 ${definition.has_schema ? renderParameters(definition) : nothing}
                 ${definition.members ? renderToolGroup(definition.members) : nothing}
                 <payload-panel
@@ -263,7 +253,16 @@ export class LlmExpandableItem extends LitElement {
     const { title, meta } = messageHeading(this.message);
     const glyph = messageRole(this.message);
     const ready = this.open && this.load_state === "ready";
-    const text = ready ? messageText(this.value) : undefined;
+    const images = ready ? messageImages(this.value) : [];
+    const generated = this.message.kind === "image_generation_call";
+    const text = !ready
+      ? undefined
+      : images.length
+        ? imageMessageText(this.value)
+        : messageText(this.value);
+    const preview =
+      this.message.preview ||
+      (this.message.image_count ? "View image" : "Non-text content");
     return html`
       <details
         class="llm-expandable-item"
@@ -282,10 +281,8 @@ export class LlmExpandableItem extends LitElement {
           >
           <span class="llm-expandable-chevron">${icon("down", 15)}</span>
           ${
-            text === undefined
-              ? html`<span class="llm-expandable-preview"
-                  >${this.message.preview || "Non-text content"}</span
-                >`
+            text === undefined && !images.length
+              ? html`<span class="llm-expandable-preview">${preview}</span>`
               : nothing
           }
         </summary>
@@ -293,15 +290,34 @@ export class LlmExpandableItem extends LitElement {
           ${this.renderState()}
           ${
             ready
-              ? text === undefined
-                ? html`<pre>${JSON.stringify(this.value, null, 2)}</pre>`
-                : html`
-                    <div class="llm-message-text">${text}</div>
-                    <details class="raw-message">
-                      <summary>Raw message</summary>
-                      <pre>${JSON.stringify(this.value, null, 2)}</pre>
-                    </details>
+              ? images.length
+                ? html`
+                    ${text ? html`<div class="llm-message-text">${text}</div>` : nothing}
+                    <image-gallery
+                      .items=${images.map((value, index) => ({
+                        value,
+                        label: generated
+                          ? "Result"
+                          : images.length === 1
+                            ? "Image"
+                            : `Image ${index + 1} of ${images.length}`,
+                      }))}
+                    ></image-gallery>
+                    ${generated ? renderImageSettings(jsonRecord(this.value) ?? {}) : nothing}
+                    <payload-panel
+                      label="Raw message"
+                      .value=${this.value}
+                    ></payload-panel>
                   `
+                : text === undefined
+                  ? html`<pre>${JSON.stringify(this.value, null, 2)}</pre>`
+                  : html`
+                      <div class="llm-message-text">${text}</div>
+                      <details class="raw-message">
+                        <summary>Raw message</summary>
+                        <pre>${JSON.stringify(this.value, null, 2)}</pre>
+                      </details>
+                    `
               : nothing
           }
         </div>

@@ -209,6 +209,7 @@
 }
 .detail-tabs button {
   height: 100%;
+  white-space: nowrap;
   border: 0;
   border-bottom: 2px solid transparent;
   padding: 15px 0 12px;
