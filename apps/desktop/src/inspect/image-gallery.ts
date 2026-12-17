@@ -47,7 +47,10 @@ class ImageGallery extends LitElement {
   }
 
   protected willUpdate(changed: PropertyValues<this>) {
-    if (changed.has("items")) this.position = 0;
+    if (changed.has("items")) {
+      this.position = 0;
+      this.enlarged = false;
+    }
     if (changed.has("items") || changed.has("position")) void this.load();
   }
 
@@ -57,7 +60,6 @@ class ImageGallery extends LitElement {
     this.dimensions = undefined;
     this.revised_prompt = undefined;
     this.retryable = false;
-    this.enlarged = false;
     const item = this.items[this.position];
     if (!item) return;
     if ("value" in item) {
@@ -90,7 +92,60 @@ class ImageGallery extends LitElement {
     if (this.isConnected) this.querySelector("dialog")?.showModal();
   }
 
-  private renderImage(label: string) {
+  private move(step: number, button: HTMLButtonElement) {
+    const count = this.items.length;
+    if (count < 2) return;
+    // WebKit doesn't focus buttons on click. Keep the next key press
+    // in this gallery even when the preview itself is replaced.
+    button.focus({ preventScroll: true });
+    this.position = (this.position + step + count) % count;
+  }
+
+  private onArrow(event: KeyboardEvent) {
+    if (
+      this.items.length < 2 ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey
+    )
+      return;
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    event.stopPropagation();
+    const previous = event.key === "ArrowLeft";
+    (event.currentTarget as HTMLElement)
+      .querySelector<HTMLButtonElement>(
+        previous ? ".image-previous" : ".image-next",
+      )
+      ?.click();
+  }
+
+  private renderNavigation() {
+    if (this.items.length < 2) return nothing;
+    return html`
+      <button
+        type="button"
+        class="image-step image-previous"
+        aria-label="Previous image"
+        title="Previous image (←)"
+        @click=${(event: MouseEvent) => this.move(-1, event.currentTarget as HTMLButtonElement)}
+      >
+        <span class="chevron-left" aria-hidden="true"></span>
+      </button>
+      <button
+        type="button"
+        class="image-step image-next"
+        aria-label="Next image"
+        title="Next image (→)"
+        @click=${(event: MouseEvent) => this.move(1, event.currentTarget as HTMLButtonElement)}
+      >
+        <span class="chevron-right" aria-hidden="true"></span>
+      </button>
+    `;
+  }
+
+  private renderImage(label: string, enlarged = false) {
     if (!this.preview) {
       return html`<div class="image-stage" role="status">
         <span class="spinner" aria-hidden="true"></span>Loading image…
@@ -103,6 +158,7 @@ class ImageGallery extends LitElement {
       </div>`;
     }
     const { src } = this.preview;
+    if (enlarged) return html`<img src=${src} alt=${label} />`;
     return html`
       <button
         type="button"
@@ -128,36 +184,40 @@ class ImageGallery extends LitElement {
         />
         <span class="image-expand">${icon("expand")}</span>
       </button>
-      ${
-        this.enlarged
-          ? html`<dialog
-              class="image-dialog"
-              aria-label=${label}
-              @close=${() => {
-                this.enlarged = false;
-              }}
-              @click=${(event: Event) => {
-                if (event.target === event.currentTarget)
-                  (event.currentTarget as HTMLDialogElement).close();
-              }}
-            >
-              <header>
-                <strong>${label}</strong><span>${this.dimensions}</span>
-                <form method="dialog">
-                  <button
-                    class="icon-button"
-                    aria-label="Close preview"
-                    autofocus
-                  >
-                    ${icon("close", 20)}
-                  </button>
-                </form>
-              </header>
-              <img src=${src} alt=${label} />
-            </dialog>`
-          : nothing
-      }
     `;
+  }
+
+  private renderDialog(item: GalleryItem) {
+    if (!this.enlarged) return nothing;
+    return html`<dialog
+      class="image-dialog"
+      aria-label=${item.label}
+      @keydown=${this.onArrow}
+      @close=${() => {
+        this.enlarged = false;
+        this.querySelector<HTMLButtonElement>(
+          "button.image-stage, .image-next",
+        )?.focus({ preventScroll: true });
+      }}
+      @click=${(event: Event) => {
+        if (event.target === event.currentTarget)
+          (event.currentTarget as HTMLDialogElement).close();
+      }}
+    >
+      <header>
+        <strong aria-live="polite">${item.label}</strong
+        ><span>${this.dimensions}</span>
+        <form method="dialog">
+          <button class="icon-button" aria-label="Close preview" autofocus>
+            ${icon("close", 20)}
+          </button>
+        </form>
+      </header>
+      <div class="image-frame">
+        ${keyed(item, this.renderImage(item.label, true))}
+        ${this.renderNavigation()}
+      </div>
+    </dialog>`;
   }
 
   render() {
@@ -182,7 +242,16 @@ class ImageGallery extends LitElement {
         }
         <span>${this.dimensions}</span>
       </div>
-      ${keyed(item, this.renderImage(item.label))}
+      <div
+        class="image-frame"
+        role="group"
+        aria-label=${item.label}
+        @keydown=${this.onArrow}
+      >
+        ${this.items.length > 1 ? html`<span class="visually-hidden" aria-live="polite">${item.label}</span>` : nothing}
+        ${keyed(item, this.renderImage(item.label))} ${this.renderNavigation()}
+      </div>
+      ${this.renderDialog(item)}
       ${
         caption
           ? html`<details class="revised-prompt">
