@@ -92,13 +92,18 @@ class ImageGallery extends LitElement {
     if (this.isConnected) this.querySelector("dialog")?.showModal();
   }
 
-  private move(step: number, button: HTMLButtonElement) {
-    const count = this.items.length;
-    if (count < 2) return;
-    // WebKit doesn't focus buttons on click. Keep the next key press
-    // in this gallery even when the preview itself is replaced.
-    button.focus({ preventScroll: true });
-    this.position = (this.position + step + count) % count;
+  private move(step: -1 | 1, button: HTMLButtonElement) {
+    const next = this.position + step;
+    const last = this.items.length - 1;
+    if (next < 0 || next > last) return;
+    // At either end the clicked button becomes disabled. Keep focus in
+    // this gallery so the opposite arrow key still works in WebKit.
+    const target =
+      next === 0 || next === last
+        ? button.closest<HTMLElement>(".image-frame")
+        : button;
+    target?.focus({ preventScroll: true });
+    this.position = next;
   }
 
   private onArrow(event: KeyboardEvent) {
@@ -127,6 +132,7 @@ class ImageGallery extends LitElement {
       <button
         type="button"
         class="image-step image-previous"
+        ?disabled=${this.position === 0}
         aria-label="Previous image"
         title="Previous image (←)"
         @click=${(event: MouseEvent) => this.move(-1, event.currentTarget as HTMLButtonElement)}
@@ -136,6 +142,7 @@ class ImageGallery extends LitElement {
       <button
         type="button"
         class="image-step image-next"
+        ?disabled=${this.position === this.items.length - 1}
         aria-label="Next image"
         title="Next image (→)"
         @click=${(event: MouseEvent) => this.move(1, event.currentTarget as HTMLButtonElement)}
@@ -196,7 +203,7 @@ class ImageGallery extends LitElement {
       @close=${() => {
         this.enlarged = false;
         this.querySelector<HTMLButtonElement>(
-          "button.image-stage, .image-next",
+          "button.image-stage, .image-step:enabled",
         )?.focus({ preventScroll: true });
       }}
       @click=${(event: Event) => {
@@ -213,7 +220,7 @@ class ImageGallery extends LitElement {
           </button>
         </form>
       </header>
-      <div class="image-frame">
+      <div class="image-frame" tabindex="-1">
         ${keyed(item, this.renderImage(item.label, true))}
         ${this.renderNavigation()}
       </div>
@@ -245,6 +252,7 @@ class ImageGallery extends LitElement {
       <div
         class="image-frame"
         role="group"
+        tabindex="-1"
         aria-label=${item.label}
         @keydown=${this.onArrow}
       >

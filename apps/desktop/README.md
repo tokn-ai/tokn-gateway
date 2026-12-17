@@ -87,8 +87,9 @@ request in the session tree when available.
 - Direct image requests open on the **Image edit**, **Image generation**
   or **Image variation** tab. Compare the source and result side by side.
   Use the arrows on each preview to browse that side independently, or
-  jump to a specific image or mask using its menu. Click a preview to
-  enlarge it. The left and right arrow keys also work in the enlarged
+  jump to a specific image or mask using its menu. Previous is disabled
+  on the first image and Next on the last. Click a preview to enlarge it.
+  The left and right arrow keys also stop at each end in the enlarged
   view. Press Escape to close it. The prompt, image settings and image and text
   token counts appear when recorded. The viewer reads saved JSON and
   multipart form uploads and complete results from JSON or event streams.

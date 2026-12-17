@@ -102,6 +102,7 @@ image-gallery {
 }
 .image-frame {
   position: relative;
+  border-radius: 10px;
 }
 .image-step {
   position: absolute;
@@ -118,7 +119,11 @@ image-gallery {
   color: white;
   box-shadow: 0 1px 4px rgb(0 0 0 / 15%);
 }
-.image-step:hover,
+.image-step:disabled {
+  opacity: 0.35;
+  box-shadow: none;
+}
+.image-step:enabled:hover,
 .image-step:focus-visible {
   background: var(--ui-primary);
   color: var(--ui-on-primary);
@@ -228,6 +233,8 @@ button.image-stage {
 }
 .image-dialog .image-frame:has(.image-step) {
   --comparison-height: 100%;
+  border-radius: 0 0 12px 12px;
+  outline-offset: -2px;
   display: grid;
   grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   place-items: center;
