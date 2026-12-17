@@ -5,7 +5,13 @@ import type {
   RequestProgress,
 } from "../../lib/types";
 import { formatBytes } from "../../lib/format";
-import { modelIndicators, requestFeed, requestView } from "./requests";
+import { imageOperation, isLlmEndpoint } from "../../lib/llm-endpoint";
+import {
+  liveImageLabel,
+  modelIndicators,
+  requestFeed,
+  requestView,
+} from "./requests";
 
 const base: RequestProgress = {
   request_id: "request:1",
@@ -312,6 +318,9 @@ for (const endpoint of [
   "chat_completions",
   "chat",
   "responses_compact",
+  "images_edits",
+  "images_generations",
+  "images_variations",
 ]) {
   const matched = { ...stored, endpoint };
   const scoped = requestFeed(unknown, [matched], now, true);
@@ -320,6 +329,43 @@ for (const endpoint of [
   assert.equal(scoped.rows[0].endpoint, endpoint);
   assert.equal(scoped.in_flight, 1);
 }
+
+// Live gets safe labels only. The inspector can also derive a hint from a
+// routed path, but a raw URL in a Live snapshot must never pass the filter.
+for (const [path, endpoint, label] of [
+  ["/v1/images/edits/?key=private", "images_edits", "Image edit"],
+  [
+    "https://example.test/private/IMAGES/GENERATIONS",
+    "images_generations",
+    "Image generation",
+  ],
+  ["/images/variations#fragment", "images_variations", "Image variation"],
+] as const) {
+  assert.equal(imageOperation(path), endpoint);
+  assert.equal(imageOperation(endpoint.toUpperCase()), endpoint);
+  assert.equal(isLlmEndpoint(path), false);
+  const request = { ...base, model: "gpt-image-2", endpoint };
+  const feed = requestFeed({ ...snapshot, requests: [request] }, [], now);
+  assert.equal(feed.active, 1);
+  assert.equal(liveImageLabel(feed.rows[0]), label);
+  assert.equal(requestView(feed, "active", label).rows.length, 1);
+  const history = requestFeed(null, [{ ...error, endpoint }], now);
+  assert.equal(history.errors, 1);
+  assert.equal(requestView(history, "errors", label).rows.length, 1);
+}
+for (const other of [
+  null,
+  "/v1/models?next=/images/edits",
+  "/v1/other-images/generations",
+  "https://images/edits",
+  "/images/edits/123",
+  "image_generation",
+]) {
+  assert.equal(imageOperation(other), undefined);
+  const request = { ...stored, model: "gpt-image-2", endpoint: other };
+  assert.equal(requestFeed(null, [request], now).rows.length, 0);
+}
+
 const counts_only = requestFeed(
   { ...idle, reporting: 0, in_flight: 2 },
   [error, other_error],

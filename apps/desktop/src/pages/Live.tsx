@@ -7,6 +7,7 @@ import {
   ChevronRight,
   CircleAlert,
   Clock3,
+  ImageIcon,
   Layers3,
   Pause,
   Play,
@@ -21,6 +22,7 @@ import { useGateway } from "../lib/gateway";
 import type { RecordedRequest } from "../lib/types";
 import {
   RECENT_WINDOW_MINUTES,
+  liveImageLabel,
   modelIndicators,
   requestFeed,
   requestView,
@@ -411,6 +413,7 @@ function TrafficRow({
 }) {
   const { recorded, tone, speed } = row;
   const { compaction, fast } = modelIndicators(row);
+  const image_label = liveImageLabel(row);
   const date = new Date(row.started_at_ms);
   const valid_date = Number.isFinite(date.getTime());
   const today = new Date().toDateString() === date.toDateString();
@@ -431,6 +434,11 @@ function TrafficRow({
       <span title={row.model ?? undefined}>
         <span className="live-model">
           <strong>{row.model || "—"}</strong>
+          {image_label && (
+            <span className="live-image" title={image_label} aria-hidden="true">
+              <ImageIcon size={15} />
+            </span>
+          )}
           {compaction && (
             <span role="img" aria-label="Compaction" title="Context compaction">
               <CompactionIcon />
@@ -447,7 +455,7 @@ function TrafficRow({
             </span>
           )}
         </span>
-        <small>{row.endpoint || "—"}</small>
+        <small>{image_label || row.endpoint || "—"}</small>
       </span>
       <span
         title={[row.provider_id, row.account_id].filter(Boolean).join(" · ")}
