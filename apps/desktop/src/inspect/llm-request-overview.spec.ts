@@ -2,6 +2,9 @@ import {
   buildLlmRequestOverview,
   cacheReadPercent,
   isLlmRequest,
+  messageHeading,
+  requestKind,
+  tokenSummary,
 } from "./llm-request.js";
 import {
   classificationSourceLabel,
@@ -220,7 +223,117 @@ assertEqual(
   "the detection source label identifies the client",
 );
 
+assertEqual(
+  tokenSummary(request),
+  [
+    ["Input tokens", 97678],
+    ["Output tokens", 166],
+  ],
+  "show the recorded input and output separately",
+);
+assertEqual(
+  tokenSummary({ ...request, usage_json: '{"total":18}' }),
+  [["Total tokens", 18]],
+  "an older recording can supply only a total",
+);
+assertEqual(
+  tokenSummary({ ...request, usage_json: { input: -1, output: 0 } }),
+  [
+    ["Input tokens", undefined],
+    ["Output tokens", 0],
+  ],
+  "missing input is distinct from zero output",
+);
+assertEqual(
+  tokenSummary({ endpoint: "responses", usage_json: null }),
+  [],
+  "no token row for missing usage",
+);
+assertEqual(
+  tokenSummary({ endpoint: "health", usage_json: { total: 10 } }),
+  [],
+  "generic HTTP counts are not token counts",
+);
+
+const call = {
+  role: "assistant",
+  kind: "function_call",
+  phase: "input",
+  name: "read_file",
+  call_id: "call_0123456789",
+};
+assertEqual(
+  messageHeading(call),
+  { title: "Tool call · read_file", meta: "Input · …23456789" },
+  "a prior tool call can appear in input",
+);
+assertEqual(
+  messageHeading({ ...call, role: "tool", kind: "function_call_output" }),
+  { title: "Tool result · read_file", meta: "Input · …23456789" },
+  "the result shares the call identifier",
+);
+assertEqual(
+  messageHeading({
+    role: "assistant",
+    kind: "message",
+    phase: "output",
+    name: null,
+    call_id: null,
+  }),
+  { title: "assistant", meta: "Output" },
+  "a message needs only its role and phase",
+);
+
 const overview = buildLlmRequestOverview(request);
+assertEqual(
+  requestKind({ model: "gpt-image-2", endpoint: "/proxy/images/edits" }),
+  "images_edits",
+  "recognize a routed image edit without token metadata",
+);
+assertEqual(
+  requestKind({
+    provider_id: "test",
+    inbound_req_url: "https://example.test/V1/images/GENERATIONS/?key=private",
+  }),
+  "images_generations",
+  "recognize paths without query parameters",
+);
+assertEqual(
+  requestKind({ endpoint: "images_variations" }),
+  "images_variations",
+  "typed image labels do not need a route",
+);
+assertEqual(
+  requestKind({ model: "gpt-image-2", endpoint: "responses" }),
+  "conversation",
+  "an image model alone does not identify an Images endpoint",
+);
+assertEqual(
+  requestKind({ endpoint: "/v1/images/edits" }),
+  "http",
+  "an unmatched path alone does not trigger image inspection",
+);
+assertEqual(
+  requestKind({ provider_id: "test", endpoint: "/other?next=/images/edits" }),
+  "http",
+  "queries cannot select a detail type",
+);
+assertEqual(
+  messageHeading({ ...call, kind: "image_generation_call", phase: "output" }),
+  { title: "Image generation", meta: "Output" },
+  "hosted image generation is named in the conversation",
+);
+assertEqual(
+  messageHeading({
+    ...call,
+    role: "user",
+    kind: "message",
+    image_count: 2,
+    call_id: null,
+  }),
+  { title: "user", meta: "Input · 2 images" },
+  "show images even alongside a nonempty text preview",
+);
 assertDefined(overview, "LLM overview is built");
 assertEqual(
   overview.usage,

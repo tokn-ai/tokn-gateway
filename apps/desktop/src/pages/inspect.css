@@ -5,10 +5,13 @@
   grid-template-rows: minmax(0, 1fr);
   height: 100%;
 }
-.investigation[data-context="true"] {
+/* Size the session tree before Lit positions the selected node, even if
+   React hasn't finished removing the request context yet. */
+.investigation[data-context="true"]:has(inspect-app[view="requests"]) {
   grid-template-columns: minmax(0, 1fr) var(--context-width);
 }
-.investigation[data-context="false"] .context-pane {
+.investigation[data-context="false"] .context-pane,
+.investigation:has(inspect-app[view="sessions"]) .context-pane {
   display: none;
 }
 .investigation[data-editing="true"] {
@@ -16,6 +19,9 @@
 }
 .inspector-container {
   min-width: 0;
+  min-height: 0;
+  /* Keep WebKit's scroll-to-selection inside the inspector. */
+  contain: paint;
 }
 .context-pane {
   min-height: 0;
@@ -23,7 +29,7 @@
   border-left: 1px solid var(--ui-border);
   background: var(--ui-background);
   padding: 0 20px 22px;
-  font-size: 12px;
+  font-size: 13px;
   overflow: auto;
   overflow-wrap: anywhere;
 }
@@ -39,7 +45,7 @@
   margin: 0;
 }
 .context-pane h3 {
-  font-size: 13px;
+  font-size: 14px;
 }
 .context-title {
   display: flex;
@@ -101,12 +107,20 @@
 }
 .recorded-path li span {
   display: block;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ui-muted);
 }
 .recorded-path strong {
   font-weight: 585;
   font-size: 13px;
+}
+.recorded-decision {
+  margin-block: 18px;
+  padding-left: 12px;
+  border-left: 2px solid var(--ui-border-strong);
+}
+.recorded-decision p {
+  margin-block: 4px;
 }
 .context-action,
 .follow-result,
@@ -145,7 +159,7 @@
 .saved-policy select {
   padding: 7px 10px;
   width: 100%;
-  font-size: 12px;
+  font-size: 13px;
   height: 34px;
   font-weight: 500;
   text-overflow: ellipsis;

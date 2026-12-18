@@ -146,6 +146,25 @@ fn path_labels_require_route_identity_and_never_expose_urls_or_bodies() {
 }
 
 #[test]
+fn routed_image_requests_keep_their_operation_during_and_after_processing() {
+  for (path, operation) in [
+    ("/private/images/edits?token=private", "images_edits"),
+    ("/private/images/generations", "images_generations"),
+    ("/private/images/variations", "images_variations"),
+  ] {
+    let mut tracker = ProgressTracker::default();
+    tracker.handle(&event("image", 0, 1, passthrough(path)));
+    assert_eq!(tracker.snapshot_at(1)[0].endpoint, None);
+    tracker.handle(&event("image", 0, 2, resolve("image-model", "")));
+    assert_eq!(tracker.snapshot_at(2)[0].endpoint.as_deref(), Some(operation));
+    tracker.handle(&event("image", 0, 3, completed(true)));
+    let rows = tracker.snapshot_at(3);
+    assert_eq!(rows[0].endpoint.as_deref(), Some(operation));
+    assert!(!serde_json::to_string(&rows).unwrap().contains("private"));
+  }
+}
+
+#[test]
 fn typed_operations_survive_failures_and_usage_can_identify_an_opaque_request() {
   let mut tracker = ProgressTracker::default();
   tracker.handle(&event("typed", 0, 1, started()));

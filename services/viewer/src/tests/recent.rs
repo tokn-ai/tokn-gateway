@@ -45,6 +45,9 @@ fn request_window_only_exposes_recognized_llm_operations() {
         ('inbound', 946684800000, NULL, 200),
         ('outbound', 946684800000, NULL, 200),
         ('custom', 946684800000, '/private/chat/completions?key=secret', 429),
+        ('edit', 946684800000, '/private/images/edits', 200),
+        ('generate', 946684800000, NULL, 400),
+        ('unrouted-image', 946684800000, '/private/images/edits', 200),
         ('count', 946684800000, '/private/messages/count_tokens', 200),
         ('no-route', 946684800000, NULL, 200),
         ('model-only', 946684800000, NULL, 200);
@@ -53,11 +56,14 @@ fn request_window_only_exposes_recognized_llm_operations() {
         ('inbound', 'test', NULL, NULL),
         ('outbound', NULL, 'test', 'invalid'),
         ('custom', NULL, 'test', NULL),
+        ('edit', NULL, 'gpt-image-2', NULL),
+        ('generate', 'test', NULL, NULL),
         ('count', 'test', 'test', '{"kind":"unknown","input":8}'),
         ('no-route', NULL, ' ', NULL),
         ('model-only', NULL, 'test', NULL);
       INSERT INTO request_downstream (request_id, inbound_req_url) VALUES
         ('inbound', '/private/V1/RESPONSES/?key=secret'),
+        ('generate', '/private/images/generations?key=secret'),
         ('count', '/private/messages/count_tokens?path=/messages'),
         ('no-route', '/private/messages');
       INSERT INTO request_upstream (request_id, outbound_req_url) VALUES
@@ -75,7 +81,10 @@ fn request_window_only_exposes_recognized_llm_operations() {
   assert_eq!(row("inbound").endpoint.as_deref(), Some("responses"));
   assert_eq!(row("outbound").endpoint.as_deref(), Some("responses_compact"));
   assert_eq!(row("custom").endpoint.as_deref(), Some("chat_completions"));
-  for id in ["count", "no-route", "model-only"] {
+  assert_eq!(row("edit").endpoint.as_deref(), Some("images_edits"));
+  assert_eq!(row("generate").endpoint.as_deref(), Some("images_generations"));
+  assert!(row("generate").failed);
+  for id in ["count", "no-route", "model-only", "unrouted-image"] {
     assert_eq!(row(id).endpoint, None, "{id}");
   }
   let json = serde_json::to_string(&rows).unwrap();

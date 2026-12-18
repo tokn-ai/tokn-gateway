@@ -1,22 +1,16 @@
-use flate2::read::GzDecoder;
-use rusqlite::types::ValueRef;
-use rusqlite::{params_from_iter, OptionalExtension};
+mod capture;
+mod images;
+mod multipart;
+
+pub use images::{ImageRequestSummary, ImageSettings, ImageUsage};
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::collections::HashMap;
-use std::io::Read;
+use std::collections::{BTreeMap, HashMap};
+use std::io;
 use std::path::Path;
-use tokn_persistence::request_archive::{
-  BODY_IS_DECODED, INBOUND_REQUEST_SLOT, INBOUND_RESPONSE_SLOT, OUTBOUND_REQUEST_SLOT, OUTBOUND_RESPONSE_SLOT,
-};
 
-use super::detail::{quote_identifier, request_lookup_condition};
-use crate::database::DayConnection;
-use crate::days::request_day_files;
-use crate::schema::RequestSchema;
 use crate::Result;
 
-const MAX_DECODED_BODY_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_PREVIEW_CHARS: usize = 280;
 const MAX_DESCRIPTION_CHARS: usize = 240;
 const MAX_LABEL_CHARS: usize = 120;
@@ -32,6 +26,8 @@ pub struct LlmMessageSummary {
   pub preview: Option<String>,
   pub truncated: bool,
   pub content_bytes: usize,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub image_count: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -49,6 +45,8 @@ pub struct LlmRequestContentSummary {
   pub messages: Vec<LlmMessageSummary>,
   pub tool_definitions: Vec<LlmToolDefinitionSummary>,
   pub warning: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub image_request: Option<ImageRequestSummary>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -79,6 +77,7 @@ struct CollectedToolDefinition {
 struct CollectedContent {
   messages: Vec<CollectedMessage>,
   tool_definitions: Vec<CollectedToolDefinition>,
+  image_request: Option<ImageRequestSummary>,
   tool_names_by_call_id: HashMap<String, String>,
   warnings: Vec<String>,
 }
@@ -97,6 +96,7 @@ impl CollectedContent {
         .map(|definition| definition.summary)
         .collect(),
       warning: (!self.warnings.is_empty()).then(|| self.warnings.join("; ")),
+      image_request: self.image_request,
     }
   }
 }
@@ -163,149 +163,35 @@ fn load_request_content(
   request_id: &str,
   row_id: Option<i64>,
 ) -> Result<Option<CollectedContent>> {
-  let Some(day_file) = request_day_files(requests_dir)?
-    .into_iter()
-    .find(|file| file.day == day)
-  else {
+  let Some(capture) = capture::load(requests_dir, day, request_id, row_id)? else {
     return Ok(None);
   };
-  let Some(conn) = day_file.open()? else {
-    return Ok(None);
+  let mut content = CollectedContent {
+    image_request: capture.image_request.then(ImageRequestSummary::default),
+    ..CollectedContent::default()
   };
-
-  let schema = RequestSchema::read(&conn)?;
-  let request_condition = request_lookup_condition(schema, row_id.is_some());
-  let fields = [
-    "inbound_req_headers",
-    "inbound_req_body",
-    "outbound_req_headers",
-    "outbound_req_body",
-    "inbound_resp_body",
-    "outbound_resp_body",
-  ];
-  let projection = fields.map(quote_identifier).join(", ");
-  let mut values = vec![rusqlite::types::Value::Text(request_id.to_string())];
-  if let Some(row_id) = row_id {
-    values.push(rusqlite::types::Value::Integer(row_id));
-  }
-  let mut statement = conn.prepare(&format!(
-    "SELECT {projection} FROM requests WHERE {request_condition} LIMIT 1"
-  ))?;
-  let row = statement
-    .query_row(params_from_iter(values.iter()), |row| {
-      Ok([
-        sql_bytes(row.get_ref(0)?),
-        sql_bytes(row.get_ref(1)?),
-        sql_bytes(row.get_ref(2)?),
-        sql_bytes(row.get_ref(3)?),
-        sql_bytes(row.get_ref(4)?),
-        sql_bytes(row.get_ref(5)?),
-      ])
-    })
-    .optional()?;
-  let Some([inbound_headers, inbound_request, outbound_headers, outbound_request, inbound_response, outbound_response]) =
-    row
-  else {
-    return Ok(None);
-  };
-
-  let (inbound_request, inbound_decoded) = read_request_body(&conn, request_id, INBOUND_REQUEST_SLOT, inbound_request)?;
-  let (request_headers, request_body, already_decoded) = if !inbound_request.is_empty() {
-    (inbound_headers, inbound_request, inbound_decoded)
-  } else {
-    let (outbound_request, outbound_decoded) =
-      read_request_body(&conn, request_id, OUTBOUND_REQUEST_SLOT, outbound_request)?;
-    (outbound_headers, outbound_request, outbound_decoded)
-  };
-  let inbound_response = conn
-    .read_body(request_id, INBOUND_RESPONSE_SLOT)?
-    .map_or(inbound_response, |(bytes, _)| bytes);
-  let response_body = if !inbound_response.is_empty() {
-    inbound_response
-  } else {
-    conn
-      .read_body(request_id, OUTBOUND_RESPONSE_SLOT)?
-      .map_or(outbound_response, |(bytes, _)| bytes)
-  };
-
-  let mut content = CollectedContent::default();
-  if !request_body.is_empty() {
-    match decode_json_request(&request_headers, &request_body, already_decoded) {
+  if let Some(request) = capture.request {
+    match request.request_json(capture.image_request) {
+      Ok(request) if capture.image_request => images::collect_request(request, &mut content),
       Ok(request) => collect_request(&request, &mut content),
       Err(error) => content.warning("request summary unavailable", error),
     }
   }
-  if !response_body.is_empty() {
-    collect_response(&response_body, &mut content);
+  if let Some(response) = capture.response {
+    match response.response_bytes() {
+      Ok(bytes) => collect_response(&bytes, &mut content),
+      Err(error) => content.warning("response summary unavailable", error),
+    }
   }
   Ok(Some(content))
 }
 
-fn read_request_body(
-  conn: &DayConnection,
-  request_id: &str,
-  slot: u8,
-  sqlite_body: Vec<u8>,
-) -> Result<(Vec<u8>, bool)> {
-  if let Some((bytes, flags)) = conn.read_body(request_id, slot)? {
-    return Ok((bytes, flags & BODY_IS_DECODED != 0));
-  }
-  Ok((sqlite_body, false))
-}
-
-fn sql_bytes(value: ValueRef<'_>) -> Vec<u8> {
-  match value {
-    ValueRef::Text(value) | ValueRef::Blob(value) => value.to_vec(),
-    _ => Vec::new(),
-  }
-}
-
-fn decode_json_request(headers: &[u8], body: &[u8], already_decoded: bool) -> std::result::Result<Value, String> {
-  let encoding = if already_decoded {
-    String::new()
-  } else {
-    let headers = serde_json::from_slice::<Value>(headers).unwrap_or(Value::Null);
-    header_str(&headers, "content-encoding")
-      .unwrap_or_default()
-      .trim()
-      .to_ascii_lowercase()
-  };
-  let decoded = match encoding.as_str() {
-    "" | "identity" => bounded_read(body)?,
-    "gzip" => bounded_read(GzDecoder::new(body))?,
-    "zstd" => {
-      let decoder = zstd::stream::read::Decoder::new(body).map_err(|error| error.to_string())?;
-      bounded_read(decoder)?
-    }
-    other => return Err(format!("unsupported content encoding {other}")),
-  };
-  serde_json::from_slice(&decoded).map_err(|error| error.to_string())
-}
-
-fn bounded_read(reader: impl Read) -> std::result::Result<Vec<u8>, String> {
-  let mut output = Vec::new();
-  reader
-    .take(MAX_DECODED_BODY_BYTES + 1)
-    .read_to_end(&mut output)
-    .map_err(|error| error.to_string())?;
-  if output.len() as u64 > MAX_DECODED_BODY_BYTES {
-    return Err(format!("decoded body exceeds {MAX_DECODED_BODY_BYTES} bytes"));
-  }
-  Ok(output)
-}
-
-fn header_str<'a>(headers: &'a Value, name: &str) -> Option<&'a str> {
-  headers
-    .as_object()?
-    .iter()
-    .find(|(key, _)| key.eq_ignore_ascii_case(name))
-    .and_then(|(_, value)| value.as_str())
-}
-
 fn collect_request(request: &Value, content: &mut CollectedContent) {
   collect_tool_definitions(request.get("tools"), content);
-  if let Some(input) = request.get("input").and_then(Value::as_array) {
-    collect_items(input, "input", content);
+  match request.get("input") {
+    Some(Value::Array(items)) => collect_items(items, "input", content),
+    Some(input @ Value::String(_)) => push_message("user", "input", "message", input, input, content),
+    _ => {}
   }
   if let Some(messages) = request.get("messages").and_then(Value::as_array) {
     collect_items(messages, "input", content);
@@ -323,12 +209,12 @@ fn collect_request(request: &Value, content: &mut CollectedContent) {
 }
 
 fn collect_response(body: &[u8], content: &mut CollectedContent) {
-  if body.len() as u64 > MAX_DECODED_BODY_BYTES {
-    content.warning("response summary unavailable", "body exceeds summary limit");
-    return;
-  }
   if let Ok(response) = serde_json::from_slice::<Value>(body) {
-    collect_response_value(&response, content);
+    if content.image_request.is_some() {
+      images::collect_response(response, content);
+    } else {
+      collect_response_value(&response, content);
+    }
     return;
   }
 
@@ -337,7 +223,13 @@ fn collect_response(body: &[u8], content: &mut CollectedContent) {
     return;
   };
   let mut found_event = false;
-  for line in text.lines().filter_map(|line| line.strip_prefix("data: ")) {
+  // Responses streams can contain both output_item.done and response.completed.
+  // Index finals by output position so an image is never listed twice.
+  let mut output = ResponseOutput::default();
+  for line in text
+    .lines()
+    .filter_map(|line| line.strip_prefix("data:").map(str::trim))
+  {
     if line == "[DONE]" {
       continue;
     }
@@ -345,7 +237,19 @@ fn collect_response(body: &[u8], content: &mut CollectedContent) {
       continue;
     };
     found_event = true;
-    collect_response_event(&event, content);
+    if content.image_request.is_some() {
+      if matches!(
+        event["type"].as_str(),
+        Some("image_generation.completed" | "image_edit.completed" | "image_variation.completed")
+      ) {
+        images::collect_response(event, content);
+      }
+    } else {
+      collect_response_event(event, &mut output, content);
+    }
+  }
+  for item in output.items.values() {
+    collect_item(item, "output", content);
   }
   if !found_event {
     content.warning("response summary unavailable", "body is not JSON or recognized SSE");
@@ -358,14 +262,7 @@ fn collect_response_value(response: &Value, content: &mut CollectedContent) {
   }
   if let Some(parts) = response.get("content").and_then(Value::as_array) {
     let value = json!({"role": "assistant", "content": parts});
-    push_message(
-      "assistant",
-      "output",
-      "message",
-      &Value::Array(parts.clone()),
-      &value,
-      content,
-    );
+    push_message("assistant", "output", "message", &value["content"], &value, content);
   }
   if let Some(choices) = response.get("choices").and_then(Value::as_array) {
     for message in choices.iter().filter_map(|choice| choice.get("message")) {
@@ -374,11 +271,54 @@ fn collect_response_value(response: &Value, content: &mut CollectedContent) {
   }
 }
 
-fn collect_response_event(event: &Value, content: &mut CollectedContent) {
+#[derive(Default)]
+struct ResponseOutput {
+  items: BTreeMap<u64, Value>,
+  images: HashMap<String, u64>,
+}
+
+impl ResponseOutput {
+  fn next_index(&self) -> u64 {
+    self.items.last_key_value().map_or(0, |(key, _)| key.saturating_add(1))
+  }
+
+  fn record(&mut self, mut index: u64, item: Value) {
+    // A shortened response.completed can renumber an image. Keep its first
+    // position and use the completed bytes without replacing an earlier message.
+    if item["type"] == "image_generation_call" {
+      let id = item["id"].as_str().filter(|id| !id.is_empty());
+      if let Some(previous) = id.and_then(|id| self.images.get(id)) {
+        index = *previous;
+      } else if let Some(existing) = self.items.get(&index) {
+        if existing["type"] != item["type"] || existing["id"] != item["id"] {
+          index = self.next_index();
+        }
+      }
+      if let Some(id) = id {
+        self.images.insert(id.to_owned(), index);
+      }
+      if item["result"].as_str().is_some_and(|data| !data.is_empty()) {
+        self.items.insert(index, item);
+        return;
+      }
+    }
+    self.items.entry(index).or_insert(item);
+  }
+}
+
+fn collect_response_event(mut event: Value, output: &mut ResponseOutput, content: &mut CollectedContent) {
   match event.get("type").and_then(Value::as_str) {
     Some("response.output_item.done") => {
-      if let Some(item) = event.get("item") {
-        collect_item(item, "output", content);
+      let index = event["output_index"].as_u64().unwrap_or_else(|| output.next_index());
+      if let Some(item) = event.get_mut("item") {
+        output.record(index, item.take());
+      }
+    }
+    Some("response.completed") => {
+      if let Some(items) = event.pointer_mut("/response/output").and_then(Value::as_array_mut) {
+        for (index, item) in items.iter_mut().enumerate() {
+          output.record(index as u64, item.take());
+        }
       }
     }
     Some("message_stop") => {
@@ -402,12 +342,31 @@ fn collect_item(item: &Value, phase: &str, content: &mut CollectedContent) {
     collect_tool_definitions(item.get("tools"), content);
     return;
   }
+  if item_type == "image_generation_call" {
+    push_message_with_metadata(
+      MessageMetadata {
+        role: "assistant",
+        phase,
+        kind: item_type,
+        name: None,
+        call_id: item["id"].as_str(),
+      },
+      item
+        .get("revised_prompt")
+        .filter(|prompt| prompt.is_string())
+        .unwrap_or(&item["status"]),
+      item,
+      content,
+    );
+    return;
+  }
 
   let role = item.get("role").and_then(Value::as_str).or(match item_type {
     "compaction" => Some("compaction"),
     "custom_tool_call" | "function_call" | "tool_call" | "reasoning" => Some("assistant"),
     "custom_tool_call_output" | "function_call_output" | "tool_result" => Some("tool"),
     "message" => Some("assistant"),
+    _ if images::is_image(item) => Some(if phase == "output" { "assistant" } else { "user" }),
     _ => None,
   });
   if let Some(role) = role {
@@ -490,6 +449,7 @@ fn push_message_with_metadata(
       preview,
       truncated,
       content_bytes: serialized_len(value),
+      image_count: images::image_count(value),
     },
     value: value.clone(),
   });
@@ -533,7 +493,24 @@ fn collect_tool_definitions(tools: Option<&Value>, content: &mut CollectedConten
 }
 
 fn serialized_len(value: &Value) -> usize {
-  value.as_str().map(str::len).unwrap_or_else(|| value.to_string().len())
+  if let Some(text) = value.as_str() {
+    return text.len();
+  }
+  // Do not allocate a second copy of a base64 image just to report its size.
+  struct ByteCount(usize);
+  impl io::Write for ByteCount {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+      self.0 += bytes.len();
+      Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+      Ok(())
+    }
+  }
+  let mut count = ByteCount(0);
+  serde_json::to_writer(&mut count, value).expect("counting JSON bytes cannot fail");
+  count.0
 }
 
 fn is_tool_call_type(item_type: &str) -> bool {
@@ -547,6 +524,7 @@ fn extract_text(value: &Value) -> Option<String> {
       let texts = parts.iter().filter_map(extract_text).collect::<Vec<_>>();
       (!texts.is_empty()).then(|| texts.join("\n"))
     }
+    Value::Object(_) if images::is_image(value) => None,
     Value::Object(object) => [
       "text",
       "input_text",

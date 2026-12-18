@@ -1,7 +1,63 @@
-import { isLlmEndpoint } from "../lib/llm-endpoint.js";
+import {
+  imageOperation,
+  isLlmEndpoint,
+  type ImageOperation,
+} from "../lib/llm-endpoint.js";
 import { jsonRecord, numberField, stringField } from "./format.js";
 import { readRequestClassification } from "./request-classification.js";
-import type { RequestClassification } from "./types.js";
+import type { LlmMessageSummary, RequestClassification } from "./types.js";
+
+const toolActions = new Map([
+  ["custom_tool_call", "Tool call"],
+  ["function_call", "Tool call"],
+  ["tool_call", "Tool call"],
+  ["custom_tool_call_output", "Tool result"],
+  ["function_call_output", "Tool result"],
+  ["tool_result", "Tool result"],
+]);
+
+export function messageRole({
+  kind,
+  role,
+}: Pick<LlmMessageSummary, "kind" | "role">) {
+  if (kind === "image_generation_call") return "image";
+  const action = toolActions.get(kind);
+  if (action === "Tool call") return "call";
+  if (action === "Tool result" || role === "tool") return "result";
+  if (role === "user") return "person";
+  if (role === "assistant") return "assistant";
+  return "system";
+}
+
+export function messageHeading({
+  role,
+  phase,
+  kind,
+  name,
+  call_id,
+  image_count,
+}: Pick<
+  LlmMessageSummary,
+  "role" | "phase" | "kind" | "name" | "call_id" | "image_count"
+>) {
+  if (kind === "image_generation_call") {
+    return {
+      title: "Image generation",
+      meta: phase === "input" ? "Input" : "Output",
+    };
+  }
+  const action = toolActions.get(kind);
+  const title = action && name ? `${action} · ${name}` : (action ?? role);
+  const meta = [
+    phase === "input" ? "Input" : phase === "output" ? "Output" : phase,
+    !action && kind !== "message" && kind !== role && kind.replaceAll("_", " "),
+    image_count && `${image_count} ${image_count === 1 ? "image" : "images"}`,
+    call_id && (call_id.length > 8 ? `…${call_id.slice(-8)}` : call_id),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  return { title, meta };
+}
 
 const LLM_PATH_SUFFIXES = [
   "/chat/completions",
@@ -64,29 +120,70 @@ function endpointPath(value: unknown): string | undefined {
   }
 }
 
-export function isLlmRequest(request: Record<string, unknown>): boolean {
+export type RequestKind = "http" | "conversation" | ImageOperation;
+
+// Mirror the monitor's trust boundary. A known label is enough, but an
+// arbitrary proxy path also needs a model or provider before we inspect it.
+export function requestKind(request: Record<string, unknown>): RequestKind {
   const usage = jsonRecord(request.usage_json);
-  if (
-    isLlmEndpoint(stringField(usage ?? {}, "kind")) ||
-    isLlmEndpoint(stringField(request, "endpoint"))
-  ) {
-    return true;
+  for (const label of [
+    stringField(request, "endpoint"),
+    stringField(usage ?? {}, "kind"),
+  ]) {
+    if (isLlmEndpoint(label)) return imageOperation(label) ?? "conversation";
   }
 
   const has_route_identity =
     stringField(request, "model")?.trim() ||
     stringField(request, "provider_id")?.trim();
   if (!has_route_identity) {
-    return false;
+    return "http";
   }
 
-  return [request.endpoint, request.inbound_req_url, request.outbound_req_url]
-    .map(endpointPath)
-    .some(
-      (path) =>
-        path !== undefined &&
-        LLM_PATH_SUFFIXES.some((suffix) => path.endsWith(suffix)),
-    );
+  for (const value of [
+    request.endpoint,
+    request.inbound_req_url,
+    request.outbound_req_url,
+  ]) {
+    const path = endpointPath(value);
+    if (!path) continue;
+    const operation = imageOperation(path);
+    if (operation) return operation;
+    if (LLM_PATH_SUFFIXES.some((suffix) => path.endsWith(suffix)))
+      return "conversation";
+  }
+  return "http";
+}
+
+export function isLlmRequest(request: Record<string, unknown>): boolean {
+  return requestKind(request) !== "http";
+}
+
+function readUsage(request: Record<string, unknown>): LlmUsage {
+  const usage = jsonRecord(request.usage_json);
+  return {
+    kind: stringField(usage ?? {}, "kind"),
+    input_tokens: nonNegativeNumber(usage, "input"),
+    output_tokens: nonNegativeNumber(usage, "output"),
+    total_tokens: nonNegativeNumber(usage, "total"),
+    cache_read_tokens: nonNegativeNumber(usage, "cache_read"),
+    cache_write_tokens: nonNegativeNumber(usage, "cache_write"),
+    reasoning_tokens: nonNegativeNumber(usage, "reasoning"),
+  };
+}
+
+export function tokenSummary(
+  request: Record<string, unknown>,
+): [string, number | undefined][] {
+  if (!isLlmRequest(request)) return [];
+  const { input_tokens, output_tokens, total_tokens } = readUsage(request);
+  if (input_tokens !== undefined || output_tokens !== undefined) {
+    return [
+      ["Input tokens", input_tokens],
+      ["Output tokens", output_tokens],
+    ];
+  }
+  return total_tokens === undefined ? [] : [["Total tokens", total_tokens]];
 }
 
 export function buildLlmRequestOverview(
@@ -96,7 +193,6 @@ export function buildLlmRequestOverview(
     return undefined;
   }
 
-  const usage = jsonRecord(request.usage_json);
   const context = jsonRecord(request.ctx_json);
   const parameters = jsonRecord(request.params_json);
   const latency_ms = nonNegativeNumber(context, "latency_ms");
@@ -128,15 +224,7 @@ export function buildLlmRequestOverview(
       latency_ms !== undefined && first_response_ms !== undefined
         ? Math.max(0, latency_ms - first_response_ms)
         : undefined,
-    usage: {
-      kind: stringField(usage ?? {}, "kind"),
-      input_tokens: nonNegativeNumber(usage, "input"),
-      output_tokens: nonNegativeNumber(usage, "output"),
-      total_tokens: nonNegativeNumber(usage, "total"),
-      cache_read_tokens: nonNegativeNumber(usage, "cache_read"),
-      cache_write_tokens: nonNegativeNumber(usage, "cache_write"),
-      reasoning_tokens: nonNegativeNumber(usage, "reasoning"),
-    },
+    usage: readUsage(request),
   };
 }
 

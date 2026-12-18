@@ -10,8 +10,8 @@ pub use cursor::{InvalidRequestCursor, RequestCursor};
 pub use detail::{get_request, get_request_payload};
 pub use list::{list_latest_requests, list_requests};
 pub use llm_summary::{
-  get_request_llm_message, get_request_llm_summary, get_request_llm_tool_definition, LlmItemDetail, LlmMessageSummary,
-  LlmRequestContentSummary, LlmToolDefinitionSummary,
+  get_request_llm_message, get_request_llm_summary, get_request_llm_tool_definition, ImageRequestSummary,
+  ImageSettings, ImageUsage, LlmItemDetail, LlmMessageSummary, LlmRequestContentSummary, LlmToolDefinitionSummary,
 };
 pub use recent::{recent_requests, requests_in_window, RecentRequest};
 pub use types::{

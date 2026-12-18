@@ -1,6 +1,7 @@
 mod archive;
 mod days;
 mod detail;
+mod images;
 mod legacy;
 mod llm_summary;
 mod recent;

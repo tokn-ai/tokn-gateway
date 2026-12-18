@@ -1,4 +1,8 @@
-import { isLlmEndpoint } from "../../lib/llm-endpoint";
+import {
+  imageOperation,
+  imageOperationLabel,
+  isLlmEndpoint,
+} from "../../lib/llm-endpoint";
 import type {
   LiveSnapshot,
   RecordedRequest,
@@ -16,6 +20,11 @@ export type FeedRow = (RequestProgress | RecordedRequest) & {
   speed: number | null;
   tokens: number | null;
 };
+
+export function liveImageLabel(row: FeedRow) {
+  const operation = imageOperation(row.endpoint);
+  return operation && imageOperationLabel(operation);
+}
 
 // Older workers may omit both flags. Only borrow metadata from the exact
 // saved attempt, and never infer the outbound tier from a compaction.
@@ -175,6 +184,7 @@ export function requestView(
           row.request_id,
           row.model,
           row.endpoint,
+          liveImageLabel(row),
           row.account_id,
           row.provider_id,
           row.status,

@@ -1,4 +1,8 @@
 import inspectorStyles from "./styles.css?inline";
+import readerStyles from "./reader.css?inline";
+import imageStyles from "./images.css?inline";
+import sectionStyles from "./request-sections.css?inline";
+import sessionStyles from "./session-detail.css?inline";
 import { LitElement, html, nothing, unsafeCSS, type PropertyValues } from "lit";
 import { guard } from "lit/directives/guard.js";
 import { InspectorError, readInspector, isAbortError } from "./api";
@@ -10,6 +14,8 @@ import {
 } from "./format";
 import { investigationTarget, requestTimeline } from "./request-timeline";
 import { renderRequestSnapshot } from "./request-snapshot";
+import { parseDetailTab } from "./detail-tabs";
+import { requestKind } from "./llm-request";
 import "./request-detail";
 import "./request-list";
 import "./session-views";
@@ -47,15 +53,6 @@ function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
 }
 
-function isDetailTab(value: string | null): value is DetailTab {
-  return (
-    value === "overview" ||
-    value === "client" ||
-    value === "provider" ||
-    value === "raw"
-  );
-}
-
 function emptyFilters(): RequestFilters {
   return {
     query: "",
@@ -74,7 +71,7 @@ type HistoryMode = "push" | "replace" | null;
 
 class InspectApp extends LitElement {
   static properties = {
-    active_view: { type: String },
+    active_view: { type: String, attribute: "view", reflect: true },
     filters_open: { state: true },
     requests: { attribute: false },
     request_days: { attribute: false },
@@ -218,7 +215,13 @@ class InspectApp extends LitElement {
     this.session_node_state = "idle";
   }
 
-  static styles = unsafeCSS(inspectorStyles);
+  static styles = [
+    inspectorStyles,
+    readerStyles,
+    imageStyles,
+    sectionStyles,
+    sessionStyles,
+  ].map((style) => unsafeCSS(style));
 
   protected updated(changed: PropertyValues<this>) {
     const requests = this.active_view === "requests";
@@ -300,8 +303,7 @@ class InspectApp extends LitElement {
     const row_id = params.get("row_id");
     this.requested_request_row_id =
       row_id && /^-?\d+$/.test(row_id) ? row_id : undefined;
-    const tab = params.get("tab");
-    this.active_detail_tab = isDetailTab(tab) ? tab : "overview";
+    this.active_detail_tab = parseDetailTab(params.get("tab"));
     this.requested_session_id = params.has("session_id")
       ? (params.get("session_id") ?? "")
       : undefined;
@@ -828,7 +830,11 @@ class InspectApp extends LitElement {
         this.selected_request_detail = detail;
         this.selected_request_row_id = detail.row_id;
         this.request_detail_state = "ready";
-        if (history_mode || locator_changed) {
+        const reset_tools =
+          this.active_detail_tab === "tools" &&
+          requestKind(detail.request) !== "conversation";
+        if (reset_tools) this.active_detail_tab = "overview";
+        if (history_mode || locator_changed || reset_tools) {
           this.syncUrl("replace");
         }
         return true;
@@ -1240,7 +1246,9 @@ class InspectApp extends LitElement {
             ? detail.nodes.find((node) => node.request_id === request_id)
             : undefined);
         if (selected_node) {
-          void this.loadSessionNode(selected_node, false, "replace");
+          // A linked request is positioned after its messages give the
+          // session pane its final height.
+          await this.loadSessionNode(selected_node, false, "replace");
         } else {
           this.selected_session_node_id = undefined;
           this.selected_session_node_detail = undefined;
@@ -1440,13 +1448,15 @@ class InspectApp extends LitElement {
       "session-detail-view",
     );
     await session_view?.updateComplete;
-    if (workflow_id === this.navigation_workflow_id) {
-      session_view
-        ?.querySelector<HTMLElement>(
-          ".session-node-trigger[aria-expanded=true]",
-        )
-        ?.scrollIntoView({ block: "start" });
-    }
+    if (workflow_id !== this.navigation_workflow_id) return;
+    const node = session_view?.querySelector<HTMLElement>(
+      ".session-node-trigger[aria-expanded=true]",
+    );
+    // scrollIntoView also moves the outer application toolbar in WebKit.
+    const pane = node?.closest(".detail-pane");
+    if (!node || !pane) return;
+    pane.scrollTop +=
+      node.getBoundingClientRect().top - pane.getBoundingClientRect().top - 12;
   }
 
   private async openRequestFromSession(node: SessionNodeSummary) {

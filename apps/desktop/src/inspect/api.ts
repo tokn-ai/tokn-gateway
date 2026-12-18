@@ -1,5 +1,6 @@
 import { api } from "../lib/tauri";
 import { inspectQuery } from "../lib/inspect-query";
+import type { LlmItemDetail } from "./types";
 
 export class InspectorError extends Error {
   constructor(
@@ -45,4 +46,19 @@ export async function readInspector<T>(
 
 export function isAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === "AbortError";
+}
+
+export async function readLlmItem(locator: string, signal: AbortSignal) {
+  const detail = await readInspector<LlmItemDetail>(locator, signal);
+  const index = new URL(locator, window.location.origin).searchParams.get(
+    "index",
+  );
+  if (
+    !index ||
+    !Number.isInteger(Number(index)) ||
+    detail.index !== Number(index)
+  ) {
+    throw new Error("LLM item response did not match the requested index");
+  }
+  return detail.value;
 }

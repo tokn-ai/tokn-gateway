@@ -37,10 +37,13 @@ The bracketed text icon beside a model marks context compaction. The
 lightning bolt marks **Fast** when the prepared outbound request uses the priority
 service tier. Each indicator can appear on its own or alongside the other.
 Older workers and recordings may lack priority metadata.
+The picture icon identifies image requests. Search for **Image edit**,
+**Image generation** or **Image variation** to narrow the list.
 
 **LLM only** starts on and applies to the list, filter counts and summary.
 Turn it off to include other HTTP traffic. Live remembers the choice on this
-device. Chat completions, messages, responses and routed compaction calls
+device. Chat completions, messages, responses, routed compaction calls and
+routed `/images/edits`, `/images/generations` and `/images/variations` requests
 qualify even when they fail. A model name alone does not qualify a request.
 When workers report only an aggregate count, Live shows a dash for the
 unknown LLM count. Turn off **LLM only** to see the gateway total.
@@ -73,19 +76,48 @@ newest request if none failed. An explicit request or session link takes
 precedence. Pick a UTC day, search, or jump to a time on the request timeline.
 The timeline and summary cover the entries loaded so far.
 
-1. Read the conversation, response timing and any error in the center.
-   Open the client or provider tab for headers and bodies. **Open session**
-   takes you to the corresponding conversation node when available.
-2. **Request path** shows the recorded provider, model and account.
+The request header shows the outcome, timing and available token counts.
+A dash indicates a missing measurement. **Open session** jumps to the
+request in the session tree when available.
+
+- **Conversation** opens on the latest exchange. Expand **Earlier messages**
+  to see older inputs. Select a message for its full text and raw data.
+  Expand a message containing images or an **Image generation** call to see
+  its recorded images. Declaring a tool alone does not count as a generation.
+- Direct image requests open on the **Image edit**, **Image generation**
+  or **Image variation** tab. Compare the source and result side by side.
+  Use the arrows on each preview to browse that side independently, or
+  jump to a specific image or mask using its menu. Previous is disabled
+  on the first image and Next on the last. Click a preview to enlarge it.
+  The left and right arrow keys also stop at each end in the enlarged
+  view. Press Escape to close it. The prompt, image settings and image and text
+  token counts appear when recorded. The viewer reads saved JSON and
+  multipart form uploads and complete results from JSON or event streams.
+  It only previews embedded PNG, JPEG, WebP and GIF data. It never fetches
+  remote URLs or file references.
+- **Tools** lists the tool definitions sent with a model request. Expand
+  one to read its description, parameter types, required fields and original
+  definition. For a namespace, open the group and select a tool inside it.
+  Other HTTP requests have an **Overview** in place of Conversation and Tools.
+- **Payloads** follows the client request to the provider and back. Open
+  individual headers or bodies to load them. For a failure, the shortcut in
+  the error message jumps to the relevant response.
+- **Metadata** groups request details, token and cache usage, and the raw
+  request parameters, context, usage and stored record.
+
+To investigate a routing decision or a failure, use the request context.
+
+1. Open **Context** in the toolbar to see the recorded provider, model,
+   account and routing decision when available.
    Open **Status & quota** to check the account on demand. Changing an
    account's active, fallback or disabled state affects every profile that
    uses the account.
-3. Compare the recorded exchange with the saved policy. The app looks for
+2. Compare the recorded exchange with the saved policy. The app looks for
    recorded identifiers or an unambiguous API path. When that information is
    missing, choose a profile manually. **Edit policy** opens the corresponding
    TOML section beside the conversation. A saved policy can differ from what
    ran previously or what the gateway currently has loaded.
-4. Retry in the original tool. For a failure with a session ID, **Check for
+3. Retry in the original tool. For a failure with a session ID, **Check for
    later requests** looks for a newer entry in that session on the same UTC
    day. It cannot establish whether a later request was a retry. History
    stays read-only and the desktop app never resends a request.

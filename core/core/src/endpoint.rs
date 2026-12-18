@@ -41,6 +41,18 @@ impl core::fmt::Display for Endpoint {
   }
 }
 
+// Monitor labels include operations forwarded by the proxy. Recognizing a
+// path here does not make it a native generation endpoint.
+const MONITOR_OPERATIONS: &[(&str, &str)] = &[
+  ("chat_completions", "chat/completions"),
+  ("messages", "messages"),
+  ("responses", "responses"),
+  ("responses_compact", "responses/compact"),
+  ("images_edits", "images/edits"),
+  ("images_generations", "images/generations"),
+  ("images_variations", "images/variations"),
+];
+
 /// Safe label for request monitors. Typed operations and usage identify an
 /// LLM request even if it failed before a model or provider was selected.
 pub fn llm_operation(
@@ -54,7 +66,7 @@ pub fn llm_operation(
     if label.eq_ignore_ascii_case("chat") {
       return Some("chat_completions");
     }
-    for known in ["chat_completions", "messages", "responses", "responses_compact"] {
+    for &(known, _) in MONITOR_OPERATIONS {
       if label.eq_ignore_ascii_case(known) {
         return Some(known);
       }
@@ -77,19 +89,11 @@ pub fn llm_path_hint(url: &str) -> Option<&'static str> {
     Some((_, authority)) => authority.split_once('/')?.1,
     None => target,
   };
-  let mut parts = path.trim_end_matches('/').rsplit('/');
-  let last = parts.next()?;
-  if last.eq_ignore_ascii_case("messages") {
-    Some("messages")
-  } else if last.eq_ignore_ascii_case("responses") {
-    Some("responses")
-  } else if last.eq_ignore_ascii_case("compact") && parts.next()?.eq_ignore_ascii_case("responses") {
-    Some("responses_compact")
-  } else if last.eq_ignore_ascii_case("completions") && parts.next()?.eq_ignore_ascii_case("chat") {
-    Some("chat_completions")
-  } else {
-    None
-  }
+  let path = path.trim_end_matches('/');
+  MONITOR_OPERATIONS.iter().find_map(|&(operation, suffix)| {
+    let (prefix, tail) = path.split_at_checked(path.len().checked_sub(suffix.len())?)?;
+    ((prefix.is_empty() || prefix.ends_with('/')) && tail.eq_ignore_ascii_case(suffix)).then_some(operation)
+  })
 }
 
 /// The requested operation or an opaque path retained by a passthrough request.
@@ -233,7 +237,11 @@ mod tests {
       ("/private/messages?key=private", "messages"),
       ("/private/responses#private", "responses"),
       ("/private/responses/compact/?key=private", "responses_compact"),
+      ("/private/IMAGES/edits/?key=private", "images_edits"),
+      ("https://example.test/v1/images/generations", "images_generations"),
+      ("/v1/images/variations#private", "images_variations"),
     ] {
+      assert_eq!(llm_operation(Some(operation), None, false, None, None), Some(operation));
       assert_eq!(llm_operation(Some(path), None, false, Some(path), Some(path)), None);
       assert_eq!(llm_operation(Some(path), None, true, None, None), Some(operation));
       assert_eq!(llm_operation(None, None, true, Some(path), None), Some(operation));
@@ -245,9 +253,15 @@ mod tests {
       "/v1/completions",
       "/other-messages",
       "/responses/item",
+      "/images/edits/123",
+      "/other-images/generations",
+      "/images?next=/images/variations",
+      "https://images/edits",
+      "/éimages/edits",
     ] {
       assert_eq!(llm_operation(None, None, true, Some(path), None), None);
     }
     assert_eq!(Endpoint::infer_from("/private/responses/compact"), None);
+    assert_eq!(Endpoint::infer_from("/v1/images/edits"), None);
   }
 }

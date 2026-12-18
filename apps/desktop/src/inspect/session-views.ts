@@ -1,4 +1,5 @@
-import { LitElement, html, nothing } from "lit";
+import { LitElement, html, nothing, svg } from "lit";
+import { icon, type IconName } from "./icons";
 import {
   formatCompactTimestamp,
   formatDuration,
@@ -54,7 +55,24 @@ function statusOutcome(status: number | null) {
   } as const;
 }
 
-function roleTone(role: string): string {
+function formatContentCount(
+  count: number,
+  unit: "message" | "part" | "binary part",
+  total = count,
+): string {
+  const range = count === total ? "" : ` of ${total.toLocaleString()}`;
+  return `${count.toLocaleString()}${range} ${unit}${total === 1 ? "" : "s"}`;
+}
+
+const speakerIcons = {
+  assistant: "assistant",
+  user: "person",
+  system: "system",
+  tool: "tools",
+  compaction: "history",
+} satisfies Record<string, IconName>;
+
+function roleTone(role: string): keyof typeof speakerIcons {
   switch (role.toLowerCase()) {
     case "assistant":
       return "assistant";
@@ -114,34 +132,28 @@ function requestSectionCopy(reduction_kind: string) {
   switch (reduction_kind) {
     case "message_tree":
       return {
-        direction: "New",
-        title: "Input delta",
-        empty_message: "No new semantic input was stored for this observation.",
+        title: "New input",
+        empty_message: "No new input was stored for this request.",
       };
     case "suffix_append":
       return {
-        direction: "Appended",
-        title: "Input delta",
-        empty_message: "No new semantic input was stored for this node.",
+        title: "Appended input",
+        empty_message: "No new input was stored for this node.",
       };
     case "root_snapshot":
       return {
-        direction: "Initial",
-        title: "Input snapshot",
-        empty_message: "No semantic input was stored for this root snapshot.",
+        title: "Initial input",
+        empty_message: "No input was stored for this root snapshot.",
       };
     case "conflict_snapshot":
       return {
-        direction: "Replaced",
-        title: "Replacement snapshot",
-        empty_message:
-          "No semantic input was stored for this replacement snapshot.",
+        title: "Replacement input",
+        empty_message: "No input was stored for this replacement snapshot.",
       };
     default:
       return {
-        direction: "Stored",
-        title: "Node input",
-        empty_message: "No semantic input was stored for this node.",
+        title: "Recorded input",
+        empty_message: "No input was stored for this node.",
       };
   }
 }
@@ -310,14 +322,13 @@ export class SessionDetailView extends LitElement {
         const content =
           part.content.value ||
           html`<span class="faint">Empty text part</span>`;
-        const truncation_note = part.content.truncated
+        const note = part.content.truncated
           ? html`<p class="session-part-note">
               Preview truncated · ${formatByteSize(part.byte_length)} stored
             </p>`
           : nothing;
-        return html`<div class="session-part-text">
-          ${content}${truncation_note}
-        </div>`;
+        // Keep indentation outside the pre-wrapped message.
+        return html`<div class="session-part-text">${content}${note}</div>`;
       }
       case "json":
         return html`
@@ -371,18 +382,14 @@ export class SessionDetailView extends LitElement {
     }
     return html`
       <div class="session-message-stack">
-        ${messages.map(
-          (message) => html`
-            <article class="session-message ${roleTone(message.role)}">
+        ${messages.map((message) => {
+          const tone = roleTone(message.role);
+          return html`
+            <article class="session-message ${tone}">
               <header>
-                <span>${message.role}</span>
+                <strong>${icon(speakerIcons[tone], 17)} ${message.role}</strong>
                 <span>
-                  ${message.parts.length.toLocaleString()}${
-                    message.parts.length === message.parts_total
-                      ? ""
-                      : ` of ${message.parts_total.toLocaleString()}`
-                  }
-                  parts
+                  ${formatContentCount(message.parts.length, "part", message.parts_total)}
                   ${message.status === null ? nothing : html` · status ${message.status}`}
                 </span>
               </header>
@@ -393,8 +400,8 @@ export class SessionDetailView extends LitElement {
                     : message.parts_total > 0
                       ? html`
                           <p class="session-message-empty">
-                            ${message.parts_total.toLocaleString()} stored parts
-                            were omitted from this bounded preview.
+                            This bounded preview omits
+                            ${formatContentCount(message.parts_total, "part")}.
                           </p>
                         `
                       : html`<p class="session-message-empty">
@@ -403,8 +410,8 @@ export class SessionDetailView extends LitElement {
                 }
               </div>
             </article>
-          `,
-        )}
+          `;
+        })}
       </div>
     `;
   }
@@ -414,10 +421,7 @@ export class SessionDetailView extends LitElement {
       return html`
         <section class="session-usage-panel" aria-busy="true">
           <header>
-            <div>
-              <p class="eyebrow">usage.db</p>
-              <h3>Token usage</h3>
-            </div>
+            <h3>Token usage</h3>
           </header>
           <div class="inline-state">
             <span class="spinner" aria-hidden="true"></span>Loading usage…
@@ -429,10 +433,7 @@ export class SessionDetailView extends LitElement {
       return html`
         <section class="session-usage-panel">
           <header>
-            <div>
-              <p class="eyebrow">usage.db</p>
-              <h3>Token usage</h3>
-            </div>
+            <h3>Token usage</h3>
           </header>
           <div class="inline-error" role="alert">
             <span>${this.usage_error_message}</span>
@@ -445,10 +446,7 @@ export class SessionDetailView extends LitElement {
       return html`
         <section class="session-usage-panel">
           <header>
-            <div>
-              <p class="eyebrow">usage.db</p>
-              <h3>Token usage</h3>
-            </div>
+            <h3>Token usage</h3>
             <span>No usage recorded</span>
           </header>
         </section>
@@ -458,16 +456,18 @@ export class SessionDetailView extends LitElement {
     return html`
       <section class="session-usage-panel">
         <header>
-          <div>
-            <p class="eyebrow">usage.db</p>
-            <h3>Token usage</h3>
-          </div>
+          <h3>Token usage</h3>
           <span>
             ${usage.requests_with_usage.toLocaleString()} of
-            ${usage.request_count.toLocaleString()} requests reported
+            ${usage.request_count.toLocaleString()}
+            ${usage.request_count === 1 ? "request" : "requests"} reported
           </span>
         </header>
         <dl class="session-usage-grid">
+          <div>
+            <dt>Total</dt>
+            <dd>${formatTokenCount(usage.total_tokens)}</dd>
+          </div>
           <div>
             <dt>Input</dt>
             <dd>${formatTokenCount(usage.input_tokens)}</dd>
@@ -475,10 +475,6 @@ export class SessionDetailView extends LitElement {
           <div>
             <dt>Output</dt>
             <dd>${formatTokenCount(usage.output_tokens)}</dd>
-          </div>
-          <div>
-            <dt>Total</dt>
-            <dd>${formatTokenCount(usage.total_tokens)}</dd>
           </div>
           <div>
             <dt>Cache read</dt>
@@ -509,7 +505,7 @@ export class SessionDetailView extends LitElement {
       const from_x = treeLaneX(connection.from_lane);
       const to_x = treeLaneX(connection.to_lane);
       const from_y = connection.kind === "parent" ? TREE_NODE_Y : 0;
-      return html`
+      return svg`
         <path
           class="session-tree-edge ${connection.kind} ${connection.active ? "active" : ""}"
           d=${`M ${from_x} ${from_y} L ${to_x} 100`}
@@ -534,7 +530,7 @@ export class SessionDetailView extends LitElement {
         ${
           row.starts_here
             ? nothing
-            : html`
+            : svg`
                 <path
                   class="session-tree-edge incoming ${row.is_on_head_path ? "active" : ""}"
                   d=${`M ${node_x} 0 L ${node_x} ${TREE_NODE_Y}`}
@@ -558,7 +554,7 @@ export class SessionDetailView extends LitElement {
         aria-hidden="true"
       >
         ${row.bottom_lanes.map(
-          (_, lane) => html`
+          (_, lane) => svg`
             <path
               class="session-tree-edge continuation ${row.bottom_lane_is_active[lane] ? "active" : ""}"
               d=${`M ${treeLaneX(lane)} 0 L ${treeLaneX(lane)} 100`}
@@ -609,7 +605,7 @@ export class SessionDetailView extends LitElement {
             focusable="false"
           >
             ${visible_lanes.map(
-              (lane) => html`
+              (lane) => svg`
                 <path
                   class="session-tree-edge boundary"
                   d=${`M ${treeLaneX(lane)} 0 L ${treeLaneX(lane)} 48`}
@@ -655,9 +651,14 @@ export class SessionDetailView extends LitElement {
       truncation.binary_parts_elided > 0;
     return html`
       <div class="session-node-content-actions">
-        <span title=${detail.node.request_id}
-          >Request ${shortId(detail.node.request_id)}</span
-        >
+        <span class="session-node-id">
+          <span title=${detail.node.request_id}
+            >Request ${shortId(detail.node.request_id)}</span
+          >
+          <span title=${detail.node.parent_node_id ?? ""}>
+            ${detail.node.parent_node_id ? `Parent ${shortId(detail.node.parent_node_id)}` : "Root node"}
+          </span>
+        </span>
         <button
           type="button"
           class="secondary-button"
@@ -677,22 +678,22 @@ export class SessionDetailView extends LitElement {
                   content returned
                   ${
                     request_messages_omitted + response_messages_omitted > 0
-                      ? ` · ${(request_messages_omitted + response_messages_omitted).toLocaleString()} messages omitted`
+                      ? ` · ${formatContentCount(request_messages_omitted + response_messages_omitted, "message")} omitted`
                       : ""
                   }
                   ${
                     truncation.parts_omitted > 0
-                      ? ` · ${truncation.parts_omitted.toLocaleString()} parts omitted`
+                      ? ` · ${formatContentCount(truncation.parts_omitted, "part")} omitted`
                       : ""
                   }
                   ${
                     truncation.content_parts_truncated > 0
-                      ? ` · ${truncation.content_parts_truncated.toLocaleString()} parts truncated`
+                      ? ` · ${formatContentCount(truncation.content_parts_truncated, "part")} truncated`
                       : ""
                   }
                   ${
                     truncation.binary_parts_elided > 0
-                      ? ` · ${truncation.binary_parts_elided.toLocaleString()} binary parts represented as metadata`
+                      ? ` · ${formatContentCount(truncation.binary_parts_elided, "binary part")} represented as metadata`
                       : ""
                   }
                 </span>
@@ -702,41 +703,21 @@ export class SessionDetailView extends LitElement {
       }
       <div class="session-conversation-section">
         <header>
-          <div>
-            <span class="direction-label">${request_section.direction}</span>
-            <h3>${request_section.title}</h3>
-          </div>
+          <h4>${request_section.title}</h4>
           <span>
-            ${truncation.request_messages.messages_returned.toLocaleString()}
-            ${
-              truncation.request_messages.messages_returned ===
-              truncation.request_messages.messages_total
-                ? ""
-                : `of ${truncation.request_messages.messages_total.toLocaleString()}`
-            }
-            messages
+            ${formatContentCount(truncation.request_messages.messages_returned, "message", truncation.request_messages.messages_total)}
           </span>
         </header>
         ${this.renderMessages(detail.request_messages, request_section.empty_message)}
       </div>
       <div class="session-conversation-section">
         <header>
-          <div>
-            <span class="direction-label">Captured</span>
-            <h3>Model output</h3>
-          </div>
+          <h4>Model output</h4>
           <span>
-            ${truncation.response_messages.messages_returned.toLocaleString()}
-            ${
-              truncation.response_messages.messages_returned ===
-              truncation.response_messages.messages_total
-                ? ""
-                : `of ${truncation.response_messages.messages_total.toLocaleString()}`
-            }
-            messages
+            ${formatContentCount(truncation.response_messages.messages_returned, "message", truncation.response_messages.messages_total)}
           </span>
         </header>
-        ${this.renderMessages(detail.response_messages, "No semantic output was stored for this node.")}
+        ${this.renderMessages(detail.response_messages, "No model output was recorded for this request.")}
       </div>
     `;
   }
@@ -752,8 +733,7 @@ export class SessionDetailView extends LitElement {
     const body =
       this.node_state === "loading"
         ? html`<div class="inline-state">
-            <span class="spinner" aria-hidden="true"></span>Loading semantic
-            content…
+            <span class="spinner" aria-hidden="true"></span>Loading messages…
           </div>`
         : this.node_state === "error"
           ? html`
@@ -780,19 +760,17 @@ export class SessionDetailView extends LitElement {
 
   private renderNodeUsage(usage: SessionRequestUsage | undefined) {
     if (this.usage_state === "loading") {
-      return html`<span class="session-node-token-usage muted"
+      return html`<span class="session-node-token-usage"
         >Token usage loading…</span
       >`;
     }
     if (this.usage_state === "error") {
-      return html`<span class="session-node-token-usage muted"
+      return html`<span class="session-node-token-usage"
         >Token usage unavailable</span
       >`;
     }
     if (!usage) {
-      return html`<span class="session-node-token-usage muted"
-        >No token usage</span
-      >`;
+      return html`<span class="session-node-token-usage">No token usage</span>`;
     }
     const context_title =
       usage.context_tokens === null
@@ -808,20 +786,20 @@ export class SessionDetailView extends LitElement {
         : `${usage.output_tokens.toLocaleString()} output tokens`;
     return html`
       <span class="session-node-token-usage">
-        <span class="session-node-token-label">tokens</span>
-        <span class="session-node-token-separator" aria-hidden="true">·</span>
-        <span title=${context_title}
-          >${formatCompactTokenCount(usage.context_tokens)} context</span
-        >
-        <span class="session-node-token-separator" aria-hidden="true">·</span>
-        <span title=${input_delta_title}>
-          ${usage.input_delta_tokens === null ? "—" : `+${formatCompactTokenCount(usage.input_delta_tokens)}`}
-          input delta
+        <span title=${context_title}>
+          <strong>${formatCompactTokenCount(usage.context_tokens)}</strong>
+          context
         </span>
-        <span class="session-node-token-separator" aria-hidden="true">·</span>
-        <span title=${output_title}
-          >${formatCompactTokenCount(usage.output_tokens)} output</span
-        >
+        <span title=${input_delta_title}>
+          <strong
+            >${usage.input_delta_tokens === null ? "—" : `+${formatCompactTokenCount(usage.input_delta_tokens)}`}</strong
+          >
+          uncached input
+        </span>
+        <span title=${output_title}>
+          <strong>${formatCompactTokenCount(usage.output_tokens)}</strong>
+          output tokens
+        </span>
       </span>
     `;
   }
@@ -835,6 +813,7 @@ export class SessionDetailView extends LitElement {
     const node = row.node;
     const selected = node.node_id === this.selected_node_id;
     const outcome = statusOutcome(node.status);
+    const model = node.model ?? "Unknown model";
     const parent_is_loaded = Boolean(
       loaded_parent && node.parent_node_id === loaded_parent.node_id,
     );
@@ -855,7 +834,7 @@ export class SessionDetailView extends LitElement {
         ? node.input_message_count
         : node.request_message_count;
     const input_label =
-      node.reduction_kind === "message_tree" ? "input" : "input delta";
+      node.reduction_kind === "message_tree" ? "input" : "new input";
     const input_delta =
       node.reduction_kind === "message_tree"
         ? html` (+${node.request_message_count.toLocaleString()} new)`
@@ -888,9 +867,7 @@ export class SessionDetailView extends LitElement {
           @click=${() => this.selectNode(node)}
         >
           <span class="session-node-primary">
-            <time datetime=${new Date(node.ts).toISOString()}
-              >${formatTimestamp(node.ts, this.timezone)}</time
-            >
+            <strong class="session-node-title" title=${model}>${model}</strong>
             <span class="status ${outcome.tone}" title=${outcome.title}
               >${outcome.label}</span
             >
@@ -902,29 +879,26 @@ export class SessionDetailView extends LitElement {
                 : nothing
             }
             ${node.is_head ? html`<span class="head-badge">Current head</span>` : nothing}
+            ${parent_is_outside_snapshot ? html`<span class="branch-badge">Parent outside tree</span>` : nothing}
           </span>
-          <span class="session-node-title">
-            <strong>${node.model ?? "Unknown model"}</strong>
-            <span>${node.endpoint}</span>
-          </span>
+          <time datetime=${new Date(node.ts).toISOString()}
+            >${formatTimestamp(node.ts, this.timezone)}</time
+          >
+          <span class="session-node-chevron">${icon("down", 17)}</span>
           <span class="session-node-context">
-            <span>${node.provider_id ?? "unknown provider"}</span>
-            <span aria-hidden="true">·</span>
             <span
-              >${input_count.toLocaleString()}
-              ${input_label}${input_delta}</span
+              >${node.provider_id ?? "unknown provider"} /
+              ${node.endpoint}</span
             >
-            <span aria-hidden="true">·</span>
-            <span>${output_count.toLocaleString()} output</span>
+            <span
+              >Messages · ${input_count.toLocaleString()}
+              ${input_label}${input_delta} · ${output_count.toLocaleString()}
+              output</span
+            >
           </span>
           ${this.renderNodeUsage(usage_by_request.get(node.request_id))}
-          <span class="session-node-id" title=${node.request_id}>
-            request ${shortId(node.request_id)} ·
-            ${node.parent_node_id ? `parent ${shortId(node.parent_node_id)}` : "root"}
-            ${parent_is_outside_snapshot ? " · outside snapshot" : ""}
-          </span>
           <span class="visually-hidden">
-            ${ancestry_description}
+            Request ${shortId(node.request_id)}. ${ancestry_description}
             ${parent_is_outside_snapshot ? " Parent is outside this bounded snapshot." : ""}
             ${parent_is_loaded ? " Parent appears in the loaded session tree." : ""}
             ${row.has_topology_warning ? " Parent links contain a topology warning." : ""}
@@ -957,7 +931,7 @@ export class SessionDetailView extends LitElement {
               ← Sessions
             </button>
             <span class="spinner" aria-hidden="true"></span>
-            <p>Loading semantic session…</p>
+            <p>Loading session…</p>
           </section>
         `;
       }
@@ -1030,16 +1004,10 @@ export class SessionDetailView extends LitElement {
           <button type="button" class="mobile-back-button" @click=${this.close}>
             ← Sessions
           </button>
-          <div class="detail-title">
-            <h2>
-              ${session_model}<span>
-                on ${session.provider_id ?? "unknown provider"}</span
-              >
-            </h2>
-            <p class="muted" title=${session.session_id}>
-              ${session.session_id || "Missing session identifier"}
-            </p>
-          </div>
+          <h2>${session_model}</h2>
+          <code title=${session.session_id}
+            >${session.session_id || "Missing session identifier"}</code
+          >
           <button
             type="button"
             class="icon-button"
@@ -1047,7 +1015,7 @@ export class SessionDetailView extends LitElement {
             title="Refresh session detail"
             @click=${this.retryDetail}
           >
-            ↻
+            ${icon("refresh", 17)}
           </button>
         </header>
         ${
@@ -1072,42 +1040,33 @@ export class SessionDetailView extends LitElement {
         }
         <dl class="session-metadata-grid">
           <div>
-            <dt>Semantic nodes</dt>
-            <dd>${session.request_count.toLocaleString()}</dd>
-          </div>
-          <div>
-            <dt>Duration</dt>
-            <dd>${formatDuration(session.first_ts, session.last_ts)}</dd>
-          </div>
-          <div>
-            <dt>First seen</dt>
-            <dd>${formatTimestamp(session.first_ts, this.timezone)}</dd>
-          </div>
-          <div>
-            <dt>Last active</dt>
-            <dd>${formatTimestamp(session.last_ts, this.timezone)}</dd>
-          </div>
-          <div>
-            <dt>Endpoint</dt>
-            <dd title=${session.endpoint ?? ""}>${session.endpoint ?? "—"}</dd>
+            <dt>Provider</dt>
+            <dd>${session.provider_id ?? "—"}</dd>
           </div>
           <div>
             <dt>Account</dt>
-            <dd title=${session.account_id ?? ""}>
-              ${session.account_id ?? "—"}
-            </dd>
+            <dd>${session.account_id ?? "—"}</dd>
+          </div>
+          <div>
+            <dt>Endpoint</dt>
+            <dd>${session.endpoint ?? "—"}</dd>
           </div>
         </dl>
+        <p class="session-period">
+          <span
+            >${formatTimestamp(session.first_ts, this.timezone)} –
+            ${formatTimestamp(session.last_ts, this.timezone)}${this.timezone === "utc" ? " UTC" : ""}</span
+          >
+          <strong>${formatDuration(session.first_ts, session.last_ts)}</strong>
+        </p>
         ${this.renderUsage()}
         <section class="session-activity">
           <header class="session-section-header">
-            <div>
-              <p class="eyebrow">Recorded parent graph</p>
-              <h3>Session tree</h3>
-            </div>
+            <h3>Session tree</h3>
             <span>
-              ${nodes.length.toLocaleString()} loaded · head branch
-              first${this.detail.nodes_truncated ? " · bounded" : ""}
+              ${nodes.length.toLocaleString()}${nodes.length === session.request_count ? "" : ` of ${session.request_count.toLocaleString()}`}
+              ${session.request_count === 1 ? "node" : "nodes"} · current branch
+              first${this.detail.nodes_truncated ? " · partial history" : ""}
               ${session_tree.max_lane_count > COMPACT_TREE_LANE_THRESHOLD ? " · compressed lanes" : ""}
             </span>
           </header>
@@ -1115,7 +1074,8 @@ export class SessionDetailView extends LitElement {
             this.detail.nodes_truncated
               ? html`
                   <p class="session-truncation-note">
-                    ${omitted_nodes.toLocaleString()} older nodes are omitted.
+                    ${omitted_nodes.toLocaleString()} older
+                    ${omitted_nodes === 1 ? "node is" : "nodes are"} omitted.
                     ${
                       has_omitted_ancestry
                         ? " Amber graph endpoints continue into the omitted ancestry."
@@ -1129,30 +1089,11 @@ export class SessionDetailView extends LitElement {
             session_tree.cycle_node_ids.length > 0
               ? html`
                   <p class="session-topology-warning" role="alert">
-                    ${session_tree.cycle_node_ids.length.toLocaleString()} nodes
-                    contain cyclic parent links; their graph edges were detached
-                    defensively.
+                    Cyclic parent links were hidden for
+                    ${session_tree.cycle_node_ids.length.toLocaleString()}
+                    ${session_tree.cycle_node_ids.length === 1 ? "node" : "nodes"}.
                   </p>
                 `
-              : nothing
-          }
-          ${
-            nodes.length > 0
-              ? html`
-                  <p class="session-tree-direction">
-                    <span>Leaves and current-head branch</span>
-                    <span aria-hidden="true">↓</span>
-                    <span>recorded parents</span>
-                  </p>
-                `
-              : nothing
-          }
-          ${
-            !this.selected_node_id
-              ? html`<p class="session-content-hint">
-                  Open a node to load its conversation content from
-                  <code>sessions.db</code>.
-                </p>`
               : nothing
           }
           ${
@@ -1222,7 +1163,7 @@ export class SessionDetailView extends LitElement {
                   </ol>
                 `
               : html`<p class="empty">
-                  This migrated session has no semantic nodes.
+                  This migrated session has no recorded nodes.
                 </p>`
           }
         </section>

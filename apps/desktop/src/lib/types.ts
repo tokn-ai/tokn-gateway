@@ -210,6 +210,7 @@ export interface RequestPayload {
 
 export interface LlmMessageSummary {
   index: number;
+  image_count?: number;
   role: string;
   phase: string;
   kind: string;
@@ -218,6 +219,30 @@ export interface LlmMessageSummary {
   preview: string | null;
   truncated: boolean;
   content_bytes: number;
+}
+
+export interface ImageSettings {
+  model?: string;
+  size?: string;
+  quality?: string;
+  background?: string;
+  output_format?: string;
+}
+
+export interface ImageRequestSummary extends ImageSettings {
+  prompt?: string;
+  prompt_truncated: boolean;
+  n?: number;
+  response?: ImageSettings;
+  usage?: {
+    input_tokens?: number;
+    output_tokens?: number;
+    total_tokens?: number;
+    input_image_tokens?: number;
+    input_text_tokens?: number;
+    output_image_tokens?: number;
+    output_text_tokens?: number;
+  };
 }
 
 export interface LlmToolDefinitionSummary {
@@ -231,6 +256,7 @@ export interface LlmToolDefinitionSummary {
 
 export interface LlmRequestContentSummary {
   messages: LlmMessageSummary[];
+  image_request?: ImageRequestSummary;
   tool_definitions: LlmToolDefinitionSummary[];
   warning: string | null;
 }
@@ -382,7 +408,7 @@ export interface RequestUrlPath {
 
 export type ViewName = "requests" | "sessions";
 export type LoadState = "idle" | "loading" | "ready" | "error";
-export type DetailTab = "overview" | "client" | "provider" | "raw";
+export type DetailTab = "overview" | "tools" | "payloads" | "metadata";
 export type TimezoneMode = "local" | "utc";
 
 export interface RequestFilters {
