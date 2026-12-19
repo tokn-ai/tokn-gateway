@@ -5,10 +5,11 @@
 //! - **OpenAI chat completions**: `usage.{prompt_tokens, completion_tokens,
 //!   prompt_tokens_details.cached_tokens,
 //!   completion_tokens_details.reasoning_tokens}`
-//! - **OpenAI responses / Codex**: `usage.{input_tokens, output_tokens,
+//! - **OpenAI responses / Images / Codex**: `usage.{input_tokens, output_tokens,
 //!   input_tokens_details.cached_tokens,
 //!   output_tokens_details.reasoning_tokens}` (also accepts the same shape
-//!   nested under `/response/usage` for SSE `response.completed` frames)
+//!   nested under `/response/usage` for SSE `response.completed` frames).
+//!   Both OpenAI shapes preserve image and text counts in each direction.
 //! - **Anthropic** (messages / SSE `message_start`):
 //!   `[message.]usage.{input_tokens, output_tokens,
 //!   cache_creation_input_tokens, cache_read_input_tokens}`. Anthropic's
@@ -65,12 +66,12 @@ pub fn parse_usage_any_value(v: &Value) -> Usage {
 
 /// `true` when any field on `usage` carries a value.
 pub fn usage_has_any(usage: &Usage) -> bool {
-  usage.input_tokens.is_some()
-    || usage.output_tokens.is_some()
-    || usage.total_tokens.is_some()
-    || usage.details.cache_read.is_some()
-    || usage.details.cache_write.is_some()
-    || usage.details.reasoning.is_some()
+  usage.total_tokens.is_some() || has_directional_usage(usage)
+}
+
+// A total alone does not establish which API produced a top-level usage block.
+fn has_directional_usage(usage: &Usage) -> bool {
+  usage.input_tokens.is_some() || usage.output_tokens.is_some() || usage.details != UsageDetails::default()
 }
 
 /// Extract one usage observation from parsed response JSON.
@@ -114,48 +115,28 @@ fn has_anthropic_usage_markers(u: &Value) -> bool {
 
 /// Parse OpenAI chat-completions usage block.
 fn parse_openai_chat_usage(u: Option<&Value>) -> Option<Usage> {
-  let input_tokens = ptr_u64(u, "/prompt_tokens");
-  let output_tokens = ptr_u64(u, "/completion_tokens");
-  let total_tokens = ptr_u64(u, "/total_tokens");
-  if input_tokens.is_none() && output_tokens.is_none() {
-    return None;
-  }
-  let cache_read = ptr_u64(u, "/prompt_tokens_details/cached_tokens");
-  let reasoning = ptr_u64(u, "/completion_tokens_details/reasoning_tokens");
-  Some(Usage {
-    input_tokens,
-    output_tokens,
-    total_tokens,
+  let u = u?;
+  let usage = Usage {
+    input_tokens: u["prompt_tokens"].as_u64(),
+    output_tokens: u["completion_tokens"].as_u64(),
+    total_tokens: u["total_tokens"].as_u64(),
     usage_type: Some(UsageType::Chat),
-    details: UsageDetails {
-      cache_read,
-      cache_write: None,
-      reasoning,
-    },
-  })
+    details: UsageDetails::from_openai(&u["prompt_tokens_details"], &u["completion_tokens_details"]),
+  };
+  has_directional_usage(&usage).then_some(usage)
 }
 
-/// Parse OpenAI responses / Codex usage block.
+/// Parse OpenAI Responses, Images and Codex usage blocks.
 fn parse_openai_responses_usage(u: Option<&Value>) -> Option<Usage> {
-  let input_tokens = ptr_u64(u, "/input_tokens");
-  let output_tokens = ptr_u64(u, "/output_tokens");
-  let total_tokens = ptr_u64(u, "/total_tokens");
-  if input_tokens.is_none() && output_tokens.is_none() {
-    return None;
-  }
-  let cache_read = ptr_u64(u, "/input_tokens_details/cached_tokens");
-  let reasoning = ptr_u64(u, "/output_tokens_details/reasoning_tokens");
-  Some(Usage {
-    input_tokens,
-    output_tokens,
-    total_tokens,
+  let u = u?;
+  let usage = Usage {
+    input_tokens: u["input_tokens"].as_u64(),
+    output_tokens: u["output_tokens"].as_u64(),
+    total_tokens: u["total_tokens"].as_u64(),
     usage_type: Some(UsageType::Responses),
-    details: UsageDetails {
-      cache_read,
-      cache_write: None,
-      reasoning,
-    },
-  })
+    details: UsageDetails::from_openai(&u["input_tokens_details"], &u["output_tokens_details"]),
+  };
+  has_directional_usage(&usage).then_some(usage)
 }
 
 /// Parse Anthropic-style usage block. Recognized by presence of any
@@ -183,7 +164,7 @@ fn parse_anthropic_usage(u: Option<&Value>) -> Option<Usage> {
     details: UsageDetails {
       cache_read,
       cache_write,
-      reasoning: None,
+      ..Default::default()
     },
   })
 }
@@ -295,6 +276,61 @@ mod tests {
     assert_eq!(u.details.cache_read, Some(34176));
     assert_eq!(u.details.cache_write, None);
     assert_eq!(u.details.reasoning, Some(11));
+  }
+
+  #[test]
+  fn preserves_image_and_text_breakdowns_for_buffered_and_streamed_usage() {
+    let usage = json!({
+      "input_tokens": 15,
+      "input_tokens_details": { "image_tokens": 12, "text_tokens": 3 },
+      "output_tokens": 5,
+      "output_tokens_details": { "image_tokens": 5, "text_tokens": 0 },
+      "total_tokens": 20
+    });
+    let input = json!({ "usage": usage });
+    let observed = observed_usage_json(&serde_json::to_vec(&input).unwrap()).unwrap();
+    assert_eq!(observed.usage_type, Some(UsageType::Responses));
+    assert_eq!(observed.input_tokens, Some(15));
+    assert_eq!(observed.output_tokens, Some(5));
+    assert_eq!(observed.total_tokens, Some(20));
+    assert_eq!(observed.details.input_image_tokens, Some(12));
+    assert_eq!(observed.details.input_text_tokens, Some(3));
+    assert_eq!(observed.details.output_image_tokens, Some(5));
+    assert_eq!(observed.details.output_text_tokens, Some(0));
+    for frame in [
+      json!({ "type": "image_edit.completed", "usage": usage }),
+      json!({ "type": "response.completed", "response": input }),
+    ] {
+      assert_eq!(observed_usage(&frame).as_ref(), Some(&observed));
+    }
+  }
+
+  #[test]
+  fn preserves_sparse_modality_details_without_inventing_totals() {
+    let usage = observed_usage(&json!({ "usage": {
+      "input_tokens_details": { "image_tokens": 0, "text_tokens": -1 },
+      "output_tokens_details": { "image_tokens": "9" }
+    }}))
+    .unwrap();
+    assert_eq!(usage.input_tokens, None);
+    assert_eq!(usage.output_tokens, None);
+    assert_eq!(usage.total_tokens, None);
+    assert_eq!(usage.details.input_image_tokens, Some(0));
+    assert_eq!(usage.details.input_text_tokens, None);
+    assert_eq!(usage.details.output_image_tokens, None);
+    assert_eq!(usage.details.output_text_tokens, None);
+
+    let chat = observed_usage(&json!({ "usage": {
+      "prompt_tokens": 20,
+      "prompt_tokens_details": { "image_tokens": 4, "cached_tokens": 2 },
+      "completion_tokens_details": { "text_tokens": 6 }
+    }}))
+    .unwrap();
+    assert_eq!(chat.usage_type, Some(UsageType::Chat));
+    assert_eq!(chat.details.cache_read, Some(2));
+    assert_eq!(chat.details.input_image_tokens, Some(4));
+    assert_eq!(chat.details.input_text_tokens, None);
+    assert_eq!(chat.details.output_text_tokens, Some(6));
   }
 
   #[test]

@@ -6,3 +6,4 @@
 //! type.
 
 pub mod codec;
+pub(crate) mod opaque_usage;

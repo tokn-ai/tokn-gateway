@@ -185,8 +185,8 @@ mod tests {
       usage_type: Some(crate::usage::UsageType::Chat),
       details: crate::usage::UsageDetails {
         cache_read: Some(4),
-        cache_write: None,
         reasoning: Some(2),
+        ..Default::default()
       },
     })));
     assert_eq!(

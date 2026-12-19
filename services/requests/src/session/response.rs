@@ -121,8 +121,11 @@ impl<T: Transport, C: Clock, E: Events> Session<T, C, E> {
       self
         .observer()
         .emit_event(&self.input.request_id, self.attempt, None, || {
-          tokn_convert::usage::observed_usage_json(&bytes)
-            .map(|usage| RequestEventPayload::Record(RecordEvent::Usage(usage)))
+          #[cfg(feature = "std")]
+          let usage = crate::utils::opaque_usage::buffered(&head.headers, &bytes, self.limits.max_response_bytes);
+          #[cfg(not(feature = "std"))]
+          let usage = tokn_convert::usage::observed_usage_json(&bytes);
+          usage.map(|usage| RequestEventPayload::Record(RecordEvent::Usage(usage)))
         });
       self.emit_stage(Stage::ConvertResponse, || {
         StageEvent::ConvertResponse(ConvertedResponseSummary {
@@ -567,6 +570,15 @@ impl<T: Transport, C: Clock, E: Events> EventStream<T, C, E> {
     });
     let error = error.or(fallback.as_ref());
     if let Some(capture) = self.capture.take() {
+      #[cfg(feature = "std")]
+      if self.opaque && !self.inspect_opaque && error.is_none() && !capture.upstream_truncated {
+        let encoding = crate::utils::opaque_usage::Encoding::from_headers(&self.headers);
+        encoding.observe_sse(&capture.upstream, capture.limit, |usage| {
+          self.observer.emit_event(&self.request_id, self.attempt, None, || {
+            Some(RequestEventPayload::Record(RecordEvent::Usage(usage)))
+          });
+        });
+      }
       let upstream_error = error.map(|error| error.message.clone()).or_else(|| {
         capture
           .upstream_truncated

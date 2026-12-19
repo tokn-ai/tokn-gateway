@@ -78,8 +78,8 @@ fn chat_usage() -> Usage {
     usage_type: Some(UsageType::Chat),
     details: UsageDetails {
       cache_read: Some(3),
-      cache_write: None,
       reasoning: Some(2),
+      ..Default::default()
     },
   }
 }
@@ -366,7 +366,7 @@ pub fn streaming_usage_events() {
           details: UsageDetails {
             cache_read: Some(3),
             cache_write: Some(2),
-            reasoning: None,
+            ..Default::default()
           },
         },
         // The existing shape detector recognizes this marker-free partial

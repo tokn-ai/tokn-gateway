@@ -16,6 +16,7 @@
 use crate::pipeline::ctx::PipelineCtx;
 use crate::pipeline::error::{PipelineError, RequestsError};
 use crate::utils::codec::ContentEncodingKind;
+use crate::utils::opaque_usage::{Encoding, MAX_USAGE_BYTES};
 use async_trait::async_trait;
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt, TryStreamExt};
@@ -52,7 +53,7 @@ pub(crate) enum AccumMsg {
   Converted(Bytes),
   UpstreamError(SmolStr),
   ConvertedError(SmolStr),
-  OpaqueEndpoint(RequestEndpoint),
+  OpaqueEndpoint(RequestEndpoint, Encoding),
   Finish(StreamOutcome),
   FinishBuffered,
   Abandon,
@@ -97,7 +98,7 @@ impl AccumHelper {
               }
               Some(AccumMsg::UpstreamError(err)) => upstream_error = Some(err),
               Some(AccumMsg::ConvertedError(err)) => converted_error = Some(err),
-              Some(AccumMsg::OpaqueEndpoint(endpoint)) => completion_endpoint = Some(endpoint),
+              Some(AccumMsg::OpaqueEndpoint(endpoint, encoding)) => completion_endpoint = Some((endpoint, encoding)),
               Some(AccumMsg::Finish(outcome)) => break Some(outcome),
               Some(AccumMsg::FinishBuffered) => break None,
               Some(AccumMsg::Abandon) => {
@@ -125,9 +126,22 @@ impl AccumHelper {
         .clone()
         .or_else(|| converted_error.clone())
         .or_else(|| match outcome {
-          Some(StreamOutcome::Complete) => completion_endpoint
-            .as_ref()
-            .and_then(|endpoint| stream_terminal_error(endpoint, &upstream)),
+          Some(StreamOutcome::Complete) => completion_endpoint.and_then(|(endpoint, encoding)| {
+            if encoding == Encoding::Identity {
+              return stream_terminal_error(&endpoint, &upstream);
+            }
+            let decoded = encoding.observe_sse(&upstream, MAX_USAGE_BYTES, |usage| {
+              events.emit_request(tokn_core::request_event::RequestEvent {
+                request_id: request_id.clone(),
+                attempt,
+                ts: tokn_core::util::now_unix_ms(),
+                payload: tokn_core::request_event::RequestEventPayload::Record(
+                  tokn_core::request_event::RecordEvent::Usage(usage),
+                ),
+              });
+            })?;
+            stream_terminal_error(&endpoint, &decoded)
+          }),
           Some(StreamOutcome::Failed) => Some(SmolStr::new_static("stream failed")),
           Some(StreamOutcome::Cancelled) => Some(SmolStr::new_static("stream cancelled before completion")),
           None => None,
@@ -239,10 +253,10 @@ impl AccumHelper {
     Box::new(move |outcome| *inner.outcome.lock().expect("stream outcome lock") = Some(outcome))
   }
 
-  fn validate_opaque(&self, endpoint: RequestEndpoint) {
+  fn validate_opaque(&self, endpoint: RequestEndpoint, encoding: Encoding) {
     // Transparent relays retain their best-effort protocol telemetry. Managed
     // streams already validate incrementally in the shared stream processor.
-    let _ = self.inner.tx.send(AccumMsg::OpaqueEndpoint(endpoint));
+    let _ = self.inner.tx.send(AccumMsg::OpaqueEndpoint(endpoint, encoding));
   }
 
   fn finish_if_terminal(&self) {
@@ -910,6 +924,7 @@ pub trait ConvertResponseStage: Send + Sync {
           upstream_endpoint
             .map(Into::into)
             .unwrap_or_else(|| ctx.request_endpoint.clone()),
+          Encoding::from_headers(&converted.headers),
         );
       }
       if let ConvertedBody::Stream { body } = converted.body {
@@ -1033,7 +1048,7 @@ mod tests {
     let mut receiver = events.subscribe();
     let ctx = PipelineCtx::new("req-stream-incomplete", Endpoint::Responses.into(), events);
     let accum = AccumHelper::spawn(&ctx, SmolStr::new("gpt-test"));
-    accum.validate_opaque(Endpoint::Responses.into());
+    accum.validate_opaque(Endpoint::Responses.into(), Encoding::Identity);
     let partial = Bytes::from_static(
       b"event: response.compaction.compacting\ndata: {\"type\":\"response.compaction.compacting\"}\n\n",
     );

@@ -193,6 +193,16 @@ impl UsageDb {
 
   /// Summarize requests since a Unix timestamp in milliseconds.
   pub fn summary(&self, since_ts: i64, account: Option<&str>, provider: Option<&str>) -> Result<Vec<RowSummary>> {
+    Self::summary_in(&self.conn, since_ts, account, provider)
+  }
+
+  /// Combine the model summary with other reads under one SQLite snapshot.
+  pub fn summary_in(
+    conn: &Connection,
+    since_ts: i64,
+    account: Option<&str>,
+    provider: Option<&str>,
+  ) -> Result<Vec<RowSummary>> {
     let mut sql = String::from(
       "SELECT account_id, provider_id, model,
               json_extract(params_json, '$.initiator') AS initiator,
@@ -225,7 +235,7 @@ impl UsageDb {
         ORDER BY n DESC",
     );
 
-    let mut stmt = self.conn.prepare(&sql)?;
+    let mut stmt = conn.prepare(&sql)?;
     let map_row = |row: &rusqlite::Row<'_>| {
       Ok(RowSummary {
         account: row.get::<_, Option<String>>(0)?,
@@ -583,28 +593,27 @@ fn model_is_known(model: Option<&str>) -> bool {
   matches!(model, Some(model) if !model.is_empty() && model != "unknown")
 }
 
-fn usage_json(usage: &Usage) -> Option<String> {
+/// The usage database and per-request metadata share the same sparse format.
+pub(crate) fn usage_json(usage: &Usage) -> Option<String> {
   let mut out = Map::new();
   if let Some(value) = usage.usage_type {
     out.insert("kind".to_string(), Value::from(value.as_str()));
   }
-  if let Some(value) = usage.input_tokens {
-    out.insert("input".to_string(), Value::from(value));
-  }
-  if let Some(value) = usage.output_tokens {
-    out.insert("output".to_string(), Value::from(value));
-  }
-  if let Some(value) = usage.total_tokens {
-    out.insert("total".to_string(), Value::from(value));
-  }
-  if let Some(value) = usage.details.cache_read {
-    out.insert("cache_read".to_string(), Value::from(value));
-  }
-  if let Some(value) = usage.details.cache_write {
-    out.insert("cache_write".to_string(), Value::from(value));
-  }
-  if let Some(value) = usage.details.reasoning {
-    out.insert("reasoning".to_string(), Value::from(value));
+  for (key, count) in [
+    ("input", usage.input_tokens),
+    ("output", usage.output_tokens),
+    ("total", usage.total_tokens),
+    ("cache_read", usage.details.cache_read),
+    ("cache_write", usage.details.cache_write),
+    ("reasoning", usage.details.reasoning),
+    ("input_image_tokens", usage.details.input_image_tokens),
+    ("input_text_tokens", usage.details.input_text_tokens),
+    ("output_image_tokens", usage.details.output_image_tokens),
+    ("output_text_tokens", usage.details.output_text_tokens),
+  ] {
+    if let Some(value) = count {
+      out.insert(key.to_string(), Value::from(value));
+    }
   }
   (!out.is_empty()).then(|| Value::Object(out).to_string())
 }
@@ -782,8 +791,8 @@ mod tests {
         usage_type: Some(tokn_core::db::UsageType::Responses),
         details: tokn_core::db::UsageDetails {
           cache_read: Some(3),
-          cache_write: None,
           reasoning: Some(2),
+          ..Default::default()
         },
       }),
     ));
@@ -991,8 +1000,12 @@ mod tests {
         usage_type: Some(tokn_core::db::UsageType::Responses),
         details: tokn_core::db::UsageDetails {
           cache_read: Some(3),
-          cache_write: None,
           reasoning: Some(2),
+          input_image_tokens: Some(8),
+          input_text_tokens: Some(4),
+          output_image_tokens: Some(5),
+          output_text_tokens: Some(0),
+          ..Default::default()
         },
       }),
     ));
@@ -1013,7 +1026,11 @@ mod tests {
         "output": 5,
         "total": 17,
         "cache_read": 3,
-        "reasoning": 2
+        "reasoning": 2,
+        "input_image_tokens": 8,
+        "input_text_tokens": 4,
+        "output_image_tokens": 5,
+        "output_text_tokens": 0
       }))
     );
     assert_eq!(row_after.1, 1);

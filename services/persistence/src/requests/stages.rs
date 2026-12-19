@@ -840,7 +840,7 @@ impl RecordWriter<'_> {
   fn usage(self, usage: &tokn_core::db::Usage) -> Result<()> {
     let id = self.id;
     let conn = &self.conn.connection;
-    let usage_json = usage_json(usage);
+    let usage_json = crate::usage::usage_json(usage);
     conn.execute(
       "INSERT INTO request_metadata (request_id, usage_json)
        VALUES (?1, ?2)
@@ -972,32 +972,6 @@ fn patch_json_column(
     conn.execute(update_sql, params![request_id, path, value.to_string()])?;
   }
   Ok(())
-}
-
-fn usage_json(usage: &tokn_core::db::Usage) -> Option<String> {
-  let mut out = Map::new();
-  if let Some(v) = usage.usage_type {
-    out.insert("kind".to_string(), Value::from(v.as_str()));
-  }
-  if let Some(v) = usage.input_tokens {
-    out.insert("input".to_string(), Value::from(v));
-  }
-  if let Some(v) = usage.output_tokens {
-    out.insert("output".to_string(), Value::from(v));
-  }
-  if let Some(v) = usage.total_tokens {
-    out.insert("total".to_string(), Value::from(v));
-  }
-  if let Some(v) = usage.details.cache_read {
-    out.insert("cache_read".to_string(), Value::from(v));
-  }
-  if let Some(v) = usage.details.cache_write {
-    out.insert("cache_write".to_string(), Value::from(v));
-  }
-  if let Some(v) = usage.details.reasoning {
-    out.insert("reasoning".to_string(), Value::from(v));
-  }
-  (!out.is_empty()).then(|| Value::Object(out).to_string())
 }
 
 #[cfg(test)]
