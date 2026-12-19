@@ -10,4 +10,6 @@ mod request_list;
 mod sessions;
 mod storage;
 mod support;
+mod transcription;
+mod transcription_activity;
 mod usage;

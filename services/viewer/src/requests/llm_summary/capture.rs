@@ -6,7 +6,7 @@ use rusqlite::{params_from_iter, Row};
 use serde_json::Value;
 use std::io::Read;
 use std::path::Path;
-use tokn_core::endpoint::llm_operation;
+use tokn_core::endpoint::{is_transcription, llm_operation};
 use tokn_persistence::request_archive::{
   BODY_IS_DECODED, INBOUND_REQUEST_SLOT, INBOUND_RESPONSE_SLOT, OUTBOUND_REQUEST_SLOT, OUTBOUND_RESPONSE_SLOT,
 };
@@ -17,8 +17,15 @@ use crate::requests::detail::request_lookup_condition;
 use crate::schema::RequestSchema;
 use crate::Result;
 
-// A single saved image edit can use the gateway's whole default capture budget.
+// Limit both uncompressed and inflated bodies before parsing multipart data.
 const MAX_DECODED_BODY_BYTES: u64 = 10 * 1024 * 1024;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Selection {
+  Llm,
+  Transcript,
+  Recording,
+}
 
 pub(super) struct Capture {
   pub image_request: bool,
@@ -26,7 +33,13 @@ pub(super) struct Capture {
   pub response: Option<CapturedBody>,
 }
 
-pub(super) fn load(requests_dir: &Path, day: &str, request_id: &str, row_id: Option<i64>) -> Result<Option<Capture>> {
+pub(super) fn load(
+  requests_dir: &Path,
+  day: &str,
+  request_id: &str,
+  row_id: Option<i64>,
+  selection: Selection,
+) -> Result<Option<Capture>> {
   let Some(day_file) = request_day_files(requests_dir)?
     .into_iter()
     .find(|file| file.day == day)
@@ -36,42 +49,71 @@ pub(super) fn load(requests_dir: &Path, day: &str, request_id: &str, row_id: Opt
   let Some(conn) = day_file.open()? else {
     return Ok(None);
   };
+  read(&conn, request_id, row_id, selection)
+}
 
-  let schema = RequestSchema::read(&conn)?;
+pub(super) fn read(
+  conn: &DayConnection,
+  request_id: &str,
+  row_id: Option<i64>,
+  selection: Selection,
+) -> Result<Option<Capture>> {
+  let schema = RequestSchema::read(conn)?;
   let request_condition = request_lookup_condition(schema, row_id.is_some());
-  let usage = if schema.has_params_json() { "usage_json" } else { "NULL" };
+  // Exclude the other direction from the projection as well as the body-store
+  // lookup. Legacy databases may have large uploads directly in these columns.
+  let mut columns = String::from("endpoint, inbound_req_url");
+  if selection == Selection::Llm {
+    let usage = if schema.has_params_json() { "usage_json" } else { "NULL" };
+    columns.push_str(&format!(
+      ", outbound_req_url, provider_id, model, {usage} AS usage_json"
+    ));
+  }
+  if selection != Selection::Transcript {
+    columns.push_str(", inbound_req_headers, inbound_req_body, outbound_req_headers, outbound_req_body");
+  }
+  if selection != Selection::Recording {
+    columns.push_str(", inbound_resp_headers, inbound_resp_body, outbound_resp_headers, outbound_resp_body");
+  }
+  let mut statement = conn.prepare_cached(&format!(
+    "SELECT {columns} FROM requests WHERE {request_condition} LIMIT 1"
+  ))?;
   let mut values = vec![rusqlite::types::Value::Text(request_id.to_string())];
   if let Some(row_id) = row_id {
     values.push(rusqlite::types::Value::Integer(row_id));
   }
-  let mut statement = conn.prepare(&format!(
-    "SELECT endpoint, provider_id, model, inbound_req_url, outbound_req_url, {usage} AS usage_json,
-            inbound_req_headers, inbound_req_body, outbound_req_headers, outbound_req_body,
-            inbound_resp_headers, inbound_resp_body, outbound_resp_headers, outbound_resp_body
-     FROM requests WHERE {request_condition} LIMIT 1"
-  ))?;
-  let mut rows = statement.query(params_from_iter(values.iter()))?;
+  let mut rows = statement.query(params_from_iter(values))?;
   let Some(row) = rows.next()? else {
     return Ok(None);
   };
-
-  let request = read_body(
-    &conn,
-    request_id,
-    row,
-    [
-      (INBOUND_REQUEST_SLOT, "inbound_req_headers", "inbound_req_body"),
-      (OUTBOUND_REQUEST_SLOT, "outbound_req_headers", "outbound_req_body"),
-    ],
-  )?;
-  let response = read_body(&conn, request_id, row, RESPONSE_SLOTS)?;
-
+  let transcription = ["endpoint", "inbound_req_url"]
+    .into_iter()
+    .filter_map(|column| row.get_ref(column).ok()?.as_str().ok())
+    .any(is_transcription);
+  if transcription != matches!(selection, Selection::Transcript | Selection::Recording) {
+    return Ok(None);
+  }
+  let request = if selection == Selection::Transcript {
+    None
+  } else {
+    read_body(conn, request_id, row, REQUEST_SLOTS)?
+  };
+  let response = if selection == Selection::Recording {
+    None
+  } else {
+    read_body(conn, request_id, row, RESPONSE_SLOTS)?
+  };
   Ok(Some(Capture {
-    image_request: is_image_request(row),
+    image_request: selection == Selection::Llm && is_image_request(row),
     request,
     response,
   }))
 }
+
+const REQUEST_SLOTS: [(u8, &str, &str); 2] = [
+  (INBOUND_REQUEST_SLOT, "inbound_req_headers", "inbound_req_body"),
+  (OUTBOUND_REQUEST_SLOT, "outbound_req_headers", "outbound_req_body"),
+];
 
 const RESPONSE_SLOTS: [(u8, &str, &str); 2] = [
   (INBOUND_RESPONSE_SLOT, "inbound_resp_headers", "inbound_resp_body"),
@@ -151,6 +193,12 @@ fn sql_bytes(value: ValueRef<'_>) -> &[u8] {
 }
 
 impl CapturedBody {
+  pub(super) fn multipart(self) -> std::result::Result<multer::Multipart<'static>, String> {
+    let content_type = header_str(&self.headers, "content-type").unwrap_or_default();
+    let boundary = multer::parse_boundary(content_type).map_err(|_| "invalid multipart boundary")?;
+    Ok(super::multipart::form(self.decode()?, boundary))
+  }
+
   pub(super) fn request_json(self, image_request: bool) -> std::result::Result<Value, String> {
     let content_type = header_str(&self.headers, "content-type").unwrap_or_default();
     if image_request
@@ -159,8 +207,7 @@ impl CapturedBody {
         .next()
         .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("multipart/form-data"))
     {
-      let boundary = multer::parse_boundary(content_type).map_err(|_| "invalid multipart boundary")?;
-      return super::multipart::image_request(self.decode()?, boundary);
+      return super::multipart::image_request(self.multipart()?);
     }
     serde_json::from_slice(&self.decode()?).map_err(|error| error.to_string())
   }

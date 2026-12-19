@@ -1,6 +1,7 @@
 mod capture;
 mod images;
 mod multipart;
+mod transcription;
 
 pub use images::{ImageRequestSummary, ImageSettings, ImageUsage};
 use serde::Serialize;
@@ -8,6 +9,10 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::path::Path;
+pub(crate) use transcription::transcription_text;
+pub use transcription::{
+  get_request_transcription, get_request_transcription_audio, RequestTranscription, RequestTranscriptionAudio,
+};
 
 use crate::Result;
 
@@ -163,7 +168,7 @@ fn load_request_content(
   request_id: &str,
   row_id: Option<i64>,
 ) -> Result<Option<CollectedContent>> {
-  let Some(capture) = capture::load(requests_dir, day, request_id, row_id)? else {
+  let Some(capture) = capture::load(requests_dir, day, request_id, row_id, capture::Selection::Llm)? else {
     return Ok(None);
   };
   let mut content = CollectedContent {

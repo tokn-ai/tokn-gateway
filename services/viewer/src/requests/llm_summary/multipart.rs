@@ -1,4 +1,4 @@
-//! Normalize recorded form uploads to the same fields as JSON image edits.
+//! Read recorded form uploads from bounded in-memory capture data.
 //! Filenames, arbitrary form fields and part headers stay out of the viewer.
 use base64::{engine::general_purpose::STANDARD, Engine};
 use futures_util::{stream, FutureExt};
@@ -6,11 +6,15 @@ use multer::Multipart;
 use serde_json::{json, Value};
 use std::convert::Infallible;
 
-pub(super) fn image_request(bytes: Vec<u8>, boundary: String) -> Result<Value, String> {
+pub(super) fn form(bytes: Vec<u8>, boundary: String) -> Multipart<'static> {
   // The full, size-limited capture is already in memory. There is no I/O or
   // runtime to drive, including when the viewer is called synchronously.
   let body = stream::iter([Ok::<_, Infallible>(bytes)]);
-  parse(Multipart::new(body, boundary))
+  Multipart::new(body, boundary)
+}
+
+pub(super) fn image_request(form: Multipart<'_>) -> Result<Value, String> {
+  parse(form)
     .now_or_never()
     .ok_or("incomplete multipart image request")?
     .map_err(|err| err.to_string())
