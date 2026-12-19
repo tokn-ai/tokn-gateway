@@ -36,7 +36,7 @@ pub fn run() {
       accounts::complete_account_login,
       accounts::cancel_account_login,
       commands::read_usage,
-      commands::read_daily_activity,
+      commands::read_trends_period,
       commands::read_transcription_activity,
       commands::read_storage_summary,
       commands::read_recent_requests,

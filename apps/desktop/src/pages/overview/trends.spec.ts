@@ -1,14 +1,31 @@
 import assert from "node:assert/strict";
 import {
   activityPeriod,
+  dayInPeriod,
   earlierDay,
   errorSample,
   imageActivity,
+  modelUsage,
+  trendBatches,
   transcriptionTotals,
 } from "./trends";
 import type { RequestSummary, StorageSummary } from "../../lib/types";
 
 const today = "2024-03-02";
+for (const range of [7, 30, 365] as const) {
+  const dates = trendBatches(today, range).flatMap(({ end_day, days }) =>
+    Array.from({ length: days }, (_, i) => earlierDay(end_day, i)),
+  );
+  assert.deepEqual(
+    dates,
+    Array.from({ length: range }, (_, i) => earlierDay(today, i)),
+  );
+  assert.equal(dayInPeriod(dates[range - 1], today, range), dates[range - 1]);
+  assert.equal(dayInPeriod(earlierDay(today, range), today, range), today);
+  assert.equal(dayInPeriod("2024-03-03", today, range), today);
+}
+assert.deepEqual(trendBatches(today, 365).slice(0, 2), trendBatches(today, 30));
+assert.deepEqual(trendBatches(today, 30).slice(0, 1), trendBatches(today, 7));
 const speech = {
   with_text: 2,
   empty: 1,
@@ -97,6 +114,12 @@ const image_day = {
   },
 };
 const image_days = [image_day, { ...image_day, day: earlierDay(today, 7) }];
+const year_images = [364, 365].map((i) => ({
+  ...image_day,
+  day: earlierDay(today, i),
+}));
+assert.equal(imageActivity(year_images, today, 365)?.requests, 6);
+assert.equal(imageActivity(year_images, today, 30), undefined);
 assert.equal(imageActivity(rows, today, 30), undefined);
 assert.deepEqual(imageActivity(image_days, today, 7), {
   requests: 6,
@@ -166,6 +189,39 @@ const partial = activityPeriod(
 );
 assert.equal(partial.totals.total_tokens, 900);
 assert.equal(partial.days.at(-1)?.total_tokens, null);
+
+const model = {
+  model: "sample",
+  providers: ["one"],
+  requests: 1,
+  input_tokens: null,
+  output_tokens: 0,
+  cached_tokens: null,
+  total_tokens: null,
+};
+const history = [
+  { ...rows[1], models: [model, { ...model, model: "other", requests: 2 }] },
+  {
+    ...rows[2],
+    models: [
+      { ...model, requests: 3, providers: ["two", "one"], total_tokens: 100 },
+    ],
+  },
+  { ...rows[0], models: [{ ...model, requests: 4, total_tokens: 50 }] },
+];
+assert.deepEqual(modelUsage(history, rows[2].day), [
+  {
+    ...model,
+    requests: 8,
+    providers: ["one", "two"],
+    total_tokens: 150,
+    log_day: rows[2].day,
+  },
+  { ...model, model: "other", requests: 2, log_day: rows[1].day },
+]);
+assert.equal(modelUsage(history, rows[5].day)[0].log_day, today);
+assert.deepEqual(model.providers, ["one"]);
+assert.equal(model.total_tokens, null);
 
 const request: RequestSummary = {
   day: today,

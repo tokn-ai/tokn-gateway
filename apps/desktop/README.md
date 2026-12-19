@@ -142,17 +142,23 @@ To investigate a routing decision or a failure, use the request context.
   copy its API address or jump to its source. Inspect model scores or edit
   section-level TOML for defaults, profiles, routes, scores, retries and proxy
   routing rules.
-- **Trends** shows counts, reported tokens and request database sizes for
-  the last 7 or 30 UTC days including today, plus a 365-day calendar.
-  Sizes reflect files currently on disk, including compressed archives and
-  SQLite write-ahead logs. Total storage also covers usage and sessions.
-  **Analyze errors** reads up to the newest 100 log entries
-  for the selected date. Open the day's errors in Investigate for details.
-  Model totals cover the past 24 hours. Selecting a model searches the
-  chosen UTC log day.
+- **Trends** uses one period for daily activity, model usage, image requests
+  and transcriptions. Choose 7, 30 (default) or 365 UTC dates including today.
+  Pick model requests, reported tokens or request database size to chart it.
+  The year view displays a calendar. Older days load progressively. Switching
+  periods reuses loaded days, and **Refresh** reads the latest data.
+
+  Selecting a date leaves the period totals unchanged. **Analyze errors**
+  checks the newest 100 log entries for that date. **Open errors** opens
+  the day's failures in Investigate. Each model links to the selected date
+  if it was active then, or its most recent date in the period.
+
+  Database sizes reflect files currently on disk for the selected dates,
+  including compressed archives and SQLite write-ahead logs. The storage
+  footer covers all dates, including the usage and session databases.
 
   **Image requests** shows the types of requests and the reported image
-  and text tokens for the selected 7 or 30 days. The total includes the
+  and text tokens for the selected period. The total includes the
   whole request, including any conversation context. The breakdown covers
   only reports with separate counts. A dash means the count was unavailable.
   These requests and tokens are already included in daily activity.
@@ -163,8 +169,8 @@ To investigate a routing decision or a failure, use the request context.
   this breakdown only if they have image metadata. Open an individual
   conversation in Investigate to see any captured images.
 
-  **Transcriptions** counts completed Codex transcription requests over
-  7 or 30 days. Select a UTC date and choose **Investigate** to open just
+  **Transcriptions** counts completed Codex transcription requests in the
+  same period. Select a UTC date and choose **Investigate** to open just
   that day's transcriptions. Median and P95 measure request latency. Trends
   reads the request history one day at a time, including archived responses,
   and distinguishes returned text, empty text, missing results and failures.

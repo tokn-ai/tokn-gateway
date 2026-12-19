@@ -81,9 +81,13 @@ pub async fn edit_configuration_field(
 pub async fn read_usage() -> Result<Vec<data::UsageSummary>, String> {
   blocking(data::usage).await
 }
-#[tauri::command]
-pub async fn read_daily_activity() -> Result<Vec<tokn_viewer::DailyActivity>, String> {
-  blocking(data::daily_activity).await
+#[tauri::command(rename_all = "snake_case")]
+pub async fn read_trends_period(end_day: String, days: u16) -> Result<Vec<tokn_viewer::TrendDay>, String> {
+  blocking(move || {
+    let paths = config::load()?.service().persistence().resolve_paths()?;
+    Ok(tokn_viewer::trends_period(&paths, &end_day, days)?)
+  })
+  .await
 }
 
 #[tauri::command]

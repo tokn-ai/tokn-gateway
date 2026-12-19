@@ -5,7 +5,18 @@ import type {
   RequestPage,
   StorageSummary,
   TranscriptionActivity,
+  TrendDay,
+  TrendModel,
 } from "../../lib/types";
+
+export type TrendRange = 7 | 30 | 365;
+export type TrendMetric = "requests" | "total_tokens" | "db_size";
+export type OpenDay = (
+  day: string,
+  errors_only?: boolean,
+  query?: string,
+  url_path?: string,
+) => void;
 
 export function earlierDay(day: string, count: number) {
   return new Date(Date.parse(day) - count * 86_400_000)
@@ -13,11 +24,70 @@ export function earlierDay(day: string, count: number) {
     .slice(0, 10);
 }
 
+export function dayInPeriod(day: string, today: string, range: TrendRange) {
+  return day <= today && day >= earlierDay(today, range - 1) ? day : today;
+}
+
+// Range boundaries are also batch boundaries, so a smaller period can reuse
+// the completed reads without ever including data from an older date.
+export function trendBatches(today: string, range: TrendRange) {
+  const batches = [];
+  for (let offset = 0; offset < range;) {
+    const end =
+      offset === 0 ? 7 : offset === 7 ? 30 : Math.min(range, offset + 30);
+    batches.push({ end_day: earlierDay(today, offset), days: end - offset });
+    offset = end;
+  }
+  return batches;
+}
+
+export function modelUsage(rows: TrendDay[], selected: string) {
+  const models = new Map<string, TrendModel & { log_day: string }>();
+  for (const { day, models: daily } of rows) {
+    for (const model of daily) {
+      const current = models.get(model.model);
+      if (!current) {
+        models.set(model.model, {
+          ...model,
+          providers: [...model.providers],
+          log_day: day,
+        });
+        continue;
+      }
+      for (const provider of model.providers) {
+        if (!current.providers.includes(provider))
+          current.providers.push(provider);
+      }
+      current.requests += model.requests;
+      for (const key of [
+        "input_tokens",
+        "output_tokens",
+        "cached_tokens",
+        "total_tokens",
+      ] as const) {
+        if (model[key] != null) current[key] = (current[key] ?? 0) + model[key];
+      }
+      // Investigate shows one day at a time. Prefer the selected day if
+      // this model ran then, otherwise link to its most recent activity.
+      if (
+        day === selected ||
+        (current.log_day !== selected && day > current.log_day)
+      ) {
+        current.log_day = day;
+      }
+    }
+  }
+  return [...models.values()].sort(
+    (left, right) =>
+      right.requests - left.requests || left.model.localeCompare(right.model),
+  );
+}
+
 export function activityPeriod(
   rows: DailyActivity[] | undefined,
   storage: StorageSummary | undefined,
   today: string,
-  length: 7 | 30,
+  length: TrendRange,
 ) {
   const activity = new Map(rows?.map((row) => [row.day, row]));
   const sizes = new Map(
@@ -67,7 +137,7 @@ export function activityPeriod(
 export function imageActivity(
   rows: DailyActivity[],
   today: string,
-  range: 7 | 30,
+  range: TrendRange,
 ) {
   const start = earlierDay(today, range - 1);
   const reports = rows.flatMap((row) =>

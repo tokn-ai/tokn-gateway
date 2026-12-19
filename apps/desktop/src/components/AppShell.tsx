@@ -306,6 +306,7 @@ export function AppShell() {
               <div className="page-view" hidden={space !== "overview"}>
                 <div className="page-content">
                   <Overview
+                    active={space === "overview"}
                     onOpenDay={(day, errors_only = false, query, url_path) => {
                       openHistory(day, undefined, errors_only, query, url_path);
                       navigate("inspect");

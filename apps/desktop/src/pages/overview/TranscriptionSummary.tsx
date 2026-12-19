@@ -1,69 +1,60 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUpRight, Mic } from "lucide-react";
 import { formatMilliseconds } from "../../inspect/format";
 import { TRANSCRIPTION_PATH } from "../../lib/llm-endpoint";
 import { api } from "../../lib/tauri";
-import type { TranscriptionActivity } from "../../lib/types";
-import { earlierDay, transcriptionTotals } from "./trends";
+import type { StorageSummary } from "../../lib/types";
+import {
+  transcriptionDays,
+  transcriptionPeriod,
+  type TranscriptionResults,
+} from "./transcription-period";
+import type { TrendRange } from "./trends";
+import "./transcription.css";
 
 interface Props {
   today: string;
-  range: 0 | 7 | 30;
+  range: TrendRange;
   day: string;
   onSelect: (day: string) => void;
   onOpen: (day: string, path: string) => void;
+  active: boolean;
+  storage?: StorageSummary;
+  storage_error: string;
 }
 
-// Each read opens at most one archive. Start with the newest days and
-// reuse completed or pending reads when the selected period changes.
-function useTranscriptions(today: string, range: number) {
-  const reads = useRef(new Map<string, Promise<TranscriptionActivity>>());
-  const [results, setResults] = useState<
-    Record<string, TranscriptionActivity | null>
-  >({});
-  const [retry, setRetry] = useState(0);
+function useTranscriptions(days: string[] | undefined, active: boolean) {
+  const [results, setResults] = useState<TranscriptionResults>({});
+  const reading = useRef(false);
 
+  // Schedule just one archive per render. Let a pending read finish and keep
+  // its result, then check the latest period and visibility before continuing.
   useEffect(() => {
-    let cancelled = false;
-    async function load() {
-      for (let offset = 0; offset < range; offset++) {
-        const date = earlierDay(today, offset);
-        let pending = reads.current.get(date);
-        if (!pending) {
-          pending = api.transcriptionActivity(date);
-          reads.current.set(date, pending);
-        }
-        const result = await pending.catch(() => null);
-        if (cancelled) return;
-        if (!result) reads.current.delete(date);
-        setResults((prev) =>
-          prev[date] === result ? prev : { ...prev, [date]: result },
-        );
-      }
-    }
-    void load();
-    return () => {
-      cancelled = true;
-    };
-  }, [today, range, retry]);
+    if (!active || reading.current) return;
+    const day = days?.find((date) => results[date] === undefined);
+    if (!day) return;
+    reading.current = true;
+    void api
+      .transcriptionActivity(day)
+      .catch(() => null)
+      .then((result) => {
+        reading.current = false;
+        setResults((current) => ({ ...current, [day]: result }));
+      });
+  }, [active, days, results]);
 
-  const days = Array.from({ length: range }, (_, i) => earlierDay(today, i));
-  const pending = days.filter((date) => results[date] === undefined).length;
-  const errors = days.filter((date) => results[date] === null);
-  const rows = days.flatMap((date) => results[date] ?? []);
-  const active = days.filter((date) => results[date]?.latency_ms.length);
-  return {
-    totals: transcriptionTotals(rows),
-    active,
-    pending,
-    errors,
-    retry: () => {
-      setResults((current) =>
-        Object.fromEntries(Object.entries(current).filter(([, v]) => v)),
-      );
-      setRetry((n) => n + 1);
-    },
-  };
+  const period = useMemo(
+    () => transcriptionPeriod(days ?? [], results),
+    [days, results],
+  );
+  function retry() {
+    setResults((current) => {
+      const next = { ...current };
+      for (const date of period.errors) delete next[date];
+      return next;
+    });
+  }
+  return { ...period, retry };
 }
 
 export function TranscriptionSummary({
@@ -72,26 +63,47 @@ export function TranscriptionSummary({
   day,
   onSelect,
   onOpen,
+  active,
+  storage,
+  storage_error,
 }: Props) {
-  const { totals, active, pending, errors, retry } = useTranscriptions(
-    today,
-    range,
+  const days = useMemo(
+    () => transcriptionDays(today, range, storage, storage_error),
+    [today, range, storage, storage_error],
   );
-  if (!range) return null;
-  const selected = active.includes(day) ? day : active[0];
+  const { totals, recordings, checked, errors, retry } = useTranscriptions(
+    days,
+    active,
+  );
+  const selected = recordings.includes(day) ? day : recordings[0];
+  const loading = !days || checked < days.length;
   return (
     <section
-      className="trend-media trend-transcriptions"
+      className="trend-card trend-transcriptions"
       aria-label="Transcription activity"
     >
-      <div>
-        <h3>
+      <header className="trend-card-heading">
+        <h2>
           <Mic size={16} aria-hidden="true" /> Transcriptions
-          <span>
-            {totals.requests.toLocaleString()} · {range} days
+        </h2>
+        {loading ? (
+          <span role="status">
+            {days && days.length > 1
+              ? `Checked ${checked} of ${days.length} days`
+              : "Loading history…"}
           </span>
-        </h3>
-        {totals.requests > 0 && (
+        ) : errors.length > 0 && !totals.requests ? (
+          <span>Incomplete</span>
+        ) : (
+          <span>
+            {totals.requests.toLocaleString()}{" "}
+            {totals.requests === 1 ? "request" : "requests"}
+            {errors.length > 0 && " · Partial"}
+          </span>
+        )}
+      </header>
+      {selected ? (
+        <>
           <dl>
             <div>
               <dt>With text</dt>
@@ -101,63 +113,66 @@ export function TranscriptionSummary({
               <dt>Empty</dt>
               <dd>{totals.empty.toLocaleString()}</dd>
             </div>
-            {totals.unavailable > 0 && (
-              <div>
-                <dt>Unavailable</dt>
-                <dd>{totals.unavailable.toLocaleString()}</dd>
-              </div>
-            )}
-            {totals.failed > 0 && (
-              <div>
-                <dt>Failed</dt>
-                <dd>{totals.failed.toLocaleString()}</dd>
-              </div>
-            )}
+            <div>
+              <dt>Median latency</dt>
+              <dd>{formatMilliseconds(totals.median_ms)}</dd>
+            </div>
+            <div>
+              <dt title="The saved response had no readable transcript">
+                Unavailable
+              </dt>
+              <dd>{totals.unavailable.toLocaleString()}</dd>
+            </div>
+            <div>
+              <dt>Failed</dt>
+              <dd
+                className={totals.failed ? "transcription-failures" : undefined}
+              >
+                {totals.failed.toLocaleString()}
+              </dd>
+            </div>
+            <div>
+              <dt title="95th percentile">P95 latency</dt>
+              <dd>{formatMilliseconds(totals.p95_ms)}</dd>
+            </div>
           </dl>
-        )}
-        {pending > 0 ? (
-          <p role="status">
-            Checking request history · {range - pending} of {range} days
-          </p>
-        ) : errors.length > 0 ? (
-          <p role="alert" className="trend-incomplete">
-            {errors.length} {errors.length === 1 ? "day" : "days"} unavailable
-            <button type="button" onClick={retry}>
-              Retry
+          <div className="trend-recordings">
+            <select
+              aria-label="Transcription day in UTC"
+              value={selected}
+              onChange={(event) => onSelect(event.currentTarget.value)}
+            >
+              {recordings.map((value) => (
+                <option value={value} key={value}>
+                  {value}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => onOpen(selected, TRANSCRIPTION_PATH)}
+            >
+              Investigate <ArrowUpRight size={13} aria-hidden="true" />
             </button>
-          </p>
-        ) : null}
-      </div>
-      {totals.requests > 0 && (
-        <dl className="trend-latencies">
-          <div>
-            <dt>Median latency</dt>
-            <dd>{formatMilliseconds(totals.median_ms)}</dd>
           </div>
-          <div>
-            <dt title="95th percentile">P95 latency</dt>
-            <dd>{formatMilliseconds(totals.p95_ms)}</dd>
-          </div>
-        </dl>
-      )}
-      {selected && (
-        <div className="trend-recordings">
-          <select
-            aria-label="Transcription day in UTC"
-            value={selected}
-            onChange={(event) => onSelect(event.currentTarget.value)}
-          >
-            {active.map((value) => (
-              <option value={value} key={value}>
-                {value}
-              </option>
-            ))}
-          </select>
-          <button
-            type="button"
-            onClick={() => onOpen(selected, TRANSCRIPTION_PATH)}
-          >
-            Investigate <ArrowUpRight size={13} aria-hidden="true" />
+        </>
+      ) : loading ? (
+        <progress
+          value={days ? checked : undefined}
+          max={days?.length}
+          aria-label="Checking request history"
+        />
+      ) : !errors.length ? (
+        <p>No transcriptions in this period.</p>
+      ) : null}
+      {!loading && errors.length > 0 && (
+        <div role="alert" className="transcription-incomplete">
+          <span title={errors.join(", ")}>
+            Couldn’t read {errors.length} {errors.length === 1 ? "day" : "days"}{" "}
+            of history.
+          </span>
+          <button type="button" onClick={retry}>
+            Retry
           </button>
         </div>
       )}

@@ -38,6 +38,18 @@ export interface DailyActivity {
   total_tokens: number | null;
   image_usage?: ImageActivity;
 }
+export interface TrendDay extends DailyActivity {
+  models: TrendModel[];
+}
+export interface TrendModel {
+  model: string;
+  providers: string[];
+  requests: number;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  cached_tokens: number | null;
+  total_tokens: number | null;
+}
 export interface ImageActivity {
   edits: number;
   generations: number;
