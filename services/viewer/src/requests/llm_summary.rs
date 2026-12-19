@@ -208,6 +208,45 @@ fn collect_request(request: &Value, content: &mut CollectedContent) {
   }
 }
 
+fn completed_image_event(kind: Option<&str>) -> bool {
+  matches!(
+    kind,
+    Some("image_generation.completed" | "image_edit.completed" | "image_variation.completed")
+  )
+}
+
+/// Read only usage, skipping potentially large base64 fields and intermediate frames.
+pub(crate) fn saved_image_usage(
+  file: &crate::days::DayFile,
+  archive: &mut Option<crate::database::DayConnection>,
+  id: &str,
+  operation: &str,
+) -> Option<ImageUsage> {
+  #[derive(serde::Deserialize)]
+  struct Report {
+    r#type: Option<String>,
+    usage: Value,
+  }
+
+  // Release live read locks before decoding. Only an immutable archive can
+  // keep its day connection across requests.
+  let conn = archive.take().or_else(|| file.open().ok().flatten())?;
+  let response = capture::image_response(&conn, id, operation);
+  *archive = (!conn.is_live()).then_some(conn);
+  let bytes = response.ok()??.response_bytes().ok()?;
+  let report = if bytes.trim_ascii_start().starts_with(b"{") {
+    serde_json::from_slice::<Report>(&bytes).ok()?
+  } else {
+    std::str::from_utf8(&bytes)
+      .ok()?
+      .lines()
+      .rev()
+      .filter_map(|line| serde_json::from_str::<Report>(line.strip_prefix("data:")?.trim()).ok())
+      .find(|report| completed_image_event(report.r#type.as_deref()))?
+  };
+  report.usage.is_object().then(|| ImageUsage::read(&report.usage))
+}
+
 fn collect_response(body: &[u8], content: &mut CollectedContent) {
   if let Ok(response) = serde_json::from_slice::<Value>(body) {
     if content.image_request.is_some() {
@@ -238,10 +277,7 @@ fn collect_response(body: &[u8], content: &mut CollectedContent) {
     };
     found_event = true;
     if content.image_request.is_some() {
-      if matches!(
-        event["type"].as_str(),
-        Some("image_generation.completed" | "image_edit.completed" | "image_variation.completed")
-      ) {
+      if completed_image_event(event["type"].as_str()) {
         images::collect_response(event, content);
       }
     } else {

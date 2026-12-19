@@ -7,6 +7,9 @@ use super::database::open_readonly;
 use super::schema::read_schema_version;
 use crate::{Result, UsageSummary, UsageSummaryError};
 
+mod images;
+pub use images::{trends_model_usage, ImageActivity};
+
 /// Report recorded usage without creating or migrating the selected database.
 pub fn usage_summary(
   path: &Path,
@@ -32,6 +35,8 @@ pub struct DailyActivity {
   pub output_tokens: Option<u64>,
   pub cached_tokens: Option<u64>,
   pub total_tokens: Option<u64>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub image_usage: Option<ImageActivity>,
 }
 
 /// Count recorded model requests for the last 365 UTC dates, including today.
@@ -44,6 +49,15 @@ pub fn daily_activity(usage_db: &Path) -> Result<Vec<DailyActivity>> {
 }
 
 pub(super) fn daily_activity_at(usage_db: &Path, now_ts: i64) -> Result<Vec<DailyActivity>> {
+  activity(usage_db, None, now_ts)
+}
+
+/// Trends can recover missing reports from the separately configured request store.
+pub fn trends_activity(paths: &crate::DbPaths) -> Result<Vec<DailyActivity>> {
+  activity(&paths.usage_db, Some(&paths.requests_dir), now_unix_ms())
+}
+
+fn activity(usage_db: &Path, requests_dir: Option<&Path>, now_ts: i64) -> Result<Vec<DailyActivity>> {
   let Some(mut conn) = open_readonly(usage_db)? else {
     return Ok(Vec::new());
   };
@@ -78,9 +92,21 @@ pub(super) fn daily_activity_at(usage_db: &Path, now_ts: i64) -> Result<Vec<Dail
         output_tokens: tokens(2)?,
         total_tokens: tokens(3)?,
         cached_tokens: tokens(4)?,
+        image_usage: None,
       })
     })?;
     days.push(day);
+  }
+  drop((recent, counts));
+  if schema_version >= USAGE_JSON_SCHEMA_VERSION {
+    let reports = images::read(
+      &snapshot,
+      today - (TOKEN_DAYS - 1) * MILLIS_PER_DAY,
+      today + MILLIS_PER_DAY,
+    )?;
+    // Release usage.db before opening any recorded responses.
+    drop(snapshot);
+    images::apply(&mut days, reports, requests_dir);
   }
   Ok(days)
 }

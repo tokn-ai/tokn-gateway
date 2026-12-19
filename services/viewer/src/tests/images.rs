@@ -36,6 +36,22 @@ fn item(dir: &TempDir, index: usize) -> Value {
 }
 
 #[test]
+fn image_usage_accepts_sparse_stored_fields_and_preserves_explicit_zero() {
+  let usage: crate::ImageUsage = serde_json::from_value(json!({
+    "kind": "responses", "input": 7, "output": 3, "total": 10,
+    "input_image_tokens": 5, "output_text_tokens": 0
+  }))
+  .unwrap();
+  assert_eq!(
+    serde_json::to_value(usage).unwrap(),
+    json!({
+      "input_tokens": 7, "output_tokens": 3, "total_tokens": 10,
+      "input_image_tokens": 5, "output_text_tokens": 0
+    })
+  );
+}
+
+#[test]
 fn edit_indexes_its_sources_mask_and_results_without_exposing_image_data() {
   let request = json!({
     "model": "gpt-image-2", "prompt": "Add a cloud", "size": "auto", "quality": "high", "background": "auto", "n": 2,

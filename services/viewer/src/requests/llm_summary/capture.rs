@@ -64,21 +64,34 @@ pub(super) fn load(requests_dir: &Path, day: &str, request_id: &str, row_id: Opt
       (OUTBOUND_REQUEST_SLOT, "outbound_req_headers", "outbound_req_body"),
     ],
   )?;
-  let response = read_body(
-    &conn,
-    request_id,
-    row,
-    [
-      (INBOUND_RESPONSE_SLOT, "inbound_resp_headers", "inbound_resp_body"),
-      (OUTBOUND_RESPONSE_SLOT, "outbound_resp_headers", "outbound_resp_body"),
-    ],
-  )?;
+  let response = read_body(&conn, request_id, row, RESPONSE_SLOTS)?;
 
   Ok(Some(Capture {
     image_request: is_image_request(row),
     request,
     response,
   }))
+}
+
+const RESPONSE_SLOTS: [(u8, &str, &str); 2] = [
+  (INBOUND_RESPONSE_SLOT, "inbound_resp_headers", "inbound_resp_body"),
+  (OUTBOUND_RESPONSE_SLOT, "outbound_resp_headers", "outbound_resp_body"),
+];
+
+// Trends already knows the request ID and operation. Never load the prompt
+// or source images to recover a missing provider usage report.
+pub(super) fn image_response(conn: &DayConnection, id: &str, operation: &str) -> Result<Option<CapturedBody>> {
+  let mut stmt = conn.prepare_cached(
+    "SELECT endpoint, inbound_resp_headers, inbound_resp_body, outbound_resp_headers, outbound_resp_body
+     FROM requests WHERE request_id = ?1 LIMIT 1",
+  )?;
+  let mut rows = stmt.query([id])?;
+  let Some(row) = rows.next()? else { return Ok(None) };
+  let endpoint = row.get_ref(0)?.as_str().ok();
+  if llm_operation(endpoint, None, true, None, None) != Some(operation) {
+    return Ok(None);
+  }
+  read_body(conn, id, row, RESPONSE_SLOTS)
 }
 
 fn is_image_request(row: &Row<'_>) -> bool {

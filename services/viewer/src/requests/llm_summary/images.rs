@@ -1,7 +1,8 @@
 //! Images API captures. Only allowlisted text and usage fields enter the
 //! summary. Each input, mask or result keeps its own lazy message index.
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tokn_core::usage::UsageDetails;
 
 use super::{truncate_label, truncate_text, CollectedContent, CollectedMessage, LlmMessageSummary, MAX_PREVIEW_CHARS};
 
@@ -50,13 +51,13 @@ impl ImageSettings {
   }
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct ImageUsage {
-  #[serde(skip_serializing_if = "Option::is_none")]
+  #[serde(alias = "input", skip_serializing_if = "Option::is_none")]
   pub input_tokens: Option<u64>,
-  #[serde(skip_serializing_if = "Option::is_none")]
+  #[serde(alias = "output", skip_serializing_if = "Option::is_none")]
   pub output_tokens: Option<u64>,
-  #[serde(skip_serializing_if = "Option::is_none")]
+  #[serde(alias = "total", skip_serializing_if = "Option::is_none")]
   pub total_tokens: Option<u64>,
   #[serde(skip_serializing_if = "Option::is_none")]
   pub input_image_tokens: Option<u64>,
@@ -69,15 +70,16 @@ pub struct ImageUsage {
 }
 
 impl ImageUsage {
-  fn read(value: &Value) -> Self {
+  pub(super) fn read(value: &Value) -> Self {
+    let details = UsageDetails::from_openai(&value["input_tokens_details"], &value["output_tokens_details"]);
     Self {
       input_tokens: value["input_tokens"].as_u64(),
       output_tokens: value["output_tokens"].as_u64(),
       total_tokens: value["total_tokens"].as_u64(),
-      input_image_tokens: value["input_tokens_details"]["image_tokens"].as_u64(),
-      input_text_tokens: value["input_tokens_details"]["text_tokens"].as_u64(),
-      output_image_tokens: value["output_tokens_details"]["image_tokens"].as_u64(),
-      output_text_tokens: value["output_tokens_details"]["text_tokens"].as_u64(),
+      input_image_tokens: details.input_image_tokens,
+      input_text_tokens: details.input_text_tokens,
+      output_image_tokens: details.output_image_tokens,
+      output_text_tokens: details.output_text_tokens,
     }
   }
 }
