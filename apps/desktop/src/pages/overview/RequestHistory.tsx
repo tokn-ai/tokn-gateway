@@ -173,7 +173,10 @@ function LogSample({ day, onOpenDay }: { day: string; onOpenDay: OpenDay }) {
                 ? "Retry"
                 : "Analyze errors"}
         </button>
-        <button type="button" onClick={() => onOpenDay(day, true)}>
+        <button
+          type="button"
+          onClick={() => onOpenDay(day, { errors_only: true })}
+        >
           Open errors <ArrowUpRight size={13} aria-hidden="true" />
         </button>
         <button

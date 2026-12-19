@@ -59,12 +59,13 @@ const results = {
 const week = transcriptionPeriod([0, 1, 2, 3, 6].map(prior), results);
 assert.equal(week.checked, 4);
 assert.deepEqual(week.errors, [prior(2)]);
-assert.deepEqual(week.recordings, [today, prior(6)]);
+assert.deepEqual([...week.recordings.keys()], [today, prior(6)]);
+assert.equal(week.recordings.get(prior(6))?.failed, 1);
 assert.equal(week.totals.requests, 2);
 assert.equal(week.totals.median_ms, 75);
 const longer = transcriptionPeriod([0, 1, 2, 3, 6, 7, 8].map(prior), results);
 assert.deepEqual(longer.errors, [prior(2), prior(8)]);
-assert.deepEqual(longer.recordings, [today, prior(6), prior(7)]);
+assert.deepEqual([...longer.recordings.keys()], [today, prior(6), prior(7)]);
 assert.equal(longer.totals.requests, 3);
 assert.equal(longer.totals.median_ms, 100);
 console.log("Transcription period tests passed");

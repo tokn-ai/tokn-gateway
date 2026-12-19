@@ -209,17 +209,22 @@ const history = [
   },
   { ...rows[0], models: [{ ...model, requests: 4, total_tokens: 50 }] },
 ];
-assert.deepEqual(modelUsage(history, rows[2].day), [
+assert.deepEqual(modelUsage(history), [
   {
     ...model,
     requests: 8,
     providers: ["one", "two"],
     total_tokens: 150,
-    log_day: rows[2].day,
+    days: new Map(history.map((row) => [row.day, row.models[0]])),
   },
-  { ...model, model: "other", requests: 2, log_day: rows[1].day },
+  {
+    ...model,
+    model: "other",
+    requests: 2,
+    days: new Map([[rows[1].day, history[0].models[1]]]),
+  },
 ]);
-assert.equal(modelUsage(history, rows[5].day)[0].log_day, today);
+assert.equal(modelUsage(history)[0].days.get(today)?.requests, 4);
 assert.deepEqual(model.providers, ["one"]);
 assert.equal(model.total_tokens, null);
 

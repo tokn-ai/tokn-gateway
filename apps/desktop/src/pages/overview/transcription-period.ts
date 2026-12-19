@@ -23,7 +23,7 @@ export function transcriptionPeriod(
   results: TranscriptionResults,
 ) {
   const rows: TranscriptionActivity[] = [];
-  const recordings: string[] = [];
+  const recordings = new Map<string, TranscriptionActivity>();
   const errors: string[] = [];
   for (const day of days) {
     const row = results[day];
@@ -34,7 +34,7 @@ export function transcriptionPeriod(
     }
     rows.push(row);
     if (row.with_text || row.empty || row.unavailable || row.failed) {
-      recordings.push(day);
+      recordings.set(day, row);
     }
   }
   return {

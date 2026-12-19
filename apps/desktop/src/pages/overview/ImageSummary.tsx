@@ -1,19 +1,30 @@
 import { Image as ImageIcon } from "lucide-react";
 import type { DailyActivity } from "../../lib/types";
-import { imageActivity, type TrendRange } from "./trends";
+import { imageActivity, type OpenDay, type TrendRange } from "./trends";
+import { InvestigateButton } from "./InvestigateButton";
+import type { InvestigationPeriod } from "./investigation-calendar";
 
 export function ImageSummary({
   rows,
   today,
   range,
   status,
+  period,
+  onOpenDay,
 }: {
   rows: DailyActivity[];
   today: string;
   range: TrendRange;
   status: string;
+  period: InvestigationPeriod;
+  onOpenDay: OpenDay;
 }) {
   const images = imageActivity(rows, today, range);
+  const days = new Map(
+    rows.flatMap((row) =>
+      row.image_usage ? [[row.day, row.image_usage] as const] : [],
+    ),
+  );
   return (
     <section className="trend-card trend-images" aria-label="Image activity">
       <header className="trend-card-heading">
@@ -34,7 +45,38 @@ export function ImageSummary({
         </span>
       </header>
       {images ? (
-        <ImageTokens images={images} />
+        <>
+          <ImageTokens images={images} />
+          <div className="trend-media-actions">
+            <span title="All reported tokens for image requests, including conversation context">
+              {images.total_tokens?.toLocaleString() ?? "—"} tokens
+            </span>
+            <InvestigateButton
+              label="Image requests"
+              period={period}
+              matches={days}
+              describe={({
+                edits,
+                generations,
+                variations,
+                understanding,
+              }) => ({
+                requests: edits + generations + variations + understanding,
+                detail: [
+                  edits && `${edits} ${edits === 1 ? "edit" : "edits"}`,
+                  generations &&
+                    `${generations} ${generations === 1 ? "generation" : "generations"}`,
+                  variations &&
+                    `${variations} ${variations === 1 ? "variation" : "variations"}`,
+                  understanding && `${understanding} understanding`,
+                ]
+                  .filter(Boolean)
+                  .join(" · "),
+              })}
+              onOpen={(day) => onOpenDay(day, { images_only: true })}
+            />
+          </div>
+        </>
       ) : (
         <p className="trend-empty">
           {status || "No image requests in this period."}
@@ -92,9 +134,6 @@ function ImageTokens({
         </table>
       </div>
       <div className="trend-image-caption">
-        <strong title="All reported tokens for image requests, including conversation context">
-          {images.total_tokens?.toLocaleString() ?? "—"} tokens
-        </strong>
         <span>
           {images.reports
             ? `Breakdown for ${images.reports.toLocaleString()} of ${images.requests.toLocaleString()}`

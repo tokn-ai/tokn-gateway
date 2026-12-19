@@ -136,6 +136,14 @@ function Report({
     () => activityPeriod(rows, storage.data, today, range),
     [rows, storage.data, today, range],
   );
+  const investigation = {
+    start: period.days[0].day,
+    end: today,
+    selected: day,
+    saved_days:
+      storage.data && new Set(storage.data.days.map((entry) => entry.day)),
+    loaded_days: new Set(rows.map((entry) => entry.day)),
+  };
   const status = loading
     ? `Loaded ${rows.length} of ${range} days`
     : error
@@ -157,21 +165,27 @@ function Report({
         retry={retry}
       />
       <div className="trend-media">
-        <ImageSummary rows={rows} today={today} range={range} status={status} />
+        <ImageSummary
+          rows={rows}
+          today={today}
+          range={range}
+          status={status}
+          period={investigation}
+          onOpenDay={onOpenDay}
+        />
         <TranscriptionSummary
           active={active}
           today={today}
           range={range}
-          day={day}
-          onSelect={onSelect}
+          period={investigation}
           storage={storage.data}
           storage_error={storage.error}
-          onOpen={(value, path) => onOpenDay(value, false, undefined, path)}
+          onOpenDay={onOpenDay}
         />
       </div>
       <ModelUsage
         rows={rows}
-        day={day}
+        period={investigation}
         onOpenDay={onOpenDay}
         totals={period.totals}
         status={status}

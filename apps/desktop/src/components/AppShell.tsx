@@ -19,6 +19,7 @@ import {
 import gatewayIcon from "../../src-tauri/icons/source.svg";
 import { Live } from "../pages/Live";
 import { Overview } from "../pages/Overview";
+import { appendRequestFilters } from "../lib/inspect-query";
 import { Accounts, useAccountDirectory } from "../pages/Accounts";
 import { Configuration } from "../pages/Configuration";
 import { Routing } from "../pages/Routing";
@@ -32,7 +33,7 @@ import { GatewayIndicator } from "./GatewayIndicator";
 import { ThemePicker } from "./ThemePicker";
 import type { InvestigationChange } from "../inspect/app";
 import type { RoutingFocus as PolicyFocus } from "./routing/routing-paths";
-import type { RequestSummary } from "../lib/types";
+import type { RequestFilters, RequestSummary } from "../lib/types";
 
 const Inspect = lazy(() => import("../pages/Inspect"));
 
@@ -53,17 +54,13 @@ const tools = [
 function openHistory(
   day: string,
   request?: Pick<RequestSummary, "request_id" | "row_id">,
-  errors_only = false,
-  query?: string,
-  url_path?: string,
+  filters: Partial<RequestFilters> = {},
 ) {
   const url = new URL(window.location.href);
   const timezone = url.searchParams.get("timezone");
   url.search = new URLSearchParams({ day }).toString();
   if (timezone) url.searchParams.set("timezone", timezone);
-  if (errors_only) url.searchParams.set("errors_only", "true");
-  if (query) url.searchParams.set("query", query);
-  if (url_path) url.searchParams.set("url_path", url_path);
+  appendRequestFilters(url.searchParams, filters);
   if (request) {
     url.searchParams.set("request_id", request.request_id);
     url.searchParams.set("row_id", request.row_id);
@@ -307,8 +304,8 @@ export function AppShell() {
                 <div className="page-content">
                   <Overview
                     active={space === "overview"}
-                    onOpenDay={(day, errors_only = false, query, url_path) => {
-                      openHistory(day, undefined, errors_only, query, url_path);
+                    onOpenDay={(day, filters) => {
+                      openHistory(day, undefined, filters);
                       navigate("inspect");
                       document.getElementById("page-content")?.focus();
                     }}

@@ -38,7 +38,6 @@
   accent-color: var(--ui-accent);
 }
 
-.trend-recordings,
 .transcription-incomplete {
   display: flex;
   align-items: center;
@@ -46,14 +45,13 @@
   gap: 8px;
 }
 
-.trend-recordings select,
-.trend-transcriptions button {
+.transcription-incomplete button {
   min-height: 28px;
   padding: 4px 8px;
   font-size: 12px;
 }
 
-.trend-transcriptions button {
+.transcription-incomplete button {
   border-color: transparent;
   background: transparent;
   color: var(--ui-accent-strong);

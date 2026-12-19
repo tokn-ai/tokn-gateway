@@ -1,5 +1,7 @@
 import { useState } from "react";
-import { ArrowUpRight, Boxes, ChevronDown } from "lucide-react";
+import { Boxes, ChevronDown } from "lucide-react";
+import { InvestigateButton } from "./InvestigateButton";
+import type { InvestigationPeriod } from "./investigation-calendar";
 import { number } from "../../components/Feedback";
 import type { TrendDay } from "../../lib/types";
 import { modelUsage, type activityPeriod, type OpenDay } from "./trends";
@@ -11,27 +13,22 @@ const columns = [
   ["output_tokens", "Output"],
   ["total_tokens", "Total tokens"],
 ] as const;
-const date = new Intl.DateTimeFormat(undefined, {
-  month: "short",
-  day: "numeric",
-  timeZone: "UTC",
-});
 
 export function ModelUsage({
   rows,
-  day,
+  period,
   onOpenDay,
   totals,
   status,
 }: {
   rows: TrendDay[];
-  day: string;
+  period: InvestigationPeriod;
   onOpenDay: OpenDay;
   totals: ReturnType<typeof activityPeriod>["totals"];
   status: string;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const models = modelUsage(rows, day);
+  const models = modelUsage(rows);
   const visible = expanded ? models : models.slice(0, preview);
   const total = totals.requests;
   return (
@@ -64,18 +61,12 @@ export function ModelUsage({
                     {label}
                   </th>
                 ))}
-                <th
-                  scope="col"
-                  title="Open the selected day if the model was active, otherwise its most recent day in this period"
-                >
-                  Investigate
-                </th>
+                <th scope="col">History</th>
               </tr>
             </thead>
             <tbody>
               {visible.map((row) => {
                 const share = total ? (100 * row.requests) / total : 0;
-                const title = `Investigate ${row.model} on ${row.log_day} UTC`;
                 return (
                   <tr key={row.model}>
                     <th scope="row">
@@ -101,15 +92,19 @@ export function ModelUsage({
                       </td>
                     ))}
                     <td>
-                      <button
-                        type="button"
-                        title={title}
-                        aria-label={title}
-                        onClick={() => onOpenDay(row.log_day, false, row.model)}
-                      >
-                        {date.format(new Date(row.log_day))}
-                        <ArrowUpRight size={13} aria-hidden="true" />
-                      </button>
+                      <InvestigateButton
+                        label={row.model}
+                        period={period}
+                        matches={row.days}
+                        describe={(model) => ({
+                          requests: model.requests,
+                          detail:
+                            model.total_tokens == null
+                              ? "No reported tokens"
+                              : `${model.total_tokens.toLocaleString()} tokens`,
+                        })}
+                        onOpen={(day) => onOpenDay(day, { query: row.model })}
+                      />
                     </td>
                   </tr>
                 );

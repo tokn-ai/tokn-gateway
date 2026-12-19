@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUpRight, Mic } from "lucide-react";
+import { Mic } from "lucide-react";
 import { formatMilliseconds } from "../../inspect/format";
 import { TRANSCRIPTION_PATH } from "../../lib/llm-endpoint";
 import { api } from "../../lib/tauri";
@@ -9,15 +9,16 @@ import {
   transcriptionPeriod,
   type TranscriptionResults,
 } from "./transcription-period";
-import type { TrendRange } from "./trends";
+import type { TrendRange, OpenDay } from "./trends";
+import { InvestigateButton } from "./InvestigateButton";
+import type { InvestigationPeriod } from "./investigation-calendar";
 import "./transcription.css";
 
 interface Props {
   today: string;
   range: TrendRange;
-  day: string;
-  onSelect: (day: string) => void;
-  onOpen: (day: string, path: string) => void;
+  period: InvestigationPeriod;
+  onOpenDay: OpenDay;
   active: boolean;
   storage?: StorageSummary;
   storage_error: string;
@@ -54,15 +55,18 @@ function useTranscriptions(days: string[] | undefined, active: boolean) {
       return next;
     });
   }
-  return { ...period, retry };
+  return {
+    ...period,
+    retry,
+    loaded_days: new Set(Object.keys(results).filter((day) => results[day])),
+  };
 }
 
 export function TranscriptionSummary({
   today,
   range,
-  day,
-  onSelect,
-  onOpen,
+  period,
+  onOpenDay,
   active,
   storage,
   storage_error,
@@ -71,11 +75,8 @@ export function TranscriptionSummary({
     () => transcriptionDays(today, range, storage, storage_error),
     [today, range, storage, storage_error],
   );
-  const { totals, recordings, checked, errors, retry } = useTranscriptions(
-    days,
-    active,
-  );
-  const selected = recordings.includes(day) ? day : recordings[0];
+  const { totals, recordings, checked, errors, retry, loaded_days } =
+    useTranscriptions(days, active);
   const loading = !days || checked < days.length;
   return (
     <section
@@ -102,7 +103,7 @@ export function TranscriptionSummary({
           </span>
         )}
       </header>
-      {selected ? (
+      {recordings.size ? (
         <>
           <dl>
             <div>
@@ -136,24 +137,31 @@ export function TranscriptionSummary({
               <dd>{formatMilliseconds(totals.p95_ms)}</dd>
             </div>
           </dl>
-          <div className="trend-recordings">
-            <select
-              aria-label="Transcription day in UTC"
-              value={selected}
-              onChange={(event) => onSelect(event.currentTarget.value)}
-            >
-              {recordings.map((value) => (
-                <option value={value} key={value}>
-                  {value}
-                </option>
-              ))}
-            </select>
-            <button
-              type="button"
-              onClick={() => onOpen(selected, TRANSCRIPTION_PATH)}
-            >
-              Investigate <ArrowUpRight size={13} aria-hidden="true" />
-            </button>
+          <div className="trend-media-actions">
+            <span>
+              {recordings.size} active {recordings.size === 1 ? "day" : "days"}
+            </span>
+            <InvestigateButton
+              label="Transcriptions"
+              period={{
+                ...period,
+                loaded_days,
+                saved_days: period.saved_days ?? loaded_days,
+              }}
+              matches={recordings}
+              describe={({ with_text, empty, failed, unavailable }) => ({
+                requests: with_text + empty + failed + unavailable,
+                detail: [
+                  `${with_text} with text`,
+                  `${empty} empty`,
+                  `${failed} failed`,
+                  unavailable && `${unavailable} unavailable`,
+                ]
+                  .filter(Boolean)
+                  .join(" · "),
+              })}
+              onOpen={(day) => onOpenDay(day, { url_path: TRANSCRIPTION_PATH })}
+            />
           </div>
         </>
       ) : loading ? (

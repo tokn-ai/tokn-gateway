@@ -2,6 +2,7 @@ import { requestOutcome } from "../../inspect/format";
 import type {
   DailyActivity,
   ImageActivity,
+  RequestFilters,
   RequestPage,
   StorageSummary,
   TranscriptionActivity,
@@ -11,12 +12,7 @@ import type {
 
 export type TrendRange = 7 | 30 | 365;
 export type TrendMetric = "requests" | "total_tokens" | "db_size";
-export type OpenDay = (
-  day: string,
-  errors_only?: boolean,
-  query?: string,
-  url_path?: string,
-) => void;
+export type OpenDay = (day: string, filters?: Partial<RequestFilters>) => void;
 
 export function earlierDay(day: string, count: number) {
   return new Date(Date.parse(day) - count * 86_400_000)
@@ -41,8 +37,11 @@ export function trendBatches(today: string, range: TrendRange) {
   return batches;
 }
 
-export function modelUsage(rows: TrendDay[], selected: string) {
-  const models = new Map<string, TrendModel & { log_day: string }>();
+export function modelUsage(rows: TrendDay[]) {
+  const models = new Map<
+    string,
+    TrendModel & { days: Map<string, TrendModel> }
+  >();
   for (const { day, models: daily } of rows) {
     for (const model of daily) {
       const current = models.get(model.model);
@@ -50,7 +49,7 @@ export function modelUsage(rows: TrendDay[], selected: string) {
         models.set(model.model, {
           ...model,
           providers: [...model.providers],
-          log_day: day,
+          days: new Map([[day, model]]),
         });
         continue;
       }
@@ -67,14 +66,7 @@ export function modelUsage(rows: TrendDay[], selected: string) {
       ] as const) {
         if (model[key] != null) current[key] = (current[key] ?? 0) + model[key];
       }
-      // Investigate shows one day at a time. Prefer the selected day if
-      // this model ran then, otherwise link to its most recent activity.
-      if (
-        day === selected ||
-        (current.log_day !== selected && day > current.log_day)
-      ) {
-        current.log_day = day;
-      }
+      current.days.set(day, model);
     }
   }
   return [...models.values()].sort(

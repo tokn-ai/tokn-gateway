@@ -80,7 +80,9 @@ display as a dash. No archives are unpacked for Live.
 **Investigate** opens the latest failure among the loaded requests, or the
 newest request if none failed. An explicit request or session link takes
 precedence. Pick a UTC day, search, or jump to a time on the request timeline.
-The timeline and summary cover the entries loaded so far.
+The timeline and summary cover the entries loaded so far. **Images only**
+filters the request history to image edits, generations, variations and
+image understanding. Combine it with **Errors only** to find failed requests.
 
 The request header shows the outcome, timing and available token counts.
 A dash indicates a missing measurement. **Open session** jumps to the
@@ -150,8 +152,13 @@ To investigate a routing decision or a failure, use the request context.
 
   Selecting a date leaves the period totals unchanged. **Analyze errors**
   checks the newest 100 log entries for that date. **Open errors** opens
-  the day's failures in Investigate. Each model links to the selected date
-  if it was active then, or its most recent date in the period.
+  the day's failures in Investigate.
+
+  Choose **Investigate** on Image requests, Transcriptions or a model row
+  to open a UTC calendar. Dates without matching activity or a saved request
+  log are disabled. Hover or focus a date to preview its counts. Month arrows
+  skip months without available dates. Select a day to open the filtered
+  request list without changing the chart selection.
 
   Database sizes reflect files currently on disk for the selected dates,
   including compressed archives and SQLite write-ahead logs. The storage
@@ -170,8 +177,7 @@ To investigate a routing decision or a failure, use the request context.
   conversation in Investigate to see any captured images.
 
   **Transcriptions** counts completed Codex transcription requests in the
-  same period. Select a UTC date and choose **Investigate** to open just
-  that day's transcriptions. Median and P95 measure request latency. Trends
+  same period. Median and P95 measure request latency. Trends
   reads the request history one day at a time, including archived responses,
   and distinguishes returned text, empty text, missing results and failures.
   It leaves model usage and token totals unchanged. Use **Refresh** to

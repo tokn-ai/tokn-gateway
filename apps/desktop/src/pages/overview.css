@@ -254,10 +254,6 @@
   min-height: 28px;
   gap: 2px 8px;
 }
-.trend-image-caption strong {
-  color: var(--ui-text);
-  font-weight: 550;
-}
 
 .trend-models {
   padding-bottom: 6px;
