@@ -33,6 +33,19 @@ fn passthrough(path: &str) -> RequestEventPayload {
   })
 }
 
+fn inbound_connection(url: &str) -> RequestEventPayload {
+  Record(RecordEvent::InboundConnection {
+    user: None,
+    api_key_id: None,
+    local_addr: None,
+    peer_addr: None,
+    mode: "route".into(),
+    method: "requests".into(),
+    inbound_method: "POST".into(),
+    url: Some(url.into()),
+  })
+}
+
 fn resolve(model: &str, provider: &str) -> RequestEventPayload {
   Stage(StageEvent::Resolve(ResolvedSummary {
     agent_id: None,
@@ -154,6 +167,56 @@ fn path_labels_require_route_identity_and_never_expose_urls_or_bodies() {
 }
 
 #[test]
+fn transcription_is_visible_before_routing_and_after_completion_without_exposing_the_upload() {
+  let mut tracker = ProgressTracker::default();
+  let url = "https://example.test/backend-api/transcribe?key=private";
+  tracker.handle(&event("input", 0, 1, passthrough(url)));
+  let active = tracker.snapshot_at(1);
+  assert!(active[0].active);
+  assert_eq!(active[0].endpoint.as_deref(), Some("transcription"));
+  assert_eq!(active[0].model, None);
+  tracker.handle(&event("input", 0, 2, resolve("unknown", "provider")));
+  tracker.handle(&event(
+    "input",
+    0,
+    3,
+    Record(RecordEvent::UpstreamReq {
+      method: "POST".into(),
+      url: url.into(),
+      headers: Default::default(),
+      body: "private audio".into(),
+    }),
+  ));
+  tracker.handle(&event("input", 0, 101, completed(true)));
+  let rows = tracker.snapshot_at(101);
+  assert!(!rows[0].active);
+  assert_eq!(rows[0].endpoint.as_deref(), Some("transcription"));
+  assert_eq!(rows[0].elapsed_ms, 100);
+  assert_eq!(rows[0].sent_bytes, 13);
+  assert_eq!(rows[0].total_tokens, None);
+  assert!(!serde_json::to_string(&rows).unwrap().contains("private"));
+
+  tracker.handle(&event("other", 0, 102, passthrough("/private")));
+  tracker.handle(&event("other", 0, 103, resolve("unknown", "provider")));
+  tracker.handle(&event(
+    "other",
+    0,
+    104,
+    Record(RecordEvent::UpstreamReq {
+      method: "POST".into(),
+      url: url.into(),
+      headers: Default::default(),
+      body: Default::default(),
+    }),
+  ));
+  assert_eq!(tracker.snapshot_at(104)[0].endpoint, None);
+
+  tracker.handle(&event("inbound", 0, 105, inbound_connection(url)));
+  tracker.handle(&event("inbound", 0, 106, passthrough("/private")));
+  assert_eq!(tracker.snapshot_at(106)[0].endpoint.as_deref(), Some("transcription"));
+}
+
+#[test]
 fn routed_image_requests_keep_their_operation_during_and_after_processing() {
   for (path, operation) in [
     ("/private/images/edits?token=private", "images_edits"),
@@ -243,20 +306,7 @@ fn typed_operations_survive_failures_and_usage_can_identify_an_opaque_request() 
 fn progress_distinguishes_retries_and_late_completion_records() {
   let mut tracker = ProgressTracker::default();
   let mut emit = |attempt, ts, payload| tracker.handle(&event("request", attempt, ts, payload));
-  emit(
-    0,
-    97,
-    Record(RecordEvent::InboundConnection {
-      user: None,
-      api_key_id: None,
-      local_addr: None,
-      peer_addr: None,
-      mode: "route".into(),
-      method: "requests".into(),
-      inbound_method: "POST".into(),
-      url: Some("private-url".into()),
-    }),
-  );
+  emit(0, 97, inbound_connection("private-url"));
   emit(0, 100, started());
   emit(
     0,
