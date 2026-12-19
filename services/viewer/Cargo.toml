@@ -22,6 +22,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 snafu = { workspace = true }
 tempfile = "3"
+time = { workspace = true }
 tokn-core = { workspace = true, features = ["std"] }
 tokn-persistence = { version = "0.2.4", path = "../persistence", default-features = false }
 tracing = { workspace = true }
@@ -29,6 +30,5 @@ zstd = { workspace = true }
 
 [dev-dependencies]
 bytes = { workspace = true }
-time = { workspace = true }
 tokn-maintenance = { workspace = true }
 uuid = { workspace = true }

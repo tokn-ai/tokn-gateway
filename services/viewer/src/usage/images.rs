@@ -1,6 +1,6 @@
 //! Image requests are a subset of daily activity. Only missing fields from a
 //! matching saved response may increase the totals already computed by SQL.
-use super::{open_readonly, DailyActivity, Result, UsageSummary};
+use super::{add, open_readonly, DailyActivity, Result, TrendDay, TrendModel, UsageSummary};
 use crate::{days::DayFile, requests::saved_image_usage, DbPaths, ImageUsage};
 use rusqlite::Connection;
 use serde::Serialize;
@@ -46,7 +46,7 @@ fn has_breakdown(usage: &ImageUsage) -> bool {
 pub(super) fn read(conn: &Connection, start: i64, end: i64) -> Result<Reports> {
   // Narrow the scan in SQLite. Validate path hints and structured fields
   // below, without relying on a particular model name or a tool declaration.
-  let mut stmt = conn.prepare(
+  let mut stmt = conn.prepare_cached(
     "SELECT ts, request_id, endpoint, params_json, usage_json, model, account_id, provider_id, status
      FROM requests WHERE ts >= ?1 AND ts < ?2
        AND (endpoint LIKE '%images%' OR params_json LIKE '%image_understanding%'
@@ -112,12 +112,6 @@ pub(super) fn read(conn: &Connection, start: i64, end: i64) -> Result<Reports> {
   Ok(reports)
 }
 
-fn add(total: &mut Option<u64>, value: Option<u64>) {
-  if let Some(n) = value {
-    *total = Some(total.unwrap_or_default().saturating_add(n));
-  }
-}
-
 struct Recovered {
   input: Option<u64>,
   output: Option<u64>,
@@ -178,35 +172,50 @@ pub(super) fn apply(days: &mut [DailyActivity], reports: Reports, dir: Option<&P
     let Ok(i) = days.binary_search_by(|entry| entry.day.as_str().cmp(day)) else {
       return;
     };
-    let daily = &mut days[i];
-    let images = daily.image_usage.get_or_insert_default();
-    match row.operation {
-      "images_edits" => images.edits += 1,
-      "images_generations" => images.generations += 1,
-      "images_variations" => images.variations += 1,
-      _ => images.understanding += 1,
-    }
-    if let Some(total) = row.usage.total_tokens {
-      add(&mut images.total_tokens, Some(total));
-    } else {
-      add(&mut images.total_tokens, row.usage.input_tokens);
-      add(&mut images.total_tokens, row.usage.output_tokens);
-    }
-    if let Some(extra) = recovered {
-      images.recovered += 1;
-      add(&mut images.total_tokens, extra.total);
-      add(&mut daily.input_tokens, extra.input);
-      add(&mut daily.output_tokens, extra.output);
-      add(&mut daily.total_tokens, extra.total);
-    }
-    if has_breakdown(&row.usage) {
-      images.breakdown_reports += 1;
-      add(&mut images.input_image_tokens, row.usage.input_image_tokens);
-      add(&mut images.input_text_tokens, row.usage.input_text_tokens);
-      add(&mut images.output_image_tokens, row.usage.output_image_tokens);
-      add(&mut images.output_text_tokens, row.usage.output_text_tokens);
-    }
+    record(&mut days[i], &mut [], row, recovered);
   });
+}
+
+pub(super) fn apply_day(day: &mut TrendDay, reports: Reports, dir: &Path) {
+  visit(reports, Some(dir), |_, row, recovered| {
+    record(&mut day.activity, &mut day.models, row, recovered);
+  });
+}
+
+fn record(daily: &mut DailyActivity, models: &mut [TrendModel], row: Report, recovered: Option<Recovered>) {
+  let images = daily.image_usage.get_or_insert_default();
+  match row.operation {
+    "images_edits" => images.edits += 1,
+    "images_generations" => images.generations += 1,
+    "images_variations" => images.variations += 1,
+    _ => images.understanding += 1,
+  }
+  if let Some(total) = row.usage.total_tokens {
+    add(&mut images.total_tokens, Some(total));
+  } else {
+    add(&mut images.total_tokens, row.usage.input_tokens);
+    add(&mut images.total_tokens, row.usage.output_tokens);
+  }
+  if let Some(extra) = recovered {
+    images.recovered += 1;
+    add(&mut images.total_tokens, extra.total);
+    add(&mut daily.input_tokens, extra.input);
+    add(&mut daily.output_tokens, extra.output);
+    add(&mut daily.total_tokens, extra.total);
+    if let Ok(i) = models.binary_search_by(|m| m.model.cmp(&row.model)) {
+      let model = &mut models[i];
+      add(&mut model.input_tokens, extra.input);
+      add(&mut model.output_tokens, extra.output);
+      add(&mut model.total_tokens, extra.total);
+    }
+  }
+  if has_breakdown(&row.usage) {
+    images.breakdown_reports += 1;
+    add(&mut images.input_image_tokens, row.usage.input_image_tokens);
+    add(&mut images.input_text_tokens, row.usage.input_text_tokens);
+    add(&mut images.output_image_tokens, row.usage.output_image_tokens);
+    add(&mut images.output_text_tokens, row.usage.output_text_tokens);
+  }
 }
 
 /// Keep the rolling model table consistent with the daily totals. Both

@@ -35,8 +35,8 @@ pub use tokn_persistence::usage::{RowSummary as UsageSummary, SummaryError as Us
 pub use tokn_persistence::DbPaths;
 pub use transcription_activity::{transcription_activity, TranscriptionActivity};
 pub use usage::{
-  daily_activity, get_session_usage, trends_activity, trends_model_usage, usage_summary, DailyActivity, ImageActivity,
-  SessionRequestUsage, SessionUsage,
+  daily_activity, get_session_usage, trends_activity, trends_model_usage, trends_period, usage_summary, DailyActivity,
+  ImageActivity, SessionRequestUsage, SessionUsage, TrendDay, TrendModel,
 };
 
 #[derive(Debug, snafu::Snafu)]
