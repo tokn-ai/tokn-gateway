@@ -388,14 +388,33 @@ h3 {
   color: var(--muted);
 }
 
+.images-filter,
 .errors-filter {
   border-radius: 6px;
-  padding: 3px 6px;
+  padding: 3px 5px;
   background: transparent;
   border: 1px solid transparent;
-  color: var(--error);
   font-size: var(--font-label);
   font-weight: 600;
+  white-space: nowrap;
+}
+
+.images-filter {
+  color: var(--muted);
+}
+
+.images-filter:hover,
+.images-filter[aria-pressed="true"] {
+  color: var(--ui-accent-strong);
+  background: var(--accent-surface);
+}
+
+.images-filter[aria-pressed="true"] {
+  border-color: var(--accent);
+}
+
+.errors-filter {
+  color: var(--error);
 }
 
 .errors-filter:hover {
@@ -480,6 +499,7 @@ h3 {
 
 .timeline-summary {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   font-size: var(--font-label);
@@ -490,6 +510,18 @@ h3 {
 .timeline-summary strong {
   font-weight: 600;
   color: var(--text);
+}
+
+@container activity (max-width: 980px) {
+  .timeline-summary,
+  .timeline-summary button {
+    font-size: var(--font-caption);
+  }
+
+  .timeline-summary button {
+    padding-inline: 4px;
+    gap: 4px;
+  }
 }
 
 .timeline-bars {

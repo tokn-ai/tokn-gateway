@@ -448,6 +448,7 @@ export interface RequestFilters {
   url_path: string;
   status: string;
   errors_only: boolean;
+  images_only: boolean;
 }
 
 export interface TranscriptionResult {
@@ -484,6 +485,7 @@ export type InspectQuery =
       url_path?: string;
       status?: number;
       errors_only?: boolean;
+      images_only?: boolean;
       query?: string;
     }
   | { kind: "latest_requests"; limit?: number; cursor?: string }

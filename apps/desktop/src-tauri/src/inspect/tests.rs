@@ -88,7 +88,7 @@ async fn get_response(requests_dir: &std::path::Path, sessions_db: &std::path::P
         .parse::<u64>()
         .map(serde_json::Value::from)
         .unwrap_or_else(|_| text.to_string().into()),
-      "errors_only" => (text == "true").into(),
+      "errors_only" | "images_only" => (text == "true").into(),
       _ => text.to_string().into(),
     };
   }
@@ -495,6 +495,30 @@ async fn requests_endpoint_filters_errors_only() {
   let body = response_body(response).await;
   assert!(body.contains("failed"));
   assert!(!body.contains("healthy"));
+}
+
+#[tokio::test]
+async fn requests_endpoint_filters_images_only_when_requested() {
+  let dir = tempfile::tempdir().unwrap();
+  let sessions_db = dir.path().join("sessions.db");
+  write_request(dir.path(), "2026-07-14", "vision", "session/one");
+  write_request(dir.path(), "2026-07-14", "plain", "session/one");
+  let conn = open_day_db(&dir.path().join("2026-07-14.db")).unwrap();
+  conn
+    .execute(
+      r#"UPDATE request_metadata SET usage_json = '{"input_image_tokens":8}' WHERE request_id = 'vision'"#,
+      [],
+    )
+    .unwrap();
+  for (filter, expected) in [("", 2), ("&images_only=false", 2), ("&images_only=true", 1)] {
+    let uri = format!("/api/requests?day=2026-07-14{filter}");
+    let response = get_response(dir.path(), &sessions_db, &uri).await;
+    assert_eq!(response.status(), 200);
+    let page: serde_json::Value = serde_json::from_str(&response_body(response).await).unwrap();
+    let rows = page["requests"].as_array().unwrap();
+    assert_eq!(rows.len(), expected);
+    assert!(rows.iter().any(|row| row["request_id"] == "vision"));
+  }
 }
 
 #[tokio::test]

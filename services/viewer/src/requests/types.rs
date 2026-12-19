@@ -17,6 +17,7 @@ pub struct RequestListOptions {
   pub url_path: Option<String>,
   pub status: Option<u16>,
   pub errors_only: bool,
+  pub images_only: bool,
   pub query: Option<String>,
 }
 

@@ -2,6 +2,7 @@ use rusqlite::types::Value as SqlValue;
 use rusqlite::{params_from_iter, Connection};
 use std::path::Path;
 
+use super::images::append_image_filter;
 use super::url_paths::register_url_path_function;
 use super::{LatestRequests, RequestCursor, RequestListOptions, RequestPage, RequestSummary};
 use crate::days::{request_day_files, DayFile};
@@ -198,6 +199,9 @@ fn list_split_day_requests(
     schema,
     options.cursor.as_ref(),
   );
+  if options.images_only {
+    append_image_filter(conn, &mut sql, schema)?;
+  }
   sql.push_str(" ORDER BY c.ts DESC, c.rowid DESC");
   if let Some(limit) = limit {
     sql.push_str(" LIMIT ?");
@@ -265,6 +269,9 @@ fn list_legacy_day_requests(
     ]);
   }
   append_cursor_condition(&mut sql, &mut values, "ts", "id", day, schema, options.cursor.as_ref());
+  if options.images_only {
+    append_image_filter(conn, &mut sql, schema)?;
+  }
   sql.push_str(" ORDER BY ts DESC, id DESC");
   if let Some(limit) = limit {
     sql.push_str(" LIMIT ?");

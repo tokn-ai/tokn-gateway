@@ -55,6 +55,46 @@ fn split_v7_requests_have_no_classification_and_remain_unmigrated() {
 }
 
 #[test]
+fn image_filter_recognizes_direct_images_on_days_without_json_metadata() {
+  let dir = tempfile::tempdir().unwrap();
+  let early = Connection::open(dir.path().join("2026-07-13.db")).unwrap();
+  early
+    .execute_batch(tokn_persistence::requests::MIGRATIONS[0].sql)
+    .unwrap();
+  early
+    .execute_batch(
+      "INSERT INTO requests (ts, session_id, endpoint, account_id, provider_id, model, initiator,
+                             status, stream, latency_ms, inbound_req_headers, inbound_req_body) VALUES
+        (10, 'session', 'images_generations', 'a', 'test', 'model', 'test', 200, 0, 1, '{}', '{}'),
+        (11, 'session', 'responses', 'a', 'test', 'gpt-image-2', 'test', 200, 0, 1, '{}', '{}');",
+    )
+    .unwrap();
+  let split = Connection::open(dir.path().join("2026-07-14.db")).unwrap();
+  for migration in &tokn_persistence::requests::MIGRATIONS[..7] {
+    split.execute_batch(migration.sql).unwrap();
+  }
+  split
+    .execute_batch(
+      "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_ts INTEGER NOT NULL);
+       INSERT INTO schema_migrations VALUES (7, 'split_requests', 0);
+       INSERT INTO request_connection (request_id, ts, endpoint) VALUES
+         ('variation', 12, 'images_variations'), ('text', 13, 'messages');",
+    )
+    .unwrap();
+  for (day, expected) in [("2026-07-13", "legacy:1"), ("2026-07-14", "variation")] {
+    let options = RequestListOptions {
+      day: Some(day.into()),
+      images_only: true,
+      ..Default::default()
+    };
+    assert_eq!(
+      request_ids(&list_requests(dir.path(), &options).unwrap().requests),
+      [expected]
+    );
+  }
+}
+
+#[test]
 fn legacy_pagination_uses_numeric_row_id_with_duplicate_and_null_request_ids() {
   let dir = tempdir();
   let path = dir.join("2026-07-14.db");

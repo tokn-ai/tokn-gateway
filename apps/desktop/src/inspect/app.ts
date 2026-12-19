@@ -5,6 +5,7 @@ import sectionStyles from "./request-sections.css?inline";
 import sessionStyles from "./session-detail.css?inline";
 import { LitElement, html, nothing, unsafeCSS, type PropertyValues } from "lit";
 import { guard } from "lit/directives/guard.js";
+import { appendRequestFilters } from "../lib/inspect-query";
 import { InspectorError, readInspector, isAbortError } from "./api";
 import {
   eventDetail,
@@ -60,6 +61,7 @@ function emptyFilters(): RequestFilters {
     url_path: "",
     status: "",
     errors_only: false,
+    images_only: false,
   };
 }
 
@@ -95,6 +97,7 @@ class InspectApp extends LitElement {
     request_url_paths_error: { type: String },
     status_filter: { type: String },
     errors_only: { type: Boolean },
+    images_only: { type: Boolean },
     applied_filters: { attribute: false },
     active_detail_tab: { type: String },
     timezone: { type: String },
@@ -141,6 +144,7 @@ class InspectApp extends LitElement {
   declare request_url_paths_error: string | undefined;
   declare status_filter: string;
   declare errors_only: boolean;
+  declare images_only: boolean;
   declare applied_filters: RequestFilters;
   declare active_detail_tab: DetailTab;
   declare timezone: TimezoneMode;
@@ -196,14 +200,9 @@ class InspectApp extends LitElement {
     this.sessions = [];
     this.request_list_state = "idle";
     this.request_detail_state = "idle";
-    this.search_query = "";
-    this.provider_id = "";
-    this.url_path = "";
+    this.setRequestFilters(emptyFilters());
     this.request_url_paths = [];
     this.request_url_paths_loading = false;
-    this.status_filter = "";
-    this.errors_only = false;
-    this.applied_filters = emptyFilters();
     this.active_detail_tab = "overview";
     this.timezone = "local";
     this.loading_more = false;
@@ -278,6 +277,16 @@ class InspectApp extends LitElement {
     super.disconnectedCallback();
   }
 
+  private setRequestFilters(filters: RequestFilters) {
+    this.search_query = filters.query;
+    this.provider_id = filters.provider_id;
+    this.url_path = filters.url_path;
+    this.status_filter = filters.status;
+    this.errors_only = filters.errors_only;
+    this.images_only = filters.images_only;
+    this.applied_filters = filters;
+  }
+
   private restoreUrlState() {
     const params = new URLSearchParams(window.location.search);
     this.active_view =
@@ -285,20 +294,17 @@ class InspectApp extends LitElement {
     const day = params.get("day");
     this.selected_day =
       day && /^\d{4}-\d{2}-\d{2}$/.test(day) ? day : undefined;
-    this.search_query = params.get("query") ?? "";
-    this.provider_id = params.get("provider_id") ?? "";
-    this.url_path = params.get("url_path") ?? "";
     const status = params.get("status") ?? "";
-    this.status_filter = /^\d{3}$/.test(status) ? status : "";
-    this.errors_only =
-      params.get("errors_only") === "true" || params.get("errors_only") === "1";
-    this.applied_filters = {
-      query: this.search_query,
-      provider_id: this.provider_id,
-      url_path: this.url_path,
-      status: this.status_filter,
-      errors_only: this.errors_only,
-    };
+    const enabled = (key: string) =>
+      params.get(key) === "true" || params.get(key) === "1";
+    this.setRequestFilters({
+      query: params.get("query") ?? "",
+      provider_id: params.get("provider_id") ?? "",
+      url_path: params.get("url_path") ?? "",
+      status: /^\d{3}$/.test(status) ? status : "",
+      errors_only: enabled("errors_only"),
+      images_only: enabled("images_only"),
+    });
     this.requested_request_id = params.get("request_id") ?? undefined;
     const row_id = params.get("row_id");
     this.requested_request_row_id =
@@ -349,21 +355,7 @@ class InspectApp extends LitElement {
       if (day) {
         params.set("day", day);
       }
-      if (this.applied_filters.query) {
-        params.set("query", this.applied_filters.query);
-      }
-      if (this.applied_filters.provider_id) {
-        params.set("provider_id", this.applied_filters.provider_id);
-      }
-      if (this.applied_filters.url_path) {
-        params.set("url_path", this.applied_filters.url_path);
-      }
-      if (this.applied_filters.status) {
-        params.set("status", this.applied_filters.status);
-      }
-      if (this.applied_filters.errors_only) {
-        params.set("errors_only", "true");
-      }
+      appendRequestFilters(params, this.applied_filters);
       if (this.selected_request_id) {
         params.set("request_id", this.selected_request_id);
         if (this.selected_request_row_id) {
@@ -516,16 +508,7 @@ class InspectApp extends LitElement {
     day = this.selected_day,
     filters = this.applied_filters,
   ): string | undefined {
-    return day
-      ? JSON.stringify([
-          day,
-          filters.query,
-          filters.provider_id,
-          filters.url_path,
-          filters.status,
-          filters.errors_only,
-        ])
-      : undefined;
+    return day ? this.requestParams(day, filters).toString() : undefined;
   }
 
   private requestParams(
@@ -534,21 +517,7 @@ class InspectApp extends LitElement {
     cursor?: string,
   ): URLSearchParams {
     const params = new URLSearchParams({ day, limit: String(PAGE_LIMIT) });
-    if (filters.query) {
-      params.set("query", filters.query);
-    }
-    if (filters.provider_id) {
-      params.set("provider_id", filters.provider_id);
-    }
-    if (filters.url_path) {
-      params.set("url_path", filters.url_path);
-    }
-    if (filters.status) {
-      params.set("status", filters.status);
-    }
-    if (filters.errors_only) {
-      params.set("errors_only", "true");
-    }
+    appendRequestFilters(params, filters);
     if (cursor) {
       params.set("cursor", cursor);
     }
@@ -948,6 +917,7 @@ class InspectApp extends LitElement {
       url_path: this.url_path,
       status: this.status_filter.trim(),
       errors_only: this.errors_only,
+      images_only: this.images_only,
     };
     this.resetRequestSelection();
     this.syncUrl("push");
@@ -955,12 +925,7 @@ class InspectApp extends LitElement {
   }
 
   private clearFilters() {
-    this.search_query = "";
-    this.provider_id = "";
-    this.url_path = "";
-    this.status_filter = "";
-    this.errors_only = false;
-    this.applied_filters = emptyFilters();
+    this.setRequestFilters(emptyFilters());
     ++this.navigation_workflow_id;
     this.resetRequestSelection();
     this.syncUrl("push");
@@ -968,13 +933,7 @@ class InspectApp extends LitElement {
   }
 
   private hasAppliedFilters(): boolean {
-    return Boolean(
-      this.applied_filters.query ||
-      this.applied_filters.provider_id ||
-      this.applied_filters.url_path ||
-      this.applied_filters.status ||
-      this.applied_filters.errors_only,
-    );
+    return Object.values(this.applied_filters).some(Boolean);
   }
 
   private filtersChanged(): boolean {
@@ -983,7 +942,8 @@ class InspectApp extends LitElement {
       this.provider_id.trim() !== this.applied_filters.provider_id ||
       this.url_path !== this.applied_filters.url_path ||
       this.status_filter.trim() !== this.applied_filters.status ||
-      this.errors_only !== this.applied_filters.errors_only
+      this.errors_only !== this.applied_filters.errors_only ||
+      this.images_only !== this.applied_filters.images_only
     );
   }
 
@@ -1462,12 +1422,7 @@ class InspectApp extends LitElement {
   private async openRequestFromSession(node: SessionNodeSummary) {
     ++this.navigation_workflow_id;
     this.setActiveView("requests", false, null);
-    this.search_query = "";
-    this.provider_id = "";
-    this.url_path = "";
-    this.status_filter = "";
-    this.errors_only = false;
-    this.applied_filters = emptyFilters();
+    this.setRequestFilters(emptyFilters());
     this.selected_day = requestDay(node.ts);
     this.resetRequestSelection();
     void this.loadRequestDays();
@@ -1551,10 +1506,13 @@ class InspectApp extends LitElement {
     this.filters_open = !this.filters_open;
   }
 
-  private toggleErrors(event: MouseEvent) {
+  private toggleQuickFilter(
+    event: MouseEvent,
+    key: "errors_only" | "images_only",
+  ) {
     const form = (event.currentTarget as HTMLButtonElement).form;
     if (!form?.reportValidity()) return;
-    this.errors_only = !this.errors_only;
+    this[key] = !this[key];
     form.requestSubmit();
   }
 
@@ -1818,6 +1776,7 @@ class InspectApp extends LitElement {
             this.selectedKey,
             this.timezone,
             this.errors_only,
+            this.images_only,
             has_day,
           ],
           () => {
@@ -1832,12 +1791,22 @@ class InspectApp extends LitElement {
                 <strong>${this.requests.length.toLocaleString()} loaded</strong>
                 <button
                   type="button"
+                  class="images-filter"
+                  title="Show only image requests"
+                  aria-pressed=${String(this.images_only)}
+                  ?disabled=${!has_day}
+                  @click=${(event: MouseEvent) => this.toggleQuickFilter(event, "images_only")}
+                >
+                  Images only
+                </button>
+                <button
+                  type="button"
                   class="errors-filter"
                   aria-label="Errors only"
                   title="Show only failed requests"
                   aria-pressed=${String(this.errors_only)}
                   ?disabled=${!has_day}
-                  @click=${this.toggleErrors}
+                  @click=${(event: MouseEvent) => this.toggleQuickFilter(event, "errors_only")}
                 >
                   <span aria-hidden="true"
                     >${this.errors_only ? "✓" : "!"}</span

@@ -1,12 +1,16 @@
 //! Image requests are a subset of daily activity. Only missing fields from a
 //! matching saved response may increase the totals already computed by SQL.
 use super::{add, open_readonly, DailyActivity, Result, TrendDay, TrendModel, UsageSummary};
-use crate::{days::DayFile, requests::saved_image_usage, DbPaths, ImageUsage};
+use crate::{
+  days::DayFile,
+  requests::{image_operation, saved_image_usage},
+  DbPaths, ImageUsage,
+};
 use rusqlite::Connection;
 use serde::Serialize;
 use serde_json::Value;
 use std::{collections::BTreeMap, path::Path, time::Duration};
-use tokn_core::{endpoint::llm_operation, request_classification::has_image_input_usage, util::now_unix_ms};
+use tokn_core::{endpoint::llm_operation, util::now_unix_ms};
 use tokn_persistence::requests::day_key;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
@@ -64,21 +68,9 @@ pub(super) fn read(conn: &Connection, start: i64, end: i64) -> Result<Reports> {
     let params = json(3);
     let normalized = json(4);
     let routed = [text(5), text(7)].into_iter().flatten().any(|s| !s.trim().is_empty());
-    let purpose = &params["request_classification"]["purpose"];
     let label = llm_operation(text(2), normalized["kind"].as_str(), routed, None, None);
-    let (operation, direct) = match label {
-      Some(name @ ("images_edits" | "images_generations" | "images_variations")) => (name, true),
-      Some("responses" | "chat_completions" | "messages")
-        if normalized["output_image_tokens"].as_u64().is_some_and(|n| n > 0) && purpose != "compaction" =>
-      {
-        ("images_generations", false)
-      }
-      _ if purpose == "image_understanding"
-        || (purpose.is_null() && has_image_input_usage(label, normalized["input_image_tokens"].as_u64())) =>
-      {
-        ("image_understanding", false)
-      }
-      _ => continue,
+    let Some((operation, direct)) = image_operation(label, &params, &normalized) else {
+      continue;
     };
     // Never discard a valid aggregate and add it again if another field is malformed.
     let Ok(usage) = serde_json::from_value::<Option<ImageUsage>>(normalized) else {
