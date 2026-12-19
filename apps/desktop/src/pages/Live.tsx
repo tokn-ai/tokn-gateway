@@ -53,6 +53,19 @@ const speedLabel = (speed: number | null) =>
 const countLabel = (count: number | null) =>
   count === null ? "—" : count.toLocaleString();
 
+function tokenLabel(
+  direction: string,
+  total: number | null,
+  image?: number | null,
+  text?: number | null,
+) {
+  const parts = [];
+  if (image != null) parts.push(`${countLabel(image)} image`);
+  if (text != null) parts.push(`${countLabel(text)} text`);
+  const breakdown = parts.length ? ` (${parts.join(", ")})` : "";
+  return `${direction} ${countLabel(total)}${breakdown}`;
+}
+
 const traffic_preference = "tokn.live.llm_only";
 
 function readLlmOnly() {
@@ -507,8 +520,18 @@ function TrafficRow({
       </span>
       <span
         title={[
-          "Input " + countLabel(row.input_tokens),
-          "Output " + countLabel(row.output_tokens),
+          tokenLabel(
+            "Input",
+            row.input_tokens,
+            row.input_image_tokens,
+            row.input_text_tokens,
+          ),
+          tokenLabel(
+            "Output",
+            row.output_tokens,
+            row.output_image_tokens,
+            row.output_text_tokens,
+          ),
           "Cached " + countLabel(row.cached_tokens),
         ].join(" · ")}
       >

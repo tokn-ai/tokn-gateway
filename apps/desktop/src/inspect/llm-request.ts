@@ -71,6 +71,10 @@ export interface LlmUsage {
   input_tokens: number | undefined;
   output_tokens: number | undefined;
   total_tokens: number | undefined;
+  input_image_tokens?: number;
+  input_text_tokens?: number;
+  output_image_tokens?: number;
+  output_text_tokens?: number;
   cache_read_tokens: number | undefined;
   cache_write_tokens: number | undefined;
   reasoning_tokens: number | undefined;
@@ -125,51 +129,81 @@ export type RequestKind = "http" | "conversation" | ImageOperation;
 // Mirror the monitor's trust boundary. A known label is enough, but an
 // arbitrary proxy path also needs a model or provider before we inspect it.
 export function requestKind(request: Record<string, unknown>): RequestKind {
-  const usage = jsonRecord(request.usage_json);
-  for (const label of [
-    stringField(request, "endpoint"),
-    stringField(usage ?? {}, "kind"),
-  ]) {
-    if (isLlmEndpoint(label)) return imageOperation(label) ?? "conversation";
-  }
+  const endpoint = stringField(request, "endpoint");
+  if (isLlmEndpoint(endpoint))
+    return imageOperation(endpoint) ?? "conversation";
 
   const has_route_identity =
     stringField(request, "model")?.trim() ||
     stringField(request, "provider_id")?.trim();
-  if (!has_route_identity) {
-    return "http";
+  if (has_route_identity) {
+    for (const value of [
+      request.endpoint,
+      request.inbound_req_url,
+      request.outbound_req_url,
+    ]) {
+      const path = endpointPath(value);
+      if (!path) continue;
+      const operation = imageOperation(path);
+      if (operation) return operation;
+      if (LLM_PATH_SUFFIXES.some((suffix) => path.endsWith(suffix)))
+        return "conversation";
+    }
   }
-
-  for (const value of [
-    request.endpoint,
-    request.inbound_req_url,
-    request.outbound_req_url,
-  ]) {
-    const path = endpointPath(value);
-    if (!path) continue;
-    const operation = imageOperation(path);
-    if (operation) return operation;
-    if (LLM_PATH_SUFFIXES.some((suffix) => path.endsWith(suffix)))
-      return "conversation";
-  }
-  return "http";
+  // Image endpoints share the Responses token format. Use the recorded
+  // operation before falling back to that generic format.
+  const usage_kind = stringField(jsonRecord(request.usage_json) ?? {}, "kind");
+  return isLlmEndpoint(usage_kind)
+    ? (imageOperation(usage_kind) ?? "conversation")
+    : "http";
 }
 
 export function isLlmRequest(request: Record<string, unknown>): boolean {
   return requestKind(request) !== "http";
 }
 
-function readUsage(request: Record<string, unknown>): LlmUsage {
+export function readUsage(request: Record<string, unknown>): LlmUsage {
   const usage = jsonRecord(request.usage_json);
   return {
     kind: stringField(usage ?? {}, "kind"),
     input_tokens: nonNegativeNumber(usage, "input"),
     output_tokens: nonNegativeNumber(usage, "output"),
     total_tokens: nonNegativeNumber(usage, "total"),
+    input_image_tokens: nonNegativeNumber(usage, "input_image_tokens"),
+    input_text_tokens: nonNegativeNumber(usage, "input_text_tokens"),
+    output_image_tokens: nonNegativeNumber(usage, "output_image_tokens"),
+    output_text_tokens: nonNegativeNumber(usage, "output_text_tokens"),
     cache_read_tokens: nonNegativeNumber(usage, "cache_read"),
     cache_write_tokens: nonNegativeNumber(usage, "cache_write"),
     reasoning_tokens: nonNegativeNumber(usage, "reasoning"),
   };
+}
+
+export function conversationImageLabel(
+  request: Record<string, unknown>,
+  messages: LlmMessageSummary[],
+) {
+  const usage = readUsage(request);
+  if (
+    (usage.output_image_tokens ?? 0) > 0 ||
+    messages.some(
+      (m) => m.phase === "output" && m.kind === "image_generation_call",
+    )
+  )
+    return "Image generation";
+  const purpose = readRequestClassification(request)?.purpose;
+  if (purpose === "compaction") return;
+  if (
+    purpose === "image_understanding" ||
+    (usage.input_image_tokens ?? 0) > 0 ||
+    messages.some(
+      (m) =>
+        m.phase === "input" &&
+        (m.role === "user" || m.role === "tool") &&
+        (m.image_count ?? 0) > 0,
+    )
+  )
+    return "Image understanding";
 }
 
 export function tokenSummary(

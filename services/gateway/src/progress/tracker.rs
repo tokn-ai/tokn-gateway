@@ -5,9 +5,9 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 use tokn_core::endpoint::{llm_operation, llm_path_hint};
 use tokn_core::event::{Event, EventHandler};
-use tokn_core::request_classification::RequestPurpose;
+use tokn_core::request_classification::{has_image_input_usage, RequestPurpose};
 use tokn_core::request_event::{RecordEvent, RequestEndpoint, RequestEvent, RequestEventPayload, StageEvent};
-use tokn_core::usage::Usage;
+use tokn_core::usage::{Usage, UsageType};
 use tokn_core::util::now_unix_ms;
 
 const MAX_ACTIVE: usize = 128;
@@ -21,10 +21,14 @@ struct Admission {
   path_hint: Option<&'static str>,
 }
 
+#[derive(Default)]
 struct Attempt {
   row: RequestProgress,
   // A path can arrive before route identity. Keep only an allowlisted hint.
   path_hint: Option<&'static str>,
+  // Usage can arrive before or after routing. Keep it separate from the
+  // typed endpoint so it never replaces a routed image operation.
+  usage_kind: Option<UsageType>,
 }
 
 impl Attempt {
@@ -34,10 +38,28 @@ impl Attempt {
       .into_iter()
       .flatten()
       .any(|value| !value.trim().is_empty());
-    if routed && row.endpoint.is_none() {
-      row.endpoint = self.path_hint.map(str::to_owned);
+    if row.endpoint.is_none() {
+      let operation = self.path_hint.filter(|_| routed);
+      row.endpoint =
+        llm_operation(operation, self.usage_kind.map(UsageType::as_str), false, None, None).map(str::to_owned);
+    }
+    if row.compaction != Some(true) && has_image_input_usage(row.endpoint.as_deref(), row.input_image_tokens) {
+      row.image_understanding = Some(true);
     }
     row
+  }
+
+  fn merge_usage(&mut self, usage: &Usage) {
+    self.usage_kind = self.usage_kind.or(usage.usage_type);
+    let row = &mut self.row;
+    row.input_image_tokens = usage.details.input_image_tokens.or(row.input_image_tokens);
+    row.output_image_tokens = usage.details.output_image_tokens.or(row.output_image_tokens);
+    row.input_text_tokens = usage.details.input_text_tokens.or(row.input_text_tokens);
+    row.output_text_tokens = usage.details.output_text_tokens.or(row.output_text_tokens);
+    row.input_tokens = usage.input_tokens.or(row.input_tokens);
+    row.output_tokens = usage.output_tokens.or(row.output_tokens);
+    row.cached_tokens = usage.details.cache_read.or(row.cached_tokens);
+    row.total_tokens = usage.total_tokens.or(row.total_tokens);
   }
 }
 
@@ -116,7 +138,7 @@ impl EventHandler for ProgressTracker {
         if let Some(attempt) = requests.active.get_mut(request_id) {
           let row = &mut attempt.row;
           row.received_bytes = row.received_bytes.max(*bytes_streamed);
-          merge_usage(row, usage);
+          attempt.merge_usage(usage);
         }
       }
       _ => {}
@@ -187,6 +209,7 @@ impl Requests {
               endpoint: endpoint(request_endpoint),
               ..Default::default()
             },
+            ..Default::default()
           },
         );
       }
@@ -194,7 +217,6 @@ impl Requests {
         self.admitted.remove(&id);
         self.finish(
           Attempt {
-            path_hint: None,
             row: RequestProgress {
               request_id: id,
               started_at_ms: rejected.started_ts,
@@ -204,6 +226,7 @@ impl Requests {
               failed: true,
               ..Default::default()
             },
+            ..Default::default()
           },
           event.ts,
         );
@@ -270,11 +293,11 @@ fn update(attempt: &mut Attempt, payload: &RequestEventPayload) {
   match payload {
     Stage(StageEvent::Extract(summary)) => {
       row.model = label(&summary.model);
-      row.compaction = Some(
-        summary
-          .request_classification
-          .is_some_and(|classification| classification.purpose == RequestPurpose::Compaction),
-      );
+      let purpose = summary
+        .request_classification
+        .map(|classification| classification.purpose);
+      row.compaction = Some(purpose == Some(RequestPurpose::Compaction));
+      row.image_understanding = Some(purpose == Some(RequestPurpose::ImageUnderstanding));
     }
     Stage(StageEvent::ConvertRequest(summary)) => row.priority = Some(summary.is_priority()),
     Stage(StageEvent::Resolve(summary)) => {
@@ -295,28 +318,17 @@ fn update(attempt: &mut Attempt, payload: &RequestEventPayload) {
       // short responses that finish before the first periodic progress event.
       row.received_bytes = row.received_bytes.max(body.len() as u64);
     }
-    Record(RecordEvent::Usage(usage)) => merge_usage(row, usage),
+    Record(RecordEvent::Usage(usage)) => attempt.merge_usage(usage),
     _ => {}
   }
-  if !row.active && row.status.is_some_and(|status| status >= 400) {
-    row.failed = true;
+  if !attempt.row.active && attempt.row.status.is_some_and(|status| status >= 400) {
+    attempt.row.failed = true;
   }
-}
-
-fn merge_usage(row: &mut RequestProgress, usage: &Usage) {
-  if row.endpoint.is_none() {
-    row.endpoint =
-      llm_operation(None, usage.usage_type.map(|kind| kind.as_str()), false, None, None).map(str::to_owned);
-  }
-  row.input_tokens = usage.input_tokens.or(row.input_tokens);
-  row.output_tokens = usage.output_tokens.or(row.output_tokens);
-  row.cached_tokens = usage.details.cache_read.or(row.cached_tokens);
-  row.total_tokens = usage.total_tokens.or(row.total_tokens);
 }
 
 fn endpoint(endpoint: &RequestEndpoint) -> Option<String> {
   // A passthrough path can contain arbitrary user data.
-  endpoint.resolved().map(|known| known.as_str().to_owned())
+  llm_operation(Some(endpoint.as_str()), None, false, None, None).map(str::to_owned)
 }
 
 fn label(value: &str) -> Option<String> {

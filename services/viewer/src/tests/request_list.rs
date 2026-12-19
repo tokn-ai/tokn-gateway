@@ -55,7 +55,13 @@ fn request_summary_decodes_only_recorded_routing_fields() {
 fn request_summaries_read_classification_without_requiring_body_payloads() {
   let dir = tempdir();
   let day = "2026-07-14";
-  for request_id in ["compaction", "normal", "unknown-classification", "invalid-params"] {
+  for request_id in [
+    "compaction",
+    "vision",
+    "normal",
+    "unknown-classification",
+    "invalid-params",
+  ] {
     write_request(&dir, day, request_id, 1_784_444_800_000, None, Some("openai"));
   }
   let conn = open_day_db(&dir.join(format!("{day}.db"))).unwrap();
@@ -63,6 +69,10 @@ fn request_summaries_read_classification_without_requiring_body_payloads() {
     (
       "compaction",
       r#"{"stream":false,"request_classification":{"purpose":"compaction","source":"codex_prompt"}}"#,
+    ),
+    (
+      "vision",
+      r#"{"request_classification":{"purpose":"image_understanding","source":"request_field"}}"#,
     ),
     (
       "unknown-classification",
@@ -89,16 +99,14 @@ fn request_summaries_read_classification_without_requiring_body_payloads() {
     },
   )
   .unwrap();
-  assert_eq!(page.requests.len(), 4);
+  assert_eq!(page.requests.len(), 5);
   for request in page.requests {
-    if request.request_id == "compaction" {
-      assert_eq!(
-        serde_json::to_value(request.request_classification).unwrap(),
-        serde_json::json!({"purpose": "compaction", "source": "codex_prompt"})
-      );
-    } else {
-      assert!(request.request_classification.is_none());
-    }
+    let expected = match request.request_id.as_str() {
+      "compaction" => serde_json::json!({"purpose": "compaction", "source": "codex_prompt"}),
+      "vision" => serde_json::json!({"purpose": "image_understanding", "source": "request_field"}),
+      _ => serde_json::Value::Null,
+    };
+    assert_eq!(serde_json::to_value(request.request_classification).unwrap(), expected);
   }
 }
 

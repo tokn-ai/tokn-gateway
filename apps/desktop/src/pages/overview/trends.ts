@@ -1,6 +1,7 @@
 import { requestOutcome } from "../../inspect/format";
 import type {
   DailyActivity,
+  ImageActivity,
   RequestPage,
   StorageSummary,
 } from "../../lib/types";
@@ -36,7 +37,9 @@ export function activityPeriod(
 
   // Zero-token idle days must not mask missing provider reports.
   const idle = days.every((day) => day.requests === 0);
-  function sum(key: Exclude<keyof DailyActivity, "day"> | "db_size") {
+  function sum(
+    key: Exclude<keyof DailyActivity, "day" | "image_usage"> | "db_size",
+  ) {
     const is_token_count = key !== "requests" && key !== "db_size";
     if (is_token_count && idle) return 0;
     let total: number | undefined;
@@ -57,6 +60,42 @@ export function activityPeriod(
       cached_tokens: sum("cached_tokens"),
       db_size: sum("db_size"),
     },
+  };
+}
+
+export function imageActivity(
+  rows: DailyActivity[],
+  today: string,
+  range: 7 | 30,
+) {
+  const start = earlierDay(today, range - 1);
+  const reports = rows.flatMap((row) =>
+    row.image_usage && row.day >= start && row.day <= today
+      ? [row.image_usage]
+      : [],
+  );
+  if (!reports.length) return;
+  function sum(key: keyof ImageActivity) {
+    const counts = reports.flatMap((row) => row[key] ?? []);
+    return counts.length ? counts.reduce((a, b) => a + b) : undefined;
+  }
+  const edits = sum("edits") ?? 0;
+  const generations = sum("generations") ?? 0;
+  const variations = sum("variations") ?? 0;
+  const understanding = sum("understanding") ?? 0;
+  return {
+    requests: edits + generations + variations + understanding,
+    edits,
+    generations,
+    variations,
+    understanding,
+    reports: sum("breakdown_reports") ?? 0,
+    recovered: sum("recovered") ?? 0,
+    total_tokens: sum("total_tokens"),
+    input_image: sum("input_image_tokens"),
+    input_text: sum("input_text_tokens"),
+    output_image: sum("output_image_tokens"),
+    output_text: sum("output_text_tokens"),
   };
 }
 

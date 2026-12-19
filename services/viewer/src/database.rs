@@ -35,6 +35,10 @@ enum DayStorage {
 }
 
 impl DayConnection {
+  pub(super) fn is_live(&self) -> bool {
+    matches!(&self.0, DayStorage::Sqlite { _snapshot: None, .. })
+  }
+
   fn sqlite(conn: Connection, snapshot: Option<tempfile::TempDir>) -> Result<Self> {
     begin_read(&conn)?;
     let has_body_store = tokn_persistence::requests::bodies::has_body_store(&conn)?;

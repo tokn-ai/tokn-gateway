@@ -1387,6 +1387,7 @@ mod tests {
         cache_read: Some(17),
         cache_write: Some(18),
         reasoning: Some(19),
+        ..Default::default()
       },
     }))));
 

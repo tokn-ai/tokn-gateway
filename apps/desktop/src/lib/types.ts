@@ -36,6 +36,20 @@ export interface DailyActivity {
   output_tokens: number | null;
   cached_tokens: number | null;
   total_tokens: number | null;
+  image_usage?: ImageActivity;
+}
+export interface ImageActivity {
+  edits: number;
+  generations: number;
+  variations: number;
+  understanding: number;
+  breakdown_reports: number;
+  recovered: number;
+  total_tokens: number | null;
+  input_image_tokens: number | null;
+  input_text_tokens: number | null;
+  output_image_tokens: number | null;
+  output_text_tokens: number | null;
 }
 export interface StorageSummary {
   usage_bytes: number;
@@ -60,6 +74,11 @@ interface TrafficSummary {
   account_id: string | null;
   model: string | null;
   compaction?: boolean | null;
+  image_understanding?: boolean | null;
+  input_image_tokens?: number | null;
+  input_text_tokens?: number | null;
+  output_image_tokens?: number | null;
+  output_text_tokens?: number | null;
   priority?: boolean | null;
   received_bytes: number | null;
   sent_bytes: number | null;
@@ -169,7 +188,7 @@ export interface UsageSummary {
   cached_tokens: number;
 }
 export interface RequestClassification {
-  purpose: "compaction";
+  purpose: "compaction" | "image_understanding";
   source:
     | "endpoint"
     | "request_field"

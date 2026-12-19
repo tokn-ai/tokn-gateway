@@ -4,15 +4,13 @@
 //!
 //! * **Non-SSE** responses: drain into bytes and return
 //!   [`ConvertedBody::Buffered`] with the original byte payload. Usage is
-//!   parsed synchronously from the JSON body via
-//!   [`observed_usage_json`](tokn_convert::usage::observed_usage_json)
-//!   and emitted as [`RecordEvent::Usage`].
+//!   parsed from a bounded inspection copy of compressed JSON and emitted
+//!   as [`RecordEvent::Usage`].
 //! * **SSE** responses (`Content-Type: text/event-stream`): return
 //!   [`ConvertedBody::Stream`] forwarding the upstream byte chunks
 //!   verbatim — **no** SSE re-encoding, **no** endpoint translation.
-//!   A background `tokio::spawn` task parses each SSE frame with
-//!   [`eventsource_stream`] (via [`SsePipeline`]'s parsed tap) and emits
-//!   per-frame [`RecordEvent::Usage`] when figures change.
+//!   A background task observes plain SSE frames as they arrive. Encoded
+//!   events are inspected at completion from the existing stream capture.
 //!
 //! Note: the trait-provided
 //! [`ConvertResponseStage::convert_response`](crate::pipeline::stages::ConvertResponseStage::convert_response)
@@ -29,12 +27,13 @@ use crate::pipeline::error::PipelineError;
 use crate::pipeline::stages::{
   ConvertResponseStage, ConvertedBody, ConvertedResponse, ConvertedResponseKind, SentResponse,
 };
+use crate::utils::opaque_usage;
 use async_trait::async_trait;
 use bytes::Bytes;
 use futures_util::stream::BoxStream;
 use futures_util::StreamExt;
 use tokn_convert::sse::{observer_channel, ObserverMsg, SsePipeline};
-use tokn_convert::usage::{observed_usage, observed_usage_json};
+use tokn_convert::usage::observed_usage;
 use tokn_core::provider::Endpoint;
 use tokn_core::request_event::RecordEvent;
 use tokn_headers::HeaderMap;
@@ -73,10 +72,7 @@ impl ConvertResponseStage for PassthroughConvertResponse {
   ) -> Result<ConvertedResponse, PipelineError> {
     let _ = upstream_endpoint;
 
-    // Best-effort usage parse, synchronous on the full body. Cheap
-    // relative to network IO and avoids spawning a task per request
-    // for the buffered path.
-    if let Some(usage) = observed_usage_json(&body) {
+    if let Some(usage) = opaque_usage::buffered(&headers, &body, opaque_usage::MAX_USAGE_BYTES) {
       ctx.emit_record(RecordEvent::Usage(usage));
     }
 
@@ -107,6 +103,15 @@ impl ConvertResponseStage for PassthroughConvertResponse {
   ) -> Result<ConvertedResponse, PipelineError> {
     let _ = upstream_endpoint;
     debug!("forwarding upstream SSE chunks verbatim");
+
+    if opaque_usage::Encoding::from_headers(&headers) != opaque_usage::Encoding::Identity {
+      return Ok(ConvertedResponse {
+        status,
+        headers,
+        kind: ConvertedResponseKind::Opaque,
+        body: ConvertedBody::Stream { body },
+      });
+    }
 
     // Spawn an SSE parser that taps the byte stream, extracts usage from
     // each parsed frame, and emits `RecordEvent::Usage` when figures
@@ -219,6 +224,7 @@ fn is_sse_response(headers: &HeaderMap, fallback_stream: bool) -> bool {
 mod tests {
   use super::*;
   use crate::event::{EventBus, EventPayload};
+  use crate::utils::codec::{encode_body_bytes, ContentEncodingKind};
   use bytes::Bytes;
   use futures_util::StreamExt;
   use std::sync::Arc;
@@ -271,6 +277,46 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn gzipped_image_usage_preserves_the_wire_response() {
+    let (mut c, events) = ctx();
+    c.request_endpoint = tokn_core::request_event::RequestEndpoint::custom("/backend-api/codex/images/edits");
+    let mut rx = events.subscribe();
+    let json = br#"{
+      "data":[{"b64_json":"YWJj"}],
+      "usage":{"input_tokens":17,"input_tokens_details":{"image_tokens":15,"text_tokens":2},
+               "output_tokens":5,"output_tokens_details":{"image_tokens":5,"text_tokens":0},"total_tokens":22}
+    }"#;
+    let wire = encode_body_bytes(json, Some(ContentEncodingKind::Gzip)).unwrap();
+    let mut headers = headers("application/json; charset=utf-8");
+    headers.insert("content-encoding", "gzip");
+    headers.insert("content-length", wire.len().to_string());
+    let out = PassthroughConvertResponse
+      .convert_buffered(&c, 200, headers.clone(), None, wire.clone())
+      .await
+      .unwrap();
+    assert_eq!(out.headers, headers);
+    let ConvertedBody::Buffered { body_json, body_bytes } = out.body else {
+      panic!("expected a buffered response");
+    };
+    assert_eq!(body_json, None);
+    assert_eq!(body_bytes, wire);
+
+    let event = rx.try_recv().unwrap();
+    let tokn_core::event::Event::Requests(request) = &*event else {
+      panic!("expected a request event");
+    };
+    let EventPayload::Record(RecordEvent::Usage(usage)) = &request.payload else {
+      panic!("expected usage");
+    };
+    assert_eq!(usage.input_tokens, Some(17));
+    assert_eq!(usage.output_tokens, Some(5));
+    assert_eq!(usage.total_tokens, Some(22));
+    assert_eq!(usage.details.input_image_tokens, Some(15));
+    assert_eq!(usage.details.output_text_tokens, Some(0));
+    assert!(rx.try_recv().is_err());
+  }
+
+  #[tokio::test]
   async fn buffered_emits_usage_event() {
     let (c, events) = ctx();
     let mut rx = events.subscribe();
@@ -297,6 +343,57 @@ mod tests {
       }
     }
     assert!(saw_usage, "buffered passthrough should emit RecordEvent::Usage");
+  }
+
+  #[tokio::test]
+  async fn compressed_image_stream_observes_usage_before_completion_and_preserves_bytes() {
+    let (mut c, events) = ctx();
+    c.request_endpoint = tokn_core::request_event::RequestEndpoint::custom("/v1/images/generations");
+    let mut rx = events.subscribe();
+    let frames = concat!(
+      "data: {\"type\":\"image_generation.partial_image\"}\n\n",
+      "data: {\"type\":\"image_generation.completed\",\"usage\":{\"input_tokens\":5,\"output_tokens\":9}}\n\n",
+    );
+    let wire = encode_body_bytes(frames.as_bytes(), Some(ContentEncodingKind::Gzip)).unwrap();
+    let mut headers = headers("text/event-stream");
+    headers.insert("content-encoding", "gzip");
+    let sent = SentResponse {
+      status: 200,
+      headers: headers.clone(),
+      stream: true,
+      upstream_endpoint: None,
+      response: reqwest::Response::from(http::Response::new(wire.clone())),
+    };
+    let out = PassthroughConvertResponse.convert_response(&c, sent).await.unwrap();
+    assert_eq!(out.headers, headers);
+    let ConvertedBody::Stream { mut body } = out.body else {
+      panic!("expected a stream");
+    };
+    let mut delivered = Vec::new();
+    while let Some(chunk) = body.next().await {
+      delivered.extend_from_slice(&chunk.unwrap());
+    }
+    assert_eq!(delivered, wire);
+    let mut observations = vec![];
+    loop {
+      let event = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+      if let tokn_core::event::Event::Requests(req) = &*event {
+        match &req.payload {
+          EventPayload::Record(RecordEvent::Usage(usage)) => {
+            observations.push((usage.input_tokens, usage.output_tokens));
+          }
+          EventPayload::Stage(crate::event::StageEvent::Completed { success, .. }) => {
+            assert!(*success);
+            break;
+          }
+          _ => {}
+        }
+      }
+    }
+    assert_eq!(observations, [(Some(5), Some(9))]);
   }
 
   #[tokio::test]

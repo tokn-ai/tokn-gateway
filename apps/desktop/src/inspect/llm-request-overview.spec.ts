@@ -1,6 +1,8 @@
 import {
   buildLlmRequestOverview,
   cacheReadPercent,
+  conversationImageLabel,
+  readUsage,
   isLlmRequest,
   messageHeading,
   requestKind,
@@ -118,6 +120,46 @@ const request = {
     reasoning: 7,
   },
 };
+
+const vision = {
+  ...request,
+  params_json: {
+    request_classification: {
+      purpose: "image_understanding",
+      source: "request_field",
+    },
+  },
+};
+assertEqual(
+  readRequestClassification(vision),
+  vision.params_json.request_classification,
+  "image purpose from metadata",
+);
+assertEqual(
+  conversationImageLabel(vision, []),
+  "Image understanding",
+  "image input metadata",
+);
+assertEqual(
+  conversationImageLabel(request, []),
+  undefined,
+  "ordinary conversation",
+);
+assertEqual(
+  requestKind({ ...request, endpoint: "/backend-api/codex/images/edits" }),
+  "images_edits",
+  "direct image route takes precedence over generic usage format",
+);
+assertEqual(
+  readUsage({ usage_json: { output_text_tokens: 0 } }).output_text_tokens,
+  0,
+  "explicit zero preserved",
+);
+assertEqual(
+  conversationImageLabel({ usage_json: { input_image_tokens: 3 } }, []),
+  "Image understanding",
+  "reported image inputs",
+);
 
 assertEqual(
   isLlmRequest(request),

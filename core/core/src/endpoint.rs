@@ -62,23 +62,29 @@ pub fn llm_operation(
   inbound_url: Option<&str>,
   outbound_url: Option<&str>,
 ) -> Option<&'static str> {
-  for label in [endpoint, usage_kind].into_iter().flatten() {
+  let known_operation = |label: &str| {
     if label.eq_ignore_ascii_case("chat") {
       return Some("chat_completions");
     }
-    for &(known, _) in MONITOR_OPERATIONS {
-      if label.eq_ignore_ascii_case(known) {
-        return Some(known);
-      }
+    MONITOR_OPERATIONS
+      .iter()
+      .find_map(|&(known, _)| label.eq_ignore_ascii_case(known).then_some(known))
+  };
+  if let Some(operation) = endpoint.and_then(known_operation) {
+    return Some(operation);
+  }
+  // Image endpoints share the Responses usage shape. A known route tells
+  // us the operation, whereas the token counters only identify a format.
+  if has_route_identity {
+    if let Some(operation) = [endpoint, inbound_url, outbound_url]
+      .into_iter()
+      .flatten()
+      .find_map(llm_path_hint)
+    {
+      return Some(operation);
     }
   }
-  if !has_route_identity {
-    return None;
-  }
-  [endpoint, inbound_url, outbound_url]
-    .into_iter()
-    .flatten()
-    .find_map(llm_path_hint)
+  usage_kind.and_then(known_operation)
 }
 
 /// Retain only a potential operation label when a URL arrives before route
@@ -221,6 +227,30 @@ pub fn glob_match(pattern: &str, input: &str) -> bool {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn routed_image_paths_win_over_usage_shape_but_not_typed_endpoints() {
+    let path = "/backend-api/codex/images/edits";
+    let usage = Some("responses");
+    for (endpoint, inbound, outbound) in [
+      (Some(path), None, None),
+      (None, Some(path), None),
+      (None, None, Some(path)),
+    ] {
+      assert_eq!(
+        llm_operation(endpoint, usage, true, inbound, outbound),
+        Some("images_edits")
+      );
+      assert_eq!(
+        llm_operation(endpoint, usage, false, inbound, outbound),
+        Some("responses")
+      );
+    }
+    assert_eq!(
+      llm_operation(Some("messages"), usage, true, Some(path), None),
+      Some("messages")
+    );
+  }
 
   #[test]
   fn llm_labels_use_safe_operation_names_and_require_identity_for_paths() {

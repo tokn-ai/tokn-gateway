@@ -110,6 +110,44 @@ assert.equal(feed.in_flight, 3);
 assert.equal(feed.active, 1);
 assert.equal(feed.median, 715);
 assert.equal(feed.tokens, 349);
+const vision = requestFeed(
+  snapshot,
+  [{ ...stored, image_understanding: true }],
+  now,
+);
+assert.equal(liveImageLabel(vision.rows[0]), "Image understanding");
+assert.equal(requestView(vision, "all", "understanding").rows.length, 1);
+assert.equal(
+  liveImageLabel({ ...vision.rows[0], endpoint: "images_edits" }),
+  "Image edit",
+);
+const late_usage = requestFeed(
+  {
+    ...snapshot,
+    requests: [
+      {
+        ...base,
+        active: false,
+        input_tokens: null,
+        output_tokens: null,
+        endpoint: "responses",
+      },
+    ],
+  },
+  [{ ...stored, endpoint: "images_generations", total_tokens: 130 }],
+  now,
+);
+assert.equal(liveImageLabel(late_usage.rows[0]), "Image generation");
+assert.equal(late_usage.tokens, 130);
+assert.equal(late_usage.token_reports, 1);
+assert.equal(
+  liveImageLabel({ ...vision.rows[0], output_image_tokens: 18 }),
+  "Image generation",
+);
+assert.equal(
+  liveImageLabel({ ...vision.rows[0], output_image_tokens: 0 }),
+  "Image understanding",
+);
 assert.equal(feed.errors, 1);
 assert.deepEqual(requestView(feed, "errors", "429").rows, [feed.rows[1]]);
 assert.deepEqual(requestView(feed, "active", " TEST-model ").rows, [

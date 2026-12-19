@@ -6,8 +6,12 @@ import {
   requestPath,
 } from "./format";
 import type { RequestSummary, TimezoneMode } from "./types";
-import { classificationSourceLabel } from "./request-classification";
-import { imageOperation, imageOperationLabel } from "../lib/llm-endpoint";
+import {
+  classificationLabel,
+  classificationSourceLabel,
+} from "./request-classification";
+import { imageOperationLabel } from "../lib/llm-endpoint";
+import { requestKind } from "./llm-request";
 
 export class RequestList extends LitElement {
   static properties = {
@@ -45,11 +49,14 @@ export class RequestList extends LitElement {
             .filter(Boolean)
             .join(" ");
           const title = request.model || route;
+          const kind = requestKind({
+            endpoint: request.endpoint,
+            model: request.model,
+            provider_id: request.provider_id,
+            inbound_req_url: request.inbound_req_url,
+          });
           const operation =
-            request.model?.trim() || request.provider_id?.trim()
-              ? (imageOperation(request.endpoint) ??
-                imageOperation(request.inbound_req_url))
-              : undefined;
+            kind === "http" || kind === "conversation" ? undefined : kind;
           const context =
             [request.provider_id, request.account_id]
               .filter(Boolean)
@@ -78,11 +85,11 @@ export class RequestList extends LitElement {
                 <span class="row-context">
                   ${operation ? html`<span class="request-classification-badge">${imageOperationLabel(operation)}</span>` : nothing}
                   ${
-                    request.request_classification?.purpose === "compaction"
+                    !operation && request.request_classification
                       ? html`<span
                           class="request-classification-badge"
                           title=${classificationSourceLabel(request.request_classification.source)}
-                          >Compaction</span
+                          >${classificationLabel(request.request_classification)}</span
                         >`
                       : nothing
                   }

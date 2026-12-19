@@ -1341,6 +1341,10 @@ fn usage_record_updates_token_columns() {
         cache_read: Some(3),
         cache_write: Some(5),
         reasoning: Some(4),
+        input_image_tokens: Some(7),
+        input_text_tokens: Some(4),
+        output_image_tokens: Some(22),
+        output_text_tokens: Some(0),
       },
     }),
   ));
@@ -1355,6 +1359,10 @@ fn usage_record_updates_token_columns() {
       "cache_read": 3,
       "cache_write": 5,
       "reasoning": 4,
+      "input_image_tokens": 7,
+      "input_text_tokens": 4,
+      "output_image_tokens": 22,
+      "output_text_tokens": 0,
       "total": 40
     }))
   );
@@ -1380,11 +1388,7 @@ fn usage_json_omits_missing_token_keys_and_does_not_calculate_total() {
       output_tokens: Some(13),
       total_tokens: None,
       usage_type: Some(UsageType::Messages),
-      details: UsageDetails {
-        cache_read: None,
-        cache_write: None,
-        reasoning: None,
-      },
+      details: UsageDetails::default(),
     }),
   ));
 

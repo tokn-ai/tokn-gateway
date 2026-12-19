@@ -513,6 +513,68 @@
   gap: 4px;
 }
 
+.trend-images {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 16px;
+  grid-template-columns: minmax(0, 1fr) minmax(245px, 35%);
+  align-items: center;
+  padding: 14px 22px;
+  border-top: 1px solid var(--ui-border);
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+}
+.trend-images h3,
+.trend-images dl,
+.trend-images dl > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+}
+.trend-images h3 {
+  font-size: 14px;
+  font-weight: 600;
+}
+.trend-images h3 svg {
+  color: var(--ui-accent);
+}
+.trend-images h3 span,
+.trend-images p,
+.trend-images thead th {
+  margin: 0;
+  color: var(--ui-muted);
+  font-size: 12px;
+  font-weight: 450;
+}
+.trend-images h3 span {
+  margin-left: 4px;
+}
+.trend-images dl {
+  gap: 5px 18px;
+  margin: 8px 0 5px;
+}
+.trend-images dd {
+  margin: 0;
+  font-weight: 620;
+}
+.trend-images table {
+  border-collapse: collapse;
+  text-align: right;
+}
+.trend-images :is(th, td) {
+  padding: 4px 9px;
+  background: transparent;
+  font-weight: 540;
+  text-align: right;
+}
+.trend-images th:first-child {
+  text-align: left;
+}
+.trend-images tbody tr {
+  border-top: 1px solid var(--ui-border);
+}
 .trend-storage {
   grid-column: 1 / -1;
   border-top: 1px solid var(--ui-border);
@@ -717,6 +779,7 @@
   .trend-metrics strong {
     font-size: 20px;
   }
+  .trend-images,
   .trend-storage {
     padding: 10px 16px;
   }
@@ -725,7 +788,8 @@
   }
 }
 @container trends (width < 740px) {
-  .request-history {
+  .request-history,
+  .trend-images {
     grid-template-columns: minmax(0, 1fr);
   }
   .trend-log {

@@ -8,6 +8,7 @@ use rusqlite::{params_from_iter, types::Value, Connection};
 use serde::Serialize;
 use std::{collections::BTreeMap, path::Path, time::Duration};
 use tokn_core::endpoint::llm_operation;
+use tokn_core::request_classification::has_image_input_usage;
 use tokn_persistence::request_archive::{INBOUND_RESPONSE_SLOT, OUTBOUND_REQUEST_SLOT};
 use tokn_persistence::requests::day_key;
 
@@ -28,11 +29,16 @@ pub struct RecentRequest {
   pub provider_id: Option<String>,
   pub model: Option<String>,
   pub compaction: Option<bool>,
+  pub image_understanding: Option<bool>,
   pub priority: Option<bool>,
   pub status: Option<u16>,
   pub failed: bool,
   pub input_tokens: Option<u64>,
   pub output_tokens: Option<u64>,
+  pub input_image_tokens: Option<u64>,
+  pub input_text_tokens: Option<u64>,
+  pub output_image_tokens: Option<u64>,
+  pub output_text_tokens: Option<u64>,
   pub cached_tokens: Option<u64>,
   pub total_tokens: Option<u64>,
   pub sent_bytes: Option<u64>,
@@ -207,6 +213,9 @@ fn read_recent(conn: &Connection, day: &str, selection: Selection) -> Result<Vec
     // Opaque endpoints and URLs may contain user data. Only a recognized
     // operation label can leave the viewer in a Live summary.
     let endpoint = llm_operation(text(3), usage["kind"].as_str(), has_route_identity, text(13), text(14));
+    let purpose = &params["request_classification"]["purpose"];
+    let image_understanding = purpose == "image_understanding"
+      || (purpose.is_null() && has_image_input_usage(endpoint, usage["input_image_tokens"].as_u64()));
     Ok(RecentRequest {
       day: day.to_owned(),
       row_id: row.get(0)?,
@@ -216,13 +225,18 @@ fn read_recent(conn: &Connection, day: &str, selection: Selection) -> Result<Vec
       account_id: row.get(4)?,
       provider_id,
       model,
-      compaction: (params["request_classification"]["purpose"] == "compaction").then_some(true),
+      compaction: (purpose == "compaction").then_some(true),
+      image_understanding: image_understanding.then_some(true),
       priority: params["priority"].as_bool(),
       status: sqlite_status(row.get(7)?),
       failed: row.get::<_, Option<bool>>(8)?.unwrap_or_default(),
       elapsed_ms: unsigned(9),
       input_tokens: usage["input"].as_u64(),
       output_tokens: usage["output"].as_u64(),
+      input_image_tokens: usage["input_image_tokens"].as_u64(),
+      input_text_tokens: usage["input_text_tokens"].as_u64(),
+      output_image_tokens: usage["output_image_tokens"].as_u64(),
+      output_text_tokens: usage["output_text_tokens"].as_u64(),
       cached_tokens: usage["cache_read"].as_u64(),
       total_tokens: usage["total"].as_u64(),
       sent_bytes: unsigned(11),
