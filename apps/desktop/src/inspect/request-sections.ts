@@ -11,9 +11,12 @@ import { icon } from "./icons";
 import {
   buildLlmRequestOverview,
   cacheReadPercent,
+  requestKind,
   type LlmUsage,
 } from "./llm-request";
+import { imageOperationLabel } from "../lib/llm-endpoint";
 import {
+  classificationLabel,
   classificationSourceLabel,
   readRequestClassification,
 } from "./request-classification";
@@ -98,6 +101,12 @@ function renderUsage(usage: LlmUsage) {
     ["Cache read", usage.cache_read_tokens],
     ["Cache write", usage.cache_write_tokens],
     ["Reasoning", usage.reasoning_tokens],
+    ...[
+      ["Image input", usage.input_image_tokens],
+      ["Text input", usage.input_text_tokens],
+      ["Image output", usage.output_image_tokens],
+      ["Text output", usage.output_text_tokens],
+    ].filter(([, value]) => value !== undefined),
   ] as const;
   return html` <section class="metadata-usage" aria-label="Token usage">
     <header class="section-heading">
@@ -143,11 +152,16 @@ export function renderMetadata(
       .filter(Boolean)
       .join(" · ");
     if (pipeline) fields.push(["Pipeline", pipeline]);
-    if (overview.usage.kind) fields.push(["Usage type", overview.usage.kind]);
+    const kind = requestKind(request);
+    if (kind !== "http" && kind !== "conversation") {
+      fields.push(["Operation", imageOperationLabel(kind)]);
+    } else if (overview.usage.kind) {
+      fields.push(["Usage type", overview.usage.kind]);
+    }
   }
   if (classification)
     fields.push(
-      ["Purpose", "Compaction"],
+      ["Purpose", classificationLabel(classification)],
       ["Detection source", classificationSourceLabel(classification.source)],
     );
   return html` <div class="request-metadata">

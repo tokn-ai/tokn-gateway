@@ -22,8 +22,14 @@ export type FeedRow = (RequestProgress | RecordedRequest) & {
 };
 
 export function liveImageLabel(row: FeedRow) {
-  const operation = imageOperation(row.endpoint);
-  return operation && imageOperationLabel(operation);
+  const operation =
+    imageOperation(row.endpoint) ?? imageOperation(row.recorded?.endpoint);
+  if (operation) return imageOperationLabel(operation);
+  if (!modelIndicators(row).compaction && (row.output_image_tokens ?? 0) > 0)
+    return "Image generation";
+  return (row.image_understanding ?? row.recorded?.image_understanding)
+    ? "Image understanding"
+    : undefined;
 }
 
 // Older workers may omit both flags. Only borrow metadata from the exact
@@ -129,8 +135,26 @@ export function requestFeed(
       match.recorded = r;
       // An older worker can omit the operation for a passthrough request.
       // Join before filtering so the saved label can identify that attempt.
-      if (!isLlmEndpoint(match.endpoint) && isLlmEndpoint(r.endpoint))
+      if (
+        (!isLlmEndpoint(match.endpoint) && isLlmEndpoint(r.endpoint)) ||
+        (!imageOperation(match.endpoint) && imageOperation(r.endpoint))
+      )
         match.endpoint = r.endpoint;
+      // A final usage report can be persisted after a worker's last snapshot.
+      if (!match.active) {
+        match.input_image_tokens ??= r.input_image_tokens;
+        match.input_text_tokens ??= r.input_text_tokens;
+        match.output_image_tokens ??= r.output_image_tokens;
+        match.output_text_tokens ??= r.output_text_tokens;
+        match.input_tokens ??= r.input_tokens;
+        match.output_tokens ??= r.output_tokens;
+        match.cached_tokens ??= r.cached_tokens;
+        match.tokens ??=
+          r.total_tokens ??
+          (match.input_tokens !== null && match.output_tokens !== null
+            ? match.input_tokens + match.output_tokens
+            : null);
+      }
     } else if (recentStart(r.started_at_ms)) attempts.push(feedRow(r, r));
   }
   const rows = llm_only

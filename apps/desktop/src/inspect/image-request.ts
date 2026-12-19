@@ -138,6 +138,7 @@ function gallery(items: GalleryItem[], label: string) {
 export function renderImageRequest(
   { messages, image_request }: LlmRequestContentSummary,
   operation: ImageOperation,
+  recorded_usage: ImageRequestSummary["usage"],
   itemUrl: (index: number) => string,
 ) {
   const group = (kind: string, label: string): GalleryItem[] => {
@@ -185,7 +186,7 @@ export function renderImageRequest(
         ${gallery(results, "Result")}
       </div>
       ${image_request ? settings(image_request, image_request.response, image_request.n) : nothing}
-      ${renderUsage(image_request?.usage)}
+      ${renderUsage({ ...recorded_usage, ...image_request?.usage })}
     </section>
   `;
 }

@@ -5,6 +5,7 @@ import "./llm-expandable-item";
 import { splitExchange } from "./exchange";
 import { icon } from "./icons";
 import { renderImageRequest } from "./image-request";
+import { conversationImageLabel, readUsage } from "./llm-request";
 import type { ImageOperation } from "../lib/llm-endpoint";
 import type {
   RequestDetail,
@@ -176,8 +177,11 @@ export class LlmRequestOverview extends LitElement {
       ${summary.warning ? html`<p class="llm-content-warning">${summary.warning}</p>` : nothing}
       ${
         this.image_operation
-          ? renderImageRequest(summary, this.image_operation, (index) =>
-              this.itemUrl("/api/request-llm-message", index),
+          ? renderImageRequest(
+              summary,
+              this.image_operation,
+              readUsage(this.request_detail.request),
+              (index) => this.itemUrl("/api/request-llm-message", index),
             )
           : this.tab === "tools"
             ? this.renderTools(summary)
@@ -188,8 +192,13 @@ export class LlmRequestOverview extends LitElement {
 
   private renderConversation(summary: LlmRequestContentSummary) {
     const { earlier, current } = splitExchange(summary.messages);
+    const image_label = conversationImageLabel(
+      this.request_detail.request,
+      summary.messages,
+    );
     return html`
       <section class="llm-content-panel" aria-label="Conversation">
+        ${image_label ? html`<span class="request-classification-badge conversation-image-label">${icon("image", 14)} ${image_label}</span>` : nothing}
         ${
           earlier.length
             ? html` <details

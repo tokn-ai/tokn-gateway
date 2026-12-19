@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
-import { activityPeriod, earlierDay, errorSample } from "./trends";
+import {
+  activityPeriod,
+  earlierDay,
+  errorSample,
+  imageActivity,
+} from "./trends";
 import type { RequestSummary, StorageSummary } from "../../lib/types";
 
 const today = "2024-03-02";
@@ -37,6 +42,43 @@ assert.deepEqual(week.totals, {
   db_size: 250,
 });
 const month = activityPeriod(rows, storage, today, 30);
+const image_day = {
+  ...rows[0],
+  image_usage: {
+    edits: 1,
+    generations: 2,
+    variations: 0,
+    understanding: 3,
+    breakdown_reports: 3,
+    recovered: 1,
+    total_tokens: 140,
+    input_image_tokens: 25,
+    output_image_tokens: 17,
+    input_text_tokens: null,
+    output_text_tokens: 0,
+  },
+};
+const image_days = [image_day, { ...image_day, day: earlierDay(today, 7) }];
+assert.equal(imageActivity(rows, today, 30), undefined);
+assert.deepEqual(imageActivity(image_days, today, 7), {
+  requests: 6,
+  edits: 1,
+  generations: 2,
+  variations: 0,
+  understanding: 3,
+  reports: 3,
+  recovered: 1,
+  total_tokens: 140,
+  input_image: 25,
+  input_text: undefined,
+  output_image: 17,
+  output_text: 0,
+});
+assert.equal(imageActivity(image_days, today, 30)?.input_image, 50);
+assert.equal(
+  activityPeriod(image_days, undefined, today, 7).totals.total_tokens,
+  150,
+);
 assert.equal(month.days[0].day, "2024-02-02");
 assert.equal(month.totals.requests, 8_087);
 assert.equal(month.totals.total_tokens, 4_500);

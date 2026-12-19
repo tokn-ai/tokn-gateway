@@ -38,7 +38,10 @@ lightning bolt marks **Fast** when the prepared outbound request uses the priori
 service tier. Each indicator can appear on its own or alongside the other.
 Older workers and recordings may lack priority metadata.
 The picture icon identifies image requests. Search for **Image edit**,
-**Image generation** or **Image variation** to narrow the list.
+**Image generation**, **Image variation** or **Image understanding** to
+narrow the list. Understanding means a conversation included an image in
+its input, including a tool result or a previous message sent again.
+Hover over a token count to see any reported image and text subtotals.
 
 **LLM only** starts on and applies to the list, filter counts and summary.
 Turn it off to include other HTTP traffic. Live remembers the choice on this
@@ -137,6 +140,18 @@ To investigate a routing decision or a failure, use the request context.
   for the selected date. Open the day's errors in Investigate for details.
   Model totals cover the past 24 hours. Selecting a model searches the
   chosen UTC log day.
+
+  **Image requests** shows the types of requests and the reported image
+  and text tokens for the selected 7 or 30 days. The total includes the
+  whole request, including any conversation context. The breakdown covers
+  only reports with separate counts. A dash means the count was unavailable.
+  These requests and tokens are already included in daily activity.
+
+  Older gateways may omit usage from compressed responses. For successful
+  direct image requests, Trends checks matching saved responses for missing
+  counts without writing to either database. Older conversations appear in
+  this breakdown only if they have image metadata. Open an individual
+  conversation in Investigate to see any captured images.
 
 ## Manage the gateway
 

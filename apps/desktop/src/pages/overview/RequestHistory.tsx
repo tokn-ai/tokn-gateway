@@ -1,5 +1,11 @@
 import { useState } from "react";
-import { ArrowUpRight, Database, LoaderCircle, ScanSearch } from "lucide-react";
+import {
+  ArrowUpRight,
+  Database,
+  Image as ImageIcon,
+  LoaderCircle,
+  ScanSearch,
+} from "lucide-react";
 import type {
   DailyActivity,
   RequestPage,
@@ -11,7 +17,7 @@ import { formatBytes } from "../../lib/format";
 import { ActivityCalendar } from "./ActivityCalendar";
 import { activity_day_count } from "./activity-calendar";
 import { VolumeChart } from "./VolumeChart";
-import { errorSample, earlierDay } from "./trends";
+import { errorSample, earlierDay, imageActivity } from "./trends";
 
 const periods = [7, 30, activity_day_count] as const;
 const sample_limit = 100;
@@ -36,6 +42,10 @@ export function RequestHistory({
   const [range, setRange] = useState<(typeof periods)[number]>(7);
   const [day, setDay] = useState(today);
   const attempts = rows?.find((row) => row.day === day)?.requests;
+  const images =
+    rows && range !== activity_day_count
+      ? imageActivity(rows, today, range)
+      : undefined;
   return (
     <section className="request-history" aria-labelledby="history-title">
       <div className="trend-history-body">
@@ -132,6 +142,7 @@ export function RequestHistory({
           </button>
         </div>
       </aside>
+      {images && <ImageActivitySummary images={images} range={range} />}
       <footer className="trend-storage">
         {storage_error && (
           <ErrorMessage
@@ -144,6 +155,76 @@ export function RequestHistory({
           !storage_error && <span role="status">Reading database sizes…</span>
         )}
       </footer>
+    </section>
+  );
+}
+
+function ImageActivitySummary({
+  images,
+  range,
+}: {
+  images: NonNullable<ReturnType<typeof imageActivity>>;
+  range: number;
+}) {
+  const operations = [
+    ["Edit", images.edits],
+    ["Generation", images.generations],
+    ["Variation", images.variations],
+    ["Understanding", images.understanding],
+  ] as const;
+  return (
+    <section className="trend-images" aria-label="Image activity">
+      <div>
+        <h3>
+          <ImageIcon size={16} aria-hidden="true" /> Image requests
+          <span title="All reported tokens for these requests, including conversation context">
+            {images.requests.toLocaleString()}
+            {images.total_tokens != null &&
+              ` · ${images.total_tokens.toLocaleString()} tokens`}
+            {" · "}
+            {range} days
+          </span>
+        </h3>
+        <dl>
+          {operations.map(
+            ([label, count]) =>
+              count > 0 && (
+                <div key={label}>
+                  <dt>{label}</dt>
+                  <dd>{count.toLocaleString()}</dd>
+                </div>
+              ),
+          )}
+        </dl>
+        <p>
+          {images.reports > 0
+            ? `Token breakdown for ${images.reports.toLocaleString()} of ${images.requests.toLocaleString()} requests`
+            : "No image and text token breakdown reported"}
+          {images.recovered > 0 &&
+            ` · ${images.recovered.toLocaleString()} recovered from saved responses`}
+        </p>
+      </div>
+      <table aria-label="Reported tokens for image requests">
+        <thead>
+          <tr>
+            <th scope="col">Tokens</th>
+            <th scope="col">Input</th>
+            <th scope="col">Output</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Image</th>
+            <td>{images.input_image?.toLocaleString() ?? "—"}</td>
+            <td>{images.output_image?.toLocaleString() ?? "—"}</td>
+          </tr>
+          <tr>
+            <th scope="row">Text</th>
+            <td>{images.input_text?.toLocaleString() ?? "—"}</td>
+            <td>{images.output_text?.toLocaleString() ?? "—"}</td>
+          </tr>
+        </tbody>
+      </table>
     </section>
   );
 }
