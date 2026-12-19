@@ -2,6 +2,7 @@ import {
   imageOperation,
   imageOperationLabel,
   isLlmEndpoint,
+  TRANSCRIPTION_PATH,
 } from "../../lib/llm-endpoint";
 import type {
   LiveSnapshot,
@@ -30,6 +31,24 @@ export function liveImageLabel(row: FeedRow) {
   return (row.image_understanding ?? row.recorded?.image_understanding)
     ? "Image understanding"
     : undefined;
+}
+
+export function liveModelLabels(row: FeedRow) {
+  if (row.endpoint === "transcription") {
+    const model = row.model?.trim();
+    const has_model = model && model !== "unknown";
+    return {
+      title: has_model ? model : "Transcription",
+      subtitle: has_model ? "Transcription" : TRANSCRIPTION_PATH,
+      icon: "mic",
+    };
+  }
+  const image = liveImageLabel(row);
+  return {
+    title: row.model || "—",
+    subtitle: image || row.endpoint || "—",
+    icon: image ? "image" : undefined,
+  };
 }
 
 // Older workers may omit both flags. Only borrow metadata from the exact
@@ -208,7 +227,9 @@ export function requestView(
           row.request_id,
           row.model,
           row.endpoint,
-          liveImageLabel(row),
+          row.endpoint === "transcription"
+            ? TRANSCRIPTION_PATH
+            : liveImageLabel(row),
           row.account_id,
           row.provider_id,
           row.status,

@@ -1650,14 +1650,13 @@ class InspectApp extends LitElement {
           </button>
           <select
             aria-label="Request date (UTC)"
-            .value=${this.selected_day ?? ""}
             ?disabled=${days.length === 0}
             @change=${(event: Event) => this.selectDay((event.target as HTMLSelectElement).value)}
           >
             ${
               this.selected_day
                 ? nothing
-                : html`<option value="">
+                : html`<option value="" .selected=${true}>
                     ${this.request_days_loading ? "Finding dates…" : "Choose date"}
                   </option>`
             }
@@ -1665,6 +1664,7 @@ class InspectApp extends LitElement {
               (request_day) => html`
                 <option
                   value=${request_day.day}
+                  .selected=${request_day.day === this.selected_day}
                   ?disabled=${request_day.state !== "available"}
                 >
                   ${request_day.day}${request_day.state === "empty" ? " · empty" : request_day.state === "unavailable" ? " · unavailable" : ""}
@@ -1761,16 +1761,18 @@ class InspectApp extends LitElement {
             <span>URL path</span>
             <select
               class="url-path-filter"
-              .value=${this.url_path}
               ?disabled=${!has_day || this.request_url_paths_loading}
               @change=${(event: Event) => (this.url_path = (event.target as HTMLSelectElement).value)}
             >
-              <option value="">
+              <option value="" .selected=${!this.url_path}>
                 ${this.request_url_paths_loading ? "Loading URL paths…" : "Any URL path"}
               </option>
               ${this.urlPathOptions().map(
                 (option) => html`
-                  <option value=${option.url_path}>
+                  <option
+                    value=${option.url_path}
+                    .selected=${option.url_path === this.url_path}
+                  >
                     ${option.url_path}${option.request_count ? ` · ${option.request_count.toLocaleString()}` : ""}
                   </option>
                 `,

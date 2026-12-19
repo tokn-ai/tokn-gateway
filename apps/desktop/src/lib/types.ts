@@ -438,6 +438,22 @@ export interface RequestFilters {
   errors_only: boolean;
 }
 
+export interface TranscriptionResult {
+  text: string | null;
+}
+
+export type TranscriptionAudio =
+  | { mime_type: "audio/wav" | "audio/mpeg"; data_base64: string }
+  | { mime_type: null; data_base64: null };
+
+export interface TranscriptionActivity {
+  with_text: number;
+  empty: number;
+  unavailable: number;
+  failed: number;
+  latency_ms: number[];
+}
+
 export interface RequestIdentity {
   day: string;
   request_id: string;
@@ -459,7 +475,13 @@ export type InspectQuery =
       query?: string;
     }
   | { kind: "latest_requests"; limit?: number; cursor?: string }
-  | ({ kind: "request" | "request_llm_summary" } & RequestIdentity)
+  | ({
+      kind:
+        | "request"
+        | "request_llm_summary"
+        | "request_transcription"
+        | "request_transcription_audio";
+    } & RequestIdentity)
   | ({ kind: "request_payload"; field: string } & RequestIdentity)
   | ({
       kind: "request_llm_message" | "request_llm_tool_definition";

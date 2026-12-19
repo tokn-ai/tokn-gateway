@@ -1,4 +1,4 @@
-import { requestKey, requestOutcome } from "./format";
+import { recordedModel, requestKey, requestOutcome } from "./format";
 import type { RequestSummary } from "./types";
 
 interface Bucket {
@@ -62,7 +62,7 @@ export function loadedRequestSummary(requests: readonly RequestSummary[]) {
     if (!latest_error && requestOutcome(request).tone === "error") {
       latest_error = request;
     }
-    const key = request.model || null;
+    const key = recordedModel(request.model) ?? null;
     const group = models.get(key);
     if (group) group.count++;
     else models.set(key, { count: 1, latest: request });

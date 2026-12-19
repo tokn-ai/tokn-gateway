@@ -17,21 +17,29 @@ import { formatBytes } from "../../lib/format";
 import { ActivityCalendar } from "./ActivityCalendar";
 import { activity_day_count } from "./activity-calendar";
 import { VolumeChart } from "./VolumeChart";
+import { TranscriptionSummary } from "./TranscriptionSummary";
 import { errorSample, earlierDay, imageActivity } from "./trends";
 
 const periods = [7, 30, activity_day_count] as const;
 const sample_limit = 100;
 
 interface HistoryProps {
+  refresh_id: number;
   rows?: DailyActivity[];
   storage?: StorageSummary;
   storage_error: string;
   today: string;
   error: string;
-  onOpenDay: (day: string, errors_only?: boolean) => void;
+  onOpenDay: (
+    day: string,
+    errors_only?: boolean,
+    query?: string,
+    url_path?: string,
+  ) => void;
 }
 
 export function RequestHistory({
+  refresh_id,
   rows,
   storage,
   storage_error,
@@ -143,6 +151,14 @@ export function RequestHistory({
         </div>
       </aside>
       {images && <ImageActivitySummary images={images} range={range} />}
+      <TranscriptionSummary
+        key={refresh_id}
+        today={today}
+        range={range === activity_day_count ? 0 : range}
+        day={day}
+        onSelect={setDay}
+        onOpen={(value, path) => onOpenDay(value, false, undefined, path)}
+      />
       <footer className="trend-storage">
         {storage_error && (
           <ErrorMessage
@@ -173,7 +189,7 @@ function ImageActivitySummary({
     ["Understanding", images.understanding],
   ] as const;
   return (
-    <section className="trend-images" aria-label="Image activity">
+    <section className="trend-media trend-images" aria-label="Image activity">
       <div>
         <h3>
           <ImageIcon size={16} aria-hidden="true" /> Image requests

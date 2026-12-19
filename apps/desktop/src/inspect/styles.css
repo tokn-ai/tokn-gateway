@@ -918,6 +918,11 @@ session-detail-view {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.request-title svg {
+  vertical-align: -2px;
+  margin-right: 5px;
+  color: var(--accent);
+}
 
 .row-context .status,
 .request-row .status {

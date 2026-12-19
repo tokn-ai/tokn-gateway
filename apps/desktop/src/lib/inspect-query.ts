@@ -53,6 +53,10 @@ export function inspectQuery(locator: string): InspectQuery {
       };
     case "/api/request":
       return { kind: "request", ...identity() };
+    case "/api/request-transcription":
+      return { kind: "request_transcription", ...identity() };
+    case "/api/request-transcription-audio":
+      return { kind: "request_transcription_audio", ...identity() };
     case "/api/request-llm-summary":
       return { kind: "request_llm_summary", ...identity() };
     case "/api/request-payload":

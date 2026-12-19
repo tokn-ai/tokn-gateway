@@ -513,7 +513,7 @@
   gap: 4px;
 }
 
-.trend-images {
+.trend-media {
   grid-column: 1 / -1;
   display: grid;
   gap: 16px;
@@ -524,40 +524,81 @@
   font-variant-numeric: tabular-nums;
   font-size: 13px;
 }
-.trend-images h3,
-.trend-images dl,
-.trend-images dl > div {
+.trend-media h3,
+.trend-media dl,
+.trend-media dl > div {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
   margin: 0;
 }
-.trend-images h3 {
+.trend-media h3 {
   font-size: 14px;
   font-weight: 600;
 }
-.trend-images h3 svg {
+.trend-media h3 svg {
   color: var(--ui-accent);
 }
-.trend-images h3 span,
-.trend-images p,
-.trend-images thead th {
+.trend-media h3 span,
+.trend-media p,
+.trend-media thead th {
   margin: 0;
   color: var(--ui-muted);
   font-size: 12px;
   font-weight: 450;
 }
-.trend-images h3 span {
+.trend-media h3 span {
   margin-left: 4px;
 }
-.trend-images dl {
+.trend-media dl {
   gap: 5px 18px;
   margin: 8px 0 5px;
 }
-.trend-images dd {
+.trend-media dd {
   margin: 0;
   font-weight: 620;
+}
+
+.trend-transcriptions {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 22px;
+}
+.trend-transcriptions .trend-latencies {
+  margin: 0;
+  gap: 18px;
+}
+.trend-latencies > div {
+  flex-direction: column;
+  align-items: start;
+}
+.trend-latencies dt {
+  color: var(--ui-muted);
+  font-size: 12px;
+}
+.trend-latencies dd {
+  font-size: 15px;
+}
+.trend-recordings,
+.trend-incomplete {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.trend-recordings select,
+.trend-recordings button {
+  min-height: 30px;
+  font-size: 12px;
+  padding: 5px 8px;
+}
+.trend-recordings button,
+.trend-incomplete button {
+  color: var(--ui-accent-strong);
+}
+.trend-incomplete button {
+  background: transparent;
+  border: none;
+  padding: 2px;
 }
 .trend-images table {
   border-collapse: collapse;
@@ -779,7 +820,7 @@
   .trend-metrics strong {
     font-size: 20px;
   }
-  .trend-images,
+  .trend-media,
   .trend-storage {
     padding: 10px 16px;
   }
@@ -789,7 +830,7 @@
 }
 @container trends (width < 740px) {
   .request-history,
-  .trend-images {
+  .trend-media {
     grid-template-columns: minmax(0, 1fr);
   }
   .trend-log {

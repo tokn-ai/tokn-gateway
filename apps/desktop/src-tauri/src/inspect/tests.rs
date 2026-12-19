@@ -749,3 +749,53 @@ async fn opening_empty_inspector_does_not_create_databases() {
   }
   assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }
+
+#[tokio::test]
+async fn transcription_queries_require_an_exact_request_and_return_only_the_selected_direction() {
+  let dir = tempfile::tempdir().unwrap();
+  let sessions = dir.path().join("sessions.db");
+  write_request(dir.path(), "2026-07-14", "voice", "session");
+  write_request(dir.path(), "2026-07-14", "other", "session");
+  let db = open_day_db(&dir.path().join("2026-07-14.db")).unwrap();
+  db.execute_batch(
+    r#"UPDATE request_connection SET endpoint = '/backend-api/transcribe' WHERE request_id = 'voice';
+       UPDATE request_downstream SET inbound_resp_body = '{"text":"Good morning","asset_pointer":"ignored"}';
+       UPDATE request_metadata SET model = 'unknown';"#,
+  )
+  .unwrap();
+  drop(db);
+  let audio = b"\xff\xfb\x90\x64";
+  let mut body =
+    b"--test\r\nContent-Disposition: form-data; name=\"file\"; filename=\"clip\"\r\nContent-Type: audio/mpeg\r\n\r\n"
+      .to_vec();
+  body.extend_from_slice(audio);
+  body.resize(body.len() + 413, 0);
+  body.extend_from_slice(b"\r\n--test--\r\n");
+  open_day_db(&dir.path().join("2026-07-14.db")).unwrap().execute(
+    r#"UPDATE request_downstream SET inbound_req_headers = '{"content-type":"multipart/form-data; boundary=test"}', inbound_req_body = ?1"#,
+    [body],
+  ).unwrap();
+
+  for kind in ["request-transcription", "request-transcription-audio"] {
+    for (query, status) in [
+      ("day=2026-02-29&request_id=voice", 400),
+      ("day=2026-07-14&request_id=voice&row_id=2", 404),
+      ("day=2026-07-14&request_id=other", 404),
+      ("day=2026-07-14&request_id=voice&field=inbound_req_body", 400),
+    ] {
+      let reply = get_response(dir.path(), &sessions, &format!("/api/{kind}?{query}")).await;
+      assert_eq!(reply.status(), status);
+    }
+    let url = format!("/api/{kind}?day=2026-07-14&request_id=voice&row_id=1");
+    let reply = get_response(dir.path(), &sessions, &url).await;
+    assert_eq!(reply.status(), 200);
+    let body: serde_json::Value = serde_json::from_str(&reply.body).unwrap();
+    if kind == "request-transcription" {
+      assert_eq!(body, serde_json::json!({"text":"Good morning"}));
+    } else {
+      assert_eq!(body.as_object().unwrap().len(), 2);
+      assert_eq!(body["mime_type"], "audio/mpeg");
+      assert_eq!(body["data_base64"].as_str().unwrap().len(), 556);
+    }
+  }
+}

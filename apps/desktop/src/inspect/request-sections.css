@@ -396,3 +396,48 @@
     grid-column: 2 / -1;
   }
 }
+
+/* Transcriptions */
+transcription-detail {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 18px;
+  color: var(--muted);
+  font-size: var(--font-body);
+}
+transcription-detail h3,
+.transcription-output .transcript-text {
+  color: var(--text);
+}
+.transcription-audio {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel-raised);
+  font-size: var(--font-label);
+}
+.transcription-audio h3,
+transcription-detail [role="status"] {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.transcription-audio audio,
+transcription-detail .inline-error {
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+}
+.transcription-output p {
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.transcript-text {
+  white-space: pre-wrap;
+  font-size: 15px;
+}

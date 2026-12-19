@@ -87,6 +87,15 @@ pub async fn read_daily_activity() -> Result<Vec<tokn_viewer::DailyActivity>, St
 }
 
 #[tauri::command]
+pub async fn read_transcription_activity(day: String) -> Result<tokn_viewer::TranscriptionActivity, String> {
+  blocking(move || {
+    let dir = config::load()?.service().persistence().resolve_paths()?.requests_dir;
+    Ok(tokn_viewer::transcription_activity(&dir, &day)?)
+  })
+  .await
+}
+
+#[tauri::command]
 pub async fn read_storage_summary() -> Result<tokn_viewer::StorageSummary, String> {
   blocking(data::storage_summary).await
 }

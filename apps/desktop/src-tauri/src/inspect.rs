@@ -1,11 +1,11 @@
 //! Desktop-only inspector queries. All reads use the existing read-only viewer APIs.
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tokn_viewer::{
   get_request, get_request_llm_message, get_request_llm_summary, get_request_llm_tool_definition, get_request_payload,
-  get_session_from_db, get_session_node_from_db, get_session_usage, is_valid_request_day, list_latest_requests,
-  list_request_days, list_request_url_paths, list_requests, list_sessions_from_db, DbPaths, RequestCursor,
-  RequestListOptions, RequestPayloadField,
+  get_request_transcription, get_request_transcription_audio, get_session_from_db, get_session_node_from_db,
+  get_session_usage, is_valid_request_day, list_latest_requests, list_request_days, list_request_url_paths,
+  list_requests, list_sessions_from_db, DbPaths, RequestCursor, RequestListOptions, RequestPayloadField,
 };
 
 fn deserialize_row_id<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<i64>, D::Error> {
@@ -170,6 +170,8 @@ pub enum InspectQuery {
   RequestLlmSummary(RequestDetailQuery),
   RequestLlmMessage(RequestLlmItemQuery),
   RequestLlmToolDefinition(RequestLlmItemQuery),
+  RequestTranscription(RequestDetailQuery),
+  RequestTranscriptionAudio(RequestDetailQuery),
   Sessions(LimitQuery),
   Session(SessionDetailQuery),
   SessionUsage(SessionDetailQuery),
@@ -198,9 +200,29 @@ async fn dispatch(paths: DbPaths, query: InspectQuery) -> Result<serde_json::Val
     InspectQuery::RequestUrlPaths(query) => request_url_paths(paths.requests_dir, query).await,
     InspectQuery::Requests(query) => requests(paths.requests_dir, query).await,
     InspectQuery::LatestRequests(query) => latest_requests(paths.requests_dir, query).await,
-    InspectQuery::Request(query) => request_detail(paths.requests_dir, query).await,
+    InspectQuery::Request(query) => request_detail(paths.requests_dir, query, "request", get_request).await,
     InspectQuery::RequestPayload(query) => request_payload(paths.requests_dir, query).await,
-    InspectQuery::RequestLlmSummary(query) => request_llm_summary(paths.requests_dir, query).await,
+    InspectQuery::RequestLlmSummary(query) => {
+      request_detail(
+        paths.requests_dir,
+        query,
+        "request LLM summary",
+        get_request_llm_summary,
+      )
+      .await
+    }
+    InspectQuery::RequestTranscription(query) => {
+      request_detail(paths.requests_dir, query, "transcription", get_request_transcription).await
+    }
+    InspectQuery::RequestTranscriptionAudio(query) => {
+      request_detail(
+        paths.requests_dir,
+        query,
+        "transcription audio",
+        get_request_transcription_audio,
+      )
+      .await
+    }
     InspectQuery::RequestLlmMessage(query) => request_llm_message(paths.requests_dir, query).await,
     InspectQuery::RequestLlmToolDefinition(query) => request_llm_tool_definition(paths.requests_dir, query).await,
     InspectQuery::Sessions(query) => sessions(paths.sessions_db, query).await,
@@ -282,17 +304,23 @@ fn parse_request_cursor(cursor: Option<&str>) -> Result<Option<RequestCursor>, A
     .map_err(|_| ApiError::bad_request("cursor is malformed or unsupported"))
 }
 
-async fn request_detail(requests_dir: PathBuf, query: RequestDetailQuery) -> Result<serde_json::Value, ApiError> {
+type RequestReader<T> = fn(&Path, &str, &str, Option<i64>) -> tokn_viewer::Result<Option<T>>;
+
+async fn request_detail<T: Serialize + 'static>(
+  requests_dir: PathBuf,
+  query: RequestDetailQuery,
+  kind: &'static str,
+  load: RequestReader<T>,
+) -> Result<serde_json::Value, ApiError> {
   validate_request_day(&query.day)?;
-  let day = query.day;
-  let request_id = query.request_id;
-  let row_id = query.row_id;
-  let request = tokio::task::spawn_blocking(move || get_request(&requests_dir, &day, &request_id, row_id))
-    .await
-    .map_err(ApiError::internal)?
-    .map_err(|_| ApiError::unavailable("request day"))?;
-  let request = request.ok_or_else(|| ApiError::not_found("request"))?;
-  json_response(request)
+  tokio::task::spawn_blocking(move || {
+    let detail = load(&requests_dir, &query.day, &query.request_id, query.row_id)
+      .map_err(|_| ApiError::unavailable("request day"))?
+      .ok_or_else(|| ApiError::not_found(kind))?;
+    json_response(detail)
+  })
+  .await
+  .map_err(ApiError::internal)?
 }
 
 async fn request_payload(requests_dir: PathBuf, query: RequestPayloadQuery) -> Result<serde_json::Value, ApiError> {
@@ -311,19 +339,6 @@ async fn request_payload(requests_dir: PathBuf, query: RequestPayloadQuery) -> R
       .map_err(|_| ApiError::unavailable("request day"))?;
   let payload = payload.ok_or_else(|| ApiError::not_found("request payload"))?;
   json_response(payload)
-}
-
-async fn request_llm_summary(requests_dir: PathBuf, query: RequestDetailQuery) -> Result<serde_json::Value, ApiError> {
-  validate_request_day(&query.day)?;
-  let day = query.day;
-  let request_id = query.request_id;
-  let row_id = query.row_id;
-  let summary = tokio::task::spawn_blocking(move || get_request_llm_summary(&requests_dir, &day, &request_id, row_id))
-    .await
-    .map_err(ApiError::internal)?
-    .map_err(|_| ApiError::unavailable("request day"))?;
-  let summary = summary.ok_or_else(|| ApiError::not_found("request LLM summary"))?;
-  json_response(summary)
 }
 
 async fn request_llm_message(requests_dir: PathBuf, query: RequestLlmItemQuery) -> Result<serde_json::Value, ApiError> {

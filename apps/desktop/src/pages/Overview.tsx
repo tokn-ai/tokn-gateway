@@ -25,7 +25,12 @@ const model_preview_count = 5;
 export function Overview({
   onOpenDay,
 }: {
-  onOpenDay: (day: string, errors_only?: boolean, query?: string) => void;
+  onOpenDay: (
+    day: string,
+    errors_only?: boolean,
+    query?: string,
+    url_path?: string,
+  ) => void;
 }) {
   const activity = useResource(api.dailyActivity);
   const storage = useResource(api.storageSummary);
@@ -35,6 +40,7 @@ export function Overview({
     new Date().toISOString().slice(0, 10),
   );
   const [search_previous, setSearchPrevious] = useState(false);
+  const [refresh_id, setRefreshId] = useState(0);
   const search_day = search_previous ? earlierDay(today, 1) : today;
   const refreshing = activity.loading || storage.loading || usage.loading;
   const { totals, models } = summarizeUsage(usage.data ?? []);
@@ -53,6 +59,7 @@ export function Overview({
           type="button"
           onClick={() => {
             setToday(new Date().toISOString().slice(0, 10));
+            setRefreshId((value) => value + 1);
             void activity.refresh();
             void storage.refresh();
             void usage.refresh();
@@ -69,6 +76,7 @@ export function Overview({
       </header>
       <RequestHistory
         key={today}
+        refresh_id={refresh_id}
         today={today}
         rows={activity.data}
         error={activity.error}

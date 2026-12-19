@@ -55,6 +55,7 @@ function openHistory(
   request?: Pick<RequestSummary, "request_id" | "row_id">,
   errors_only = false,
   query?: string,
+  url_path?: string,
 ) {
   const url = new URL(window.location.href);
   const timezone = url.searchParams.get("timezone");
@@ -62,6 +63,7 @@ function openHistory(
   if (timezone) url.searchParams.set("timezone", timezone);
   if (errors_only) url.searchParams.set("errors_only", "true");
   if (query) url.searchParams.set("query", query);
+  if (url_path) url.searchParams.set("url_path", url_path);
   if (request) {
     url.searchParams.set("request_id", request.request_id);
     url.searchParams.set("row_id", request.row_id);
@@ -304,8 +306,8 @@ export function AppShell() {
               <div className="page-view" hidden={space !== "overview"}>
                 <div className="page-content">
                   <Overview
-                    onOpenDay={(day, errors_only = false, query?: string) => {
-                      openHistory(day, undefined, errors_only, query);
+                    onOpenDay={(day, errors_only = false, query, url_path) => {
+                      openHistory(day, undefined, errors_only, query, url_path);
                       navigate("inspect");
                       document.getElementById("page-content")?.focus();
                     }}

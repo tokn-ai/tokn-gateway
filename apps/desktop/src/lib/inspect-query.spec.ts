@@ -19,6 +19,24 @@ assert.equal(
   inspectQuery("/api/requests?limit=100&errors_only=true").kind,
   "requests",
 );
+for (const [route, kind] of [
+  ["request-transcription", "request_transcription"],
+  ["request-transcription-audio", "request_transcription_audio"],
+]) {
+  assert.deepEqual(
+    inspectQuery(
+      `/api/${route}?day=2026-01-02&request_id=a%2Fb&row_id=9223372036854775807`,
+    ),
+    {
+      kind,
+      day: "2026-01-02",
+      request_id: "a/b",
+      row_id: "9223372036854775807",
+    },
+  );
+  assert.throws(() => inspectQuery(`/api/${route}?request_id=a`));
+  assert.throws(() => inspectQuery(`/api/${route}?day=2026-01-02`));
+}
 for (const locator of [
   "https://example.com/api/info",
   "//example.com/api/info",

@@ -4,6 +4,7 @@ import type {
   ImageActivity,
   RequestPage,
   StorageSummary,
+  TranscriptionActivity,
 } from "../../lib/types";
 
 export function earlierDay(day: string, count: number) {
@@ -111,5 +112,30 @@ export function errorSample({ requests, next_cursor }: RequestPage) {
     errors: errors.length,
     http_429: limited.length,
     partial: next_cursor !== null,
+  };
+}
+
+export function transcriptionTotals(rows: TranscriptionActivity[]) {
+  const timings = rows.flatMap((row) => row.latency_ms).sort((a, b) => a - b);
+  const sum = (key: "with_text" | "empty" | "unavailable" | "failed") =>
+    rows.reduce((total, row) => total + row[key], 0);
+  const with_text = sum("with_text");
+  const empty = sum("empty");
+  const unavailable = sum("unavailable");
+  const failed = sum("failed");
+  const middle = Math.floor(timings.length / 2);
+  const median_ms = !timings.length
+    ? undefined
+    : timings.length % 2
+      ? timings[middle]
+      : (timings[middle - 1] + timings[middle]) / 2;
+  return {
+    requests: with_text + empty + unavailable + failed,
+    with_text,
+    empty,
+    unavailable,
+    failed,
+    median_ms,
+    p95_ms: timings[Math.ceil(timings.length * 0.95) - 1],
   };
 }

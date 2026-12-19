@@ -9,7 +9,7 @@ import {
   PanelRightClose,
   UsersRound,
 } from "lucide-react";
-import { requestOutcome } from "../../inspect/format";
+import { recordedModel, requestOutcome } from "../../inspect/format";
 import { routingSummary } from "../../inspect/routing-summary";
 import type { RequestDetail, RequestSummary } from "../../lib/types";
 import type { AccountDirectory } from "../../pages/Accounts";
@@ -71,7 +71,7 @@ export function RequestContext(props: ContextProps) {
               <Cpu size={15} />
               <div>
                 <span>Model</span>
-                <strong>{model || "Not recorded"}</strong>
+                <strong>{recordedModel(model) ?? "Not recorded"}</strong>
               </div>
             </li>
             <li>

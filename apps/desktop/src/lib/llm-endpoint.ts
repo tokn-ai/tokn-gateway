@@ -9,6 +9,17 @@ const imageOperations = {
 export type ImageOperation = keyof typeof imageOperations;
 const imageKeys = Object.keys(imageOperations) as ImageOperation[];
 
+export const TRANSCRIPTION_PATH = "/backend-api/transcribe";
+
+// A Codex audio upload has no model. Keep the same exact path check as
+// tokn_core::endpoint::is_transcription, including on absolute request URLs.
+export function isTranscription(value: string | null | undefined): boolean {
+  if (!value) return false;
+  if (value === "transcription") return true;
+  const target = value.split(/[?#]/, 1)[0];
+  return target.replace(/^https?:\/\/[^/]+/i, "") === TRANSCRIPTION_PATH;
+}
+
 export function imageOperationLabel(operation: ImageOperation): string {
   return imageOperations[operation].label;
 }
@@ -40,6 +51,7 @@ const operations = new Set([
   "messages",
   "responses",
   "responses_compact",
+  "transcription",
   ...imageKeys,
 ]);
 

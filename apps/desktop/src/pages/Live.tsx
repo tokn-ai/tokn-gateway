@@ -9,6 +9,7 @@ import {
   Clock3,
   ImageIcon,
   Layers3,
+  Mic,
   Pause,
   Play,
   Search,
@@ -22,7 +23,7 @@ import { useGateway } from "../lib/gateway";
 import type { RecordedRequest } from "../lib/types";
 import {
   RECENT_WINDOW_MINUTES,
-  liveImageLabel,
+  liveModelLabels,
   modelIndicators,
   requestFeed,
   requestView,
@@ -291,7 +292,7 @@ export function Live({ active, onOpen, onGateway }: LiveProps) {
       <div className="live-table">
         <div className="live-columns live-labels">
           <span>Started</span>
-          <span>Model</span>
+          <span>Model / operation</span>
           <span>Provider</span>
           <span>Status</span>
           <span>Elapsed</span>
@@ -426,7 +427,7 @@ function TrafficRow({
 }) {
   const { recorded, tone, speed } = row;
   const { compaction, fast } = modelIndicators(row);
-  const image_label = liveImageLabel(row);
+  const { title, subtitle, icon } = liveModelLabels(row);
   const date = new Date(row.started_at_ms);
   const valid_date = Number.isFinite(date.getTime());
   const today = new Date().toDateString() === date.toDateString();
@@ -444,12 +445,16 @@ function TrafficRow({
             : calendar.format(date)}
         </small>
       </span>
-      <span title={row.model ?? undefined}>
+      <span title={title}>
         <span className="live-model">
-          <strong>{row.model || "—"}</strong>
-          {image_label && (
-            <span className="live-image" title={image_label} aria-hidden="true">
-              <ImageIcon size={15} />
+          <strong>{title}</strong>
+          {icon && (
+            <span
+              className="live-media"
+              title={icon === "mic" ? "Transcription" : subtitle}
+              aria-hidden="true"
+            >
+              {icon === "mic" ? <Mic size={15} /> : <ImageIcon size={15} />}
             </span>
           )}
           {compaction && (
@@ -468,7 +473,7 @@ function TrafficRow({
             </span>
           )}
         </span>
-        <small>{image_label || row.endpoint || "—"}</small>
+        <small>{subtitle}</small>
       </span>
       <span
         title={[row.provider_id, row.account_id].filter(Boolean).join(" · ")}

@@ -48,6 +48,9 @@ Turn it off to include other HTTP traffic. Live remembers the choice on this
 device. Chat completions, messages, responses, routed compaction calls and
 routed `/images/edits`, `/images/generations` and `/images/variations` requests
 qualify even when they fail. A model name alone does not qualify a request.
+Codex calls to `/backend-api/transcribe` also appear with **LLM only**
+enabled. Look for the microphone or search for **Transcription**. The
+operation is identifiable even when the gateway has no model or token data.
 When workers report only an aggregate count, Live shows a dash for the
 unknown LLM count. Turn off **LLM only** to see the gateway total.
 
@@ -101,6 +104,13 @@ request in the session tree when available.
 - **Tools** lists the tool definitions sent with a model request. Expand
   one to read its description, parameter types, required fields and original
   definition. For a namespace, open the group and select a tool inside it.
+- **Transcription** shows the text returned by `/backend-api/transcribe`.
+  **Empty transcript** means the response contained a blank text field.
+  **Transcript unavailable** means the field could not be read from the
+  capture. Choose **Load audio** to play a saved WAV or MP3 upload and
+  see its format, size and duration. This reads the local multipart capture
+  on demand, up to 10 MiB. It never fetches a remote audio reference.
+  Leaving the request or switching pages stops playback.
   Other HTTP requests have an **Overview** in place of Conversation and Tools.
 - **Payloads** follows the client request to the provider and back. Open
   individual headers or bodies to load them. For a failure, the shortcut in
@@ -152,6 +162,14 @@ To investigate a routing decision or a failure, use the request context.
   counts without writing to either database. Older conversations appear in
   this breakdown only if they have image metadata. Open an individual
   conversation in Investigate to see any captured images.
+
+  **Transcriptions** counts completed Codex transcription requests over
+  7 or 30 days. Select a UTC date and choose **Investigate** to open just
+  that day's transcriptions. Median and P95 measure request latency. Trends
+  reads the request history one day at a time, including archived responses,
+  and distinguishes returned text, empty text, missing results and failures.
+  It leaves model usage and token totals unchanged. Use **Refresh** to
+  include newly completed requests.
 
 ## Manage the gateway
 

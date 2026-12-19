@@ -4,10 +4,48 @@ import {
   earlierDay,
   errorSample,
   imageActivity,
+  transcriptionTotals,
 } from "./trends";
 import type { RequestSummary, StorageSummary } from "../../lib/types";
 
 const today = "2024-03-02";
+const speech = {
+  with_text: 2,
+  empty: 1,
+  failed: 1,
+  unavailable: 0,
+  latency_ms: [400, 0, 20, 12],
+};
+assert.deepEqual(
+  transcriptionTotals([
+    speech,
+    {
+      with_text: 0,
+      empty: 1,
+      failed: 0,
+      unavailable: 1,
+      latency_ms: [33, 1500],
+    },
+  ]),
+  {
+    requests: 6,
+    with_text: 2,
+    empty: 2,
+    unavailable: 1,
+    failed: 1,
+    median_ms: 26.5,
+    p95_ms: 1500,
+  },
+);
+assert.deepEqual(speech.latency_ms, [400, 0, 20, 12]);
+assert.equal(transcriptionTotals([]).median_ms, undefined);
+assert.equal(transcriptionTotals([]).p95_ms, undefined);
+assert.equal(
+  transcriptionTotals([
+    { ...speech, latency_ms: Array.from({ length: 20 }, (_, i) => i + 1) },
+  ]).p95_ms,
+  19,
+);
 const rows = Array.from({ length: 31 }, (_, offset) => ({
   day: earlierDay(today, offset),
   requests: offset === 0 ? 8_000 : 3,
