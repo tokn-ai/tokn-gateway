@@ -1,19 +1,31 @@
 import type { StorageSummary, TranscriptionActivity } from "../../lib/types";
 import { earlierDay, transcriptionTotals, type TrendRange } from "./trends";
 
+export interface TranscriptionDays {
+  report: string[];
+  calendar: string[];
+}
+
 export function transcriptionDays(
   today: string,
   range: TrendRange,
   storage: StorageSummary | undefined,
   storage_error: string,
-) {
+): TranscriptionDays | undefined {
   // Wait for the file list before probing individual days. If listing fails,
   // the single-day command can still open live and archived request files.
   if (!storage && !storage_error) return;
   const dates = storage && new Set(storage.days.map(({ day }) => day));
-  return Array.from({ length: range }, (_, i) => earlierDay(today, i)).filter(
-    (day) => !dates || dates.has(day),
-  );
+  const length = Math.max(range, new Date(today).getUTCDate());
+  const calendar = Array.from({ length }, (_, i) =>
+    earlierDay(today, i),
+  ).filter((day) => !dates || dates.has(day));
+  const start = earlierDay(today, range - 1);
+  return {
+    report:
+      length === range ? calendar : calendar.filter((day) => day >= start),
+    calendar,
+  };
 }
 
 export type TranscriptionResults = Record<string, TranscriptionActivity | null>;

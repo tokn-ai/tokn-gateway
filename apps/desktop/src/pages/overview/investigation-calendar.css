@@ -127,3 +127,8 @@
   color: var(--ui-text);
   font-weight: 600;
 }
+.calendar-details button {
+  width: fit-content;
+  min-height: 20px;
+  color: var(--ui-accent-strong);
+}

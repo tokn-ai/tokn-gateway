@@ -6,6 +6,22 @@ export interface InvestigationPeriod {
   selected: string;
   saved_days?: ReadonlySet<string>;
   loaded_days: ReadonlySet<string>;
+  onPickerChange?: (open: boolean) => void;
+  pending?: boolean;
+  retry?: () => void;
+}
+
+export function calendarStart(first: string, today: string) {
+  const start = month(today) + "-01";
+  return first < start ? first : start;
+}
+
+export function initialCalendarDay(
+  dates: string[],
+  { selected, end }: InvestigationPeriod,
+) {
+  const current = dates.filter((day) => month(day) === month(end));
+  return current.includes(selected) ? selected : (current.at(-1) ?? end);
 }
 
 // Usage can outlive the request log. Only offer days with matching activity

@@ -4,35 +4,50 @@ import type { TrendDay } from "../../lib/types";
 import { trendBatches, type TrendRange } from "./trends";
 
 type Batch = { rows: TrendDay[] } | { error: string };
+type Results = Record<string, Batch>;
+
+function batchState(
+  batches: ReturnType<typeof trendBatches>,
+  results: Results,
+) {
+  const rows: TrendDay[] = [];
+  for (const batch of batches) {
+    const result = results[batch.end_day];
+    if (!result) return { rows, pending: batch };
+    if ("error" in result)
+      return { rows, failed: batch.end_day, error: result.error };
+    if (!result.rows.length) return { rows, missing: true };
+    rows.push(...result.rows);
+  }
+  return { rows };
+}
 
 export function useTrendData(
   today: string,
   range: TrendRange,
   active: boolean,
 ) {
-  const [results, setResults] = useState<Record<string, Batch>>({});
+  const [results, setResults] = useState<Results>({});
+  const [picker_open, setPickerOpen] = useState(false);
   const reading = useRef(false);
-  const batches = useMemo(() => trendBatches(today, range), [today, range]);
-  const rows = useMemo(
-    () =>
-      batches.flatMap(({ end_day }) => {
-        const batch = results[end_day];
-        return batch && "rows" in batch ? batch.rows : [];
-      }),
-    [batches, results],
-  );
-  const pending = batches.find(({ end_day }) => !results[end_day]);
-  const failed = batches.find(
-    ({ end_day }) => results[end_day] && "error" in results[end_day],
-  );
-  const failure = failed && results[failed.end_day];
-  const missing = batches.some(({ end_day }) => {
-    const batch = results[end_day];
-    return batch && "rows" in batch && !batch.rows.length;
-  });
+  const { report, extra } = useMemo(() => {
+    const batches = trendBatches(today, range);
+    const older = trendBatches(today, range, true).slice(batches.length);
+    return {
+      report: batchState(batches, results),
+      extra: batchState(older, results),
+    };
+  }, [today, range, results]);
 
+  // Read earlier dates this month only when investigating. Keep their
+  // progress and failures separate from the selected report.
+  const pending =
+    report.pending ??
+    (picker_open && !report.missing && !report.failed
+      ? extra.pending
+      : undefined);
   useEffect(() => {
-    if (!active || reading.current || missing || failed || !pending) return;
+    if (!active || reading.current || !pending) return;
     reading.current = true;
     const { end_day, days } = pending;
     void api
@@ -45,22 +60,27 @@ export function useTrendData(
         reading.current = false;
         setResults((previous) => ({ ...previous, [end_day]: batch }));
       });
-  }, [active, failed, missing, pending]);
+  }, [active, pending]);
 
   function retry() {
+    const failed = report.failed ?? extra.failed;
     if (!failed) return;
     setResults((current) => {
       const next = { ...current };
-      delete next[failed.end_day];
+      delete next[failed];
       return next;
     });
   }
 
   return {
-    rows,
-    missing,
+    rows: report.rows,
+    missing: report.missing,
     retry,
-    error: failure && "error" in failure ? failure.error : "",
-    loading: Boolean(pending && !failed && !missing),
+    error: report.error ?? "",
+    loading: Boolean(report.pending),
+    calendar_only: extra.rows,
+    onPickerChange: setPickerOpen,
+    calendar_pending: Boolean(pending),
+    calendar_retry: report.failed || extra.failed ? retry : undefined,
   };
 }

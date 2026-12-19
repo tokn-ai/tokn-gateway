@@ -45,43 +45,36 @@ export function ImageSummary({
         </span>
       </header>
       {images ? (
-        <>
-          <ImageTokens images={images} />
-          <div className="trend-media-actions">
-            <span title="All reported tokens for image requests, including conversation context">
-              {images.total_tokens?.toLocaleString() ?? "—"} tokens
-            </span>
-            <InvestigateButton
-              label="Image requests"
-              period={period}
-              matches={days}
-              describe={({
-                edits,
-                generations,
-                variations,
-                understanding,
-              }) => ({
-                requests: edits + generations + variations + understanding,
-                detail: [
-                  edits && `${edits} ${edits === 1 ? "edit" : "edits"}`,
-                  generations &&
-                    `${generations} ${generations === 1 ? "generation" : "generations"}`,
-                  variations &&
-                    `${variations} ${variations === 1 ? "variation" : "variations"}`,
-                  understanding && `${understanding} understanding`,
-                ]
-                  .filter(Boolean)
-                  .join(" · "),
-              })}
-              onOpen={(day) => onOpenDay(day, { images_only: true })}
-            />
-          </div>
-        </>
+        <ImageTokens images={images} />
       ) : (
         <p className="trend-empty">
           {status || "No image requests in this period."}
         </p>
       )}
+      <div className="trend-media-actions">
+        <span title="All reported tokens for image requests, including conversation context">
+          {images && `${images.total_tokens?.toLocaleString() ?? "—"} tokens`}
+        </span>
+        <InvestigateButton
+          label="Image requests"
+          period={period}
+          matches={days}
+          describe={({ edits, generations, variations, understanding }) => ({
+            requests: edits + generations + variations + understanding,
+            detail: [
+              edits && `${edits} ${edits === 1 ? "edit" : "edits"}`,
+              generations &&
+                `${generations} ${generations === 1 ? "generation" : "generations"}`,
+              variations &&
+                `${variations} ${variations === 1 ? "variation" : "variations"}`,
+              understanding && `${understanding} understanding`,
+            ]
+              .filter(Boolean)
+              .join(" · "),
+          })}
+          onOpen={(day) => onOpenDay(day, { images_only: true })}
+        />
+      </div>
     </section>
   );
 }

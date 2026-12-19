@@ -24,20 +24,30 @@ export function dayInPeriod(day: string, today: string, range: TrendRange) {
   return day <= today && day >= earlierDay(today, range - 1) ? day : today;
 }
 
-// Range boundaries are also batch boundaries, so a smaller period can reuse
-// the completed reads without ever including data from an older date.
-export function trendBatches(today: string, range: TrendRange) {
+// Split at each selectable range and the first UTC day of the month. This
+// keeps the same end_day cache key from ever referring to two batch sizes.
+export function trendBatches(
+  today: string,
+  range: TrendRange,
+  include_month = false,
+) {
+  const month_days = Number(today.slice(-2));
+  const length = include_month ? Math.max(month_days, range) : range;
   const batches = [];
-  for (let offset = 0; offset < range;) {
-    const end =
-      offset === 0 ? 7 : offset === 7 ? 30 : Math.min(range, offset + 30);
+  for (let offset = 0; offset < length;) {
+    const boundary = offset === 0 ? 7 : offset < 30 ? 30 : offset + 30;
+    const end = Math.min(
+      length,
+      boundary,
+      month_days > Math.max(7, offset) ? month_days : length,
+    );
     batches.push({ end_day: earlierDay(today, offset), days: end - offset });
     offset = end;
   }
   return batches;
 }
 
-export function modelUsage(rows: TrendDay[]) {
+export function modelUsage(rows: TrendDay[], calendar_only: TrendDay[] = []) {
   const models = new Map<
     string,
     TrendModel & { days: Map<string, TrendModel> }
@@ -68,6 +78,10 @@ export function modelUsage(rows: TrendDay[]) {
       }
       current.days.set(day, model);
     }
+  }
+  // Earlier dates can be investigated without changing rankings or totals.
+  for (const { day, models: daily } of calendar_only) {
+    for (const model of daily) models.get(model.model)?.days.set(day, model);
   }
   return [...models.values()].sort(
     (left, right) =>

@@ -7,6 +7,7 @@ import { useResource } from "../lib/useResource";
 import { RequestHistory } from "./overview/RequestHistory";
 import { ImageSummary } from "./overview/ImageSummary";
 import { ModelUsage } from "./overview/ModelUsage";
+import { calendarStart } from "./overview/investigation-calendar";
 import { TranscriptionSummary } from "./overview/TranscriptionSummary";
 import {
   activityPeriod,
@@ -127,22 +128,35 @@ function Report({
   onSelect: (day: string) => void;
 }) {
   const storage = useResource(api.storageSummary);
-  const { rows, error, loading, missing, retry } = useTrendData(
-    today,
-    range,
-    active,
-  );
+  const {
+    rows,
+    error,
+    loading,
+    missing,
+    retry,
+    calendar_only,
+    onPickerChange,
+    calendar_pending,
+    calendar_retry,
+  } = useTrendData(today, range, active);
   const period = useMemo(
     () => activityPeriod(rows, storage.data, today, range),
     [rows, storage.data, today, range],
   );
+  const calendar_rows = useMemo(
+    () => rows.concat(calendar_only),
+    [rows, calendar_only],
+  );
   const investigation = {
-    start: period.days[0].day,
+    start: calendarStart(period.days[0].day, today),
     end: today,
     selected: day,
     saved_days:
       storage.data && new Set(storage.data.days.map((entry) => entry.day)),
-    loaded_days: new Set(rows.map((entry) => entry.day)),
+    loaded_days: new Set(calendar_rows.map((entry) => entry.day)),
+    onPickerChange,
+    pending: calendar_pending,
+    retry: calendar_retry,
   };
   const status = loading
     ? `Loaded ${rows.length} of ${range} days`
@@ -166,7 +180,7 @@ function Report({
       />
       <div className="trend-media">
         <ImageSummary
-          rows={rows}
+          rows={calendar_rows}
           today={today}
           range={range}
           status={status}
@@ -185,6 +199,7 @@ function Report({
       </div>
       <ModelUsage
         rows={rows}
+        calendar_only={calendar_only}
         period={investigation}
         onOpenDay={onOpenDay}
         totals={period.totals}

@@ -6,6 +6,7 @@ import {
   adjacentMonthDay,
   availableDates,
   calendarKeyDay,
+  initialCalendarDay,
   monthDays,
   type InvestigationPeriod,
 } from "./investigation-calendar";
@@ -24,9 +25,17 @@ export function InvestigateButton<T>(props: Props<T>) {
   const [open, setOpen] = useState(false);
   const { label, period, matches } = props;
   const dates = availableDates(period, matches);
-  const disabled = !dates.length;
+  const unchecked =
+    period.saved_days &&
+    [...period.saved_days].some(
+      (day) =>
+        day >= period.start &&
+        day <= period.end &&
+        !period.loaded_days.has(day),
+    );
+  const disabled = !dates.length && !unchecked && !period.retry;
   const reason = period.saved_days
-    ? "No saved request logs for these dates"
+    ? "No matching saved requests"
     : "Request dates unavailable";
   return (
     <>
@@ -43,19 +52,22 @@ export function InvestigateButton<T>(props: Props<T>) {
           // WebKit doesn't focus buttons on mouse clicks. Give the dialog
           // a reliable focus target to return to on Escape.
           event.currentTarget.focus({ preventScroll: true });
+          period.onPickerChange?.(true);
           setOpen(true);
         }}
       >
         <CalendarDays size={14} aria-hidden="true" /> Investigate
       </button>
       {open &&
-        !disabled &&
         createPortal(
           <Calendar
             {...props}
             dates={dates}
             trigger={trigger}
-            onClose={() => setOpen(false)}
+            onClose={() => {
+              period.onPickerChange?.(false);
+              setOpen(false);
+            }}
           />,
           document.body,
         )}
@@ -96,14 +108,18 @@ function Calendar<T>({
   trigger: RefObject<HTMLButtonElement | null>;
   onClose: () => void;
 }) {
-  const [cursor, setCursor] = useState(() =>
-    dates.includes(period.selected) ? period.selected : dates[dates.length - 1],
-  );
+  // Follow arriving results until the user navigates. A chart selection in
+  // an older month should never move the picker away from the current month.
+  const [chosen, setCursor] = useState<string>();
+  const cursor = chosen ?? initialCalendarDay(dates, period);
+  const has_cursor = dates.includes(cursor);
   const [hover, setHover] = useState<string>();
   const focused = useRef<HTMLButtonElement>(null);
   const grid = useRef<HTMLDivElement>(null);
   const previous = adjacentMonthDay(dates, cursor, -1);
-  const next = adjacentMonthDay(dates, cursor, 1);
+  const next =
+    adjacentMonthDay(dates, cursor, 1) ??
+    (cursor.slice(0, 7) < period.end.slice(0, 7) ? period.end : undefined);
 
   // Anchor the native modal to the button even when a table row is near a
   // window edge. The modal handles focus restoration, outside clicks and Esc.
@@ -134,8 +150,8 @@ function Calendar<T>({
   }, [trigger]);
 
   useLayoutEffect(() => {
-    focused.current?.focus({ preventScroll: true });
-  }, [cursor]);
+    if (has_cursor) focused.current?.focus({ preventScroll: true });
+  }, [cursor, has_cursor]);
 
   function move(day: string) {
     setHover(undefined);
@@ -152,16 +168,32 @@ function Calendar<T>({
       };
     }
     const detail =
-      day < period.start || day > period.end
-        ? "Outside the selected period"
-        : !period.saved_days?.has(day)
-          ? "No saved request log"
-          : !period.loaded_days.has(day)
-            ? "Daily details unavailable"
-            : "No matching requests";
+      day > period.end
+        ? "Future date"
+        : day < period.start
+          ? "Outside the reporting period"
+          : !period.saved_days?.has(day)
+            ? "No saved request log"
+            : !period.loaded_days.has(day)
+              ? period.pending
+                ? "Checking saved requests…"
+                : "Daily details unavailable"
+              : "No matching requests";
     return { headline: date, detail };
   }
-  const preview = info(hover ?? cursor);
+  const preview =
+    hover || has_cursor
+      ? info(hover ?? cursor)
+      : {
+          headline: period.pending
+            ? "Checking saved requests…"
+            : period.retry
+              ? "Some dates are unavailable"
+              : "No matching requests this month",
+          detail: previous
+            ? "Use the previous month to see earlier dates."
+            : "",
+        };
   return (
     <Modal
       title={label}
@@ -242,6 +274,14 @@ function Calendar<T>({
       <div className="calendar-details">
         <strong>{preview.headline}</strong>
         <span>{preview.detail}</span>
+        {period.pending && (hover || has_cursor) && (
+          <span role="status">Checking more dates…</span>
+        )}
+        {period.retry && !period.pending && (
+          <button type="button" onClick={period.retry}>
+            Retry unavailable dates
+          </button>
+        )}
       </div>
     </Modal>
   );

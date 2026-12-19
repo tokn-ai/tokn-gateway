@@ -16,14 +16,16 @@ const storage: StorageSummary = {
     archive_bytes: offset ? 1 : 0,
   })),
 };
-assert.deepEqual(transcriptionDays(today, 7, storage, ""), [today, prior(6)]);
-assert.deepEqual(transcriptionDays(today, 30, storage, ""), [
+const crossover = transcriptionDays(today, 7, storage, "");
+assert.deepEqual(crossover?.report, [today, prior(6)]);
+assert.deepEqual(crossover?.calendar, crossover?.report);
+assert.deepEqual(transcriptionDays(today, 30, storage, "")?.report, [
   today,
   prior(6),
   prior(7),
   prior(29),
 ]);
-assert.deepEqual(transcriptionDays(today, 365, storage, ""), [
+assert.deepEqual(transcriptionDays(today, 365, storage, "")?.report, [
   today,
   prior(6),
   prior(7),
@@ -31,13 +33,13 @@ assert.deepEqual(transcriptionDays(today, 365, storage, ""), [
   prior(30),
   prior(364),
 ]);
-assert.deepEqual(
-  transcriptionDays(today, 365, { ...storage, days: [] }, ""),
-  [],
-);
+assert.deepEqual(transcriptionDays(today, 365, { ...storage, days: [] }, ""), {
+  report: [],
+  calendar: [],
+});
 assert.equal(transcriptionDays(today, 365, undefined, ""), undefined);
 assert.deepEqual(
-  transcriptionDays(today, 7, undefined, "Unavailable"),
+  transcriptionDays(today, 7, undefined, "Unavailable")?.report,
   [0, 1, 2, 3, 4, 5, 6].map(prior),
 );
 
@@ -68,4 +70,57 @@ assert.deepEqual(longer.errors, [prior(2), prior(8)]);
 assert.deepEqual([...longer.recordings.keys()], [today, prior(6), prior(7)]);
 assert.equal(longer.totals.requests, 3);
 assert.equal(longer.totals.median_ms, 100);
+
+// An empty report can still open recordings earlier in the same UTC month.
+const december = transcriptionDays(
+  "2026-12-19",
+  7,
+  {
+    ...storage,
+    days: [
+      "2026-11-30",
+      "2026-12-01",
+      "2026-12-12",
+      "2026-12-13",
+      "2026-12-20",
+    ].map((day) => ({
+      day,
+      request_bytes: 0,
+      archive_bytes: 1,
+    })),
+  },
+  "",
+);
+assert.deepEqual(december?.report, ["2026-12-13"]);
+assert.deepEqual(december?.calendar, [
+  "2026-12-13",
+  "2026-12-12",
+  "2026-12-01",
+]);
+const cached = {
+  "2026-12-13": idle,
+  "2026-12-12": { ...idle, with_text: 2, latency_ms: [100, 200] },
+  "2026-12-01": null,
+};
+assert.ok(december);
+const summary = transcriptionPeriod(december.report, cached);
+const picker = transcriptionPeriod(december.calendar, cached);
+assert.equal(summary.checked, 1);
+assert.equal(summary.totals.requests, 0);
+assert.equal(summary.totals.median_ms, undefined);
+assert.deepEqual(summary.errors, []);
+assert.equal(summary.recordings.size, 0);
+assert.equal(picker.checked, 3);
+assert.deepEqual([...picker.recordings.keys()], ["2026-12-12"]);
+assert.deepEqual(picker.errors, ["2026-12-01"]);
+
+// On listing failure we can still probe individual logs. A 30-day window on
+// the 31st excludes the first day of the month from summary totals only.
+const march = transcriptionDays("2024-03-31", 30, undefined, "Unavailable");
+assert.equal(march?.report.at(-1), "2024-03-02");
+assert.equal(march?.calendar.at(-1), "2024-03-01");
+const leap = transcriptionDays("2024-02-29", 7, undefined, "Unavailable");
+assert.equal(leap?.report.length, 7);
+assert.equal(leap?.calendar.length, 29);
+assert.equal(leap?.calendar.at(-1), "2024-02-01");
 console.log("Transcription period tests passed");

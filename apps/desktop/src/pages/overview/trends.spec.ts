@@ -26,6 +26,28 @@ for (const range of [7, 30, 365] as const) {
 }
 assert.deepEqual(trendBatches(today, 365).slice(0, 2), trendBatches(today, 30));
 assert.deepEqual(trendBatches(today, 30).slice(0, 1), trendBatches(today, 7));
+// A month read can be followed by any range switch without reusing a
+// cache entry for a different interval, including on the 31st.
+for (const end of ["2024-01-02", "2024-02-29", "2026-12-19", "2026-12-31"]) {
+  const all = trendBatches(end, 365);
+  for (const range of [7, 30, 365] as const) {
+    const report = trendBatches(end, range);
+    const picker = trendBatches(end, range, true);
+    assert.deepEqual(picker.slice(0, report.length), report);
+    assert.deepEqual(all.slice(0, picker.length), picker);
+    assert.equal(
+      report.reduce((sum, b) => sum + b.days, 0),
+      range,
+    );
+    const length = Math.max(range, Number(end.slice(-2)));
+    assert.deepEqual(
+      picker.flatMap(({ end_day, days }) =>
+        Array.from({ length: days }, (_, i) => earlierDay(end_day, i)),
+      ),
+      Array.from({ length }, (_, i) => earlierDay(end, i)),
+    );
+  }
+}
 const speech = {
   with_text: 2,
   empty: 1,
@@ -225,6 +247,11 @@ assert.deepEqual(modelUsage(history), [
   },
 ]);
 assert.equal(modelUsage(history)[0].days.get(today)?.requests, 4);
+const report_models = modelUsage(history.slice(2), history.slice(0, 2));
+assert.equal(report_models.length, 1);
+assert.equal(report_models[0].requests, 4);
+assert.equal(report_models[0].total_tokens, 50);
+assert.equal(report_models[0].days.get(rows[2].day)?.requests, 3);
 assert.deepEqual(model.providers, ["one"]);
 assert.equal(model.total_tokens, null);
 

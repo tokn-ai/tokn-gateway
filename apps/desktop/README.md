@@ -155,10 +155,11 @@ To investigate a routing decision or a failure, use the request context.
   the day's failures in Investigate.
 
   Choose **Investigate** on Image requests, Transcriptions or a model row
-  to open a UTC calendar. Dates without matching activity or a saved request
-  log are disabled. Hover or focus a date to preview its counts. Month arrows
-  skip months without available dates. Select a day to open the filtered
-  request list without changing the chart selection.
+  to open the current UTC month. The calendar includes all matching dates
+  this month, even before the reporting period, plus earlier dates in that
+  period. Dates without matching activity or a saved request log are disabled.
+  Hover or focus a date to preview its counts. Select a day to open the
+  filtered request list without changing the chart selection or totals.
 
   Database sizes reflect files currently on disk for the selected dates,
   including compressed archives and SQLite write-ahead logs. The storage

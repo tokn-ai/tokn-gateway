@@ -16,19 +16,21 @@ const columns = [
 
 export function ModelUsage({
   rows,
+  calendar_only,
   period,
   onOpenDay,
   totals,
   status,
 }: {
   rows: TrendDay[];
+  calendar_only: TrendDay[];
   period: InvestigationPeriod;
   onOpenDay: OpenDay;
   totals: ReturnType<typeof activityPeriod>["totals"];
   status: string;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const models = modelUsage(rows);
+  const models = modelUsage(rows, calendar_only);
   const visible = expanded ? models : models.slice(0, preview);
   const total = totals.requests;
   return (

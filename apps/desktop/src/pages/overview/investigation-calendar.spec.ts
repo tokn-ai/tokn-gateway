@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import {
   adjacentMonthDay,
   availableDates,
+  calendarStart,
   calendarKeyDay,
+  initialCalendarDay,
   monthDays,
 } from "./investigation-calendar";
 
@@ -27,6 +29,19 @@ const matches = new Map(
   ),
 );
 assert.deepEqual(availableDates(period, matches), ["2024-02-03", "2024-02-10"]);
+assert.equal(calendarStart("2024-02-23", "2024-02-29"), "2024-02-01");
+assert.equal(calendarStart("2023-12-29", "2024-01-04"), "2023-12-29");
+const olderSelection = { ...period, selected: "2024-01-31" };
+assert.equal(
+  initialCalendarDay(["2024-01-31", "2024-02-03"], olderSelection),
+  "2024-02-03",
+);
+assert.equal(initialCalendarDay(["2024-01-31"], olderSelection), "2024-02-29");
+assert.equal(
+  initialCalendarDay(["2024-02-07", "2024-02-10"], period),
+  "2024-02-07",
+);
+assert.equal(initialCalendarDay([], period), period.end);
 assert.deepEqual(
   availableDates({ ...period, saved_days: undefined }, matches),
   [],
