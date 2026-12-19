@@ -5,7 +5,7 @@ use tokn_core::request_event::{
   RequestEventPayload::{Record, Stage},
   ResolvedSummary,
 };
-use tokn_core::usage::{UsageDetails, UsageType};
+use tokn_core::usage::UsageDetails;
 use tokn_core::Endpoint;
 
 fn event(id: &str, attempt: u32, ts: i64, payload: RequestEventPayload) -> Event {
@@ -46,10 +46,14 @@ fn resolve(model: &str, provider: &str) -> RequestEventPayload {
 }
 
 #[test]
-fn compaction_and_priority_are_independent_and_follow_their_own_stages() {
+fn request_purpose_and_priority_are_independent_and_follow_their_own_stages() {
   let mut tracker = ProgressTracker::default();
   let compaction = RequestClassification {
     purpose: RequestPurpose::Compaction,
+    source: RequestClassificationSource::RequestField,
+  };
+  let vision = RequestClassification {
+    purpose: RequestPurpose::ImageUnderstanding,
     source: RequestClassificationSource::RequestField,
   };
   for (id, classification, body, priority) in [
@@ -59,12 +63,14 @@ fn compaction_and_priority_are_independent_and_follow_their_own_stages() {
       serde_json::json!({"service_tier": "flex"}),
       false,
     ),
+    ("vision", Some(vision), serde_json::Value::Null, true),
     ("relay", None, serde_json::Value::Null, true),
   ] {
     tracker.handle(&event(id, 0, 1, started()));
     let initial = tracker.snapshot_at(1).remove(0);
     let old_worker = serde_json::to_value(&initial).unwrap();
     assert!(old_worker.get("compaction").is_none() && old_worker.get("priority").is_none());
+    assert!(old_worker.get("image_understanding").is_none());
     assert_eq!(serde_json::from_value::<RequestProgress>(old_worker).unwrap(), initial);
 
     tracker.handle(&event(
@@ -88,7 +94,8 @@ fn compaction_and_priority_are_independent_and_follow_their_own_stages() {
       })),
     ));
     let extracted = tracker.snapshot_at(2).remove(0);
-    assert_eq!(extracted.compaction, Some(classification.is_some()));
+    assert_eq!(extracted.compaction, Some(classification == Some(compaction)));
+    assert_eq!(extracted.image_understanding, Some(classification == Some(vision)));
     assert_eq!(extracted.priority, None);
     tracker.handle(&event(
       id,
@@ -106,6 +113,7 @@ fn compaction_and_priority_are_independent_and_follow_their_own_stages() {
     let rows = tracker.snapshot_at(4);
     let row = rows.iter().find(|row| row.request_id == id).unwrap();
     assert_eq!(row.compaction, extracted.compaction);
+    assert_eq!(row.image_understanding, extracted.image_understanding);
     assert_eq!(row.priority, Some(priority));
     assert!(!serde_json::to_string(row).unwrap().contains("private"));
   }
@@ -158,9 +166,52 @@ fn routed_image_requests_keep_their_operation_during_and_after_processing() {
     tracker.handle(&event("image", 0, 2, resolve("image-model", "")));
     assert_eq!(tracker.snapshot_at(2)[0].endpoint.as_deref(), Some(operation));
     tracker.handle(&event("image", 0, 3, completed(true)));
-    let rows = tracker.snapshot_at(3);
+    tracker.handle(&event(
+      "image",
+      0,
+      4,
+      Record(RecordEvent::Usage(Usage {
+        usage_type: Some(UsageType::Responses),
+        total_tokens: Some(23),
+        details: UsageDetails {
+          input_image_tokens: Some(6),
+          ..Default::default()
+        },
+        ..Default::default()
+      })),
+    ));
+    let rows = tracker.snapshot_at(4);
     assert_eq!(rows[0].endpoint.as_deref(), Some(operation));
+    assert_eq!(rows[0].total_tokens, Some(23));
+    assert_ne!(rows[0].image_understanding, Some(true));
     assert!(!serde_json::to_string(&rows).unwrap().contains("private"));
+  }
+}
+
+#[test]
+fn conversation_image_usage_only_fills_in_an_unknown_purpose() {
+  for (compaction, expected) in [(None, Some(true)), (Some(true), None)] {
+    let mut attempt = Attempt {
+      row: RequestProgress {
+        endpoint: Some("responses".into()),
+        compaction,
+        ..Default::default()
+      },
+      ..Default::default()
+    };
+    let mut usage = Usage::default();
+    usage.details.input_image_tokens = Some(0);
+    attempt.merge_usage(&usage);
+    assert_eq!(attempt.snapshot().image_understanding, None);
+    usage.details.input_image_tokens = Some(3);
+    usage.details.input_text_tokens = Some(0);
+    usage.details.output_image_tokens = Some(16);
+    attempt.merge_usage(&usage);
+    attempt.merge_usage(&Usage::default());
+    assert_eq!(attempt.snapshot().image_understanding, expected);
+    assert_eq!(attempt.snapshot().input_image_tokens, Some(3));
+    assert_eq!(attempt.snapshot().input_text_tokens, Some(0));
+    assert_eq!(attempt.snapshot().output_image_tokens, Some(16));
   }
 }
 

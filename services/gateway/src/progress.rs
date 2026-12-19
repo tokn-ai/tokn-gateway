@@ -24,6 +24,8 @@ pub struct RequestProgress {
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub compaction: Option<bool>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub image_understanding: Option<bool>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
   pub priority: Option<bool>,
   pub provider_id: Option<String>,
   pub account_id: Option<String>,
@@ -32,6 +34,14 @@ pub struct RequestProgress {
   pub sent_bytes: u64,
   pub input_tokens: Option<u64>,
   pub output_tokens: Option<u64>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub input_image_tokens: Option<u64>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub input_text_tokens: Option<u64>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub output_image_tokens: Option<u64>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub output_text_tokens: Option<u64>,
   pub cached_tokens: Option<u64>,
   pub total_tokens: Option<u64>,
 }

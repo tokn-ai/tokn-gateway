@@ -1,5 +1,5 @@
 //! Request purposes for inspection and provider request policies.
-//! Missing evidence leaves the purpose unknown.
+//! Unrecognized requests have no assigned purpose.
 
 use crate::endpoint::{Endpoint, RequestEndpoint};
 use serde::{Deserialize, Serialize};
@@ -9,12 +9,14 @@ use serde_json::Value;
 #[serde(rename_all = "snake_case")]
 pub enum RequestPurpose {
   Compaction,
+  ImageUnderstanding,
 }
 
 impl RequestPurpose {
   pub fn as_str(self) -> &'static str {
     match self {
       Self::Compaction => "compaction",
+      Self::ImageUnderstanding => "image_understanding",
     }
   }
 }
@@ -42,58 +44,112 @@ const CODEX_HANDOFF_INSTRUCTION: &str = "Create a handoff summary for another LL
 const OPENCODE_LEGACY_SYSTEM: &str = "You are a helpful AI assistant tasked with summarizing conversations.";
 const OPENCODE_LEGACY_PROMPT: &str = "Provide a detailed prompt for continuing our conversation above.";
 
-/// Detect explicit compaction endpoints and recognized agent prompt templates.
-/// Only the final input item or user block is inspected: historical prompts, tool
-/// results, `context_management`, and replayed compaction items are not signals
-/// that this request performs compaction.
+/// Compaction takes precedence over any images carried in the history.
 pub fn classify_request(endpoint: &RequestEndpoint, body: &Value) -> Option<RequestClassification> {
   let path = endpoint.as_str().split(['?', '#']).next()?.trim_end_matches('/');
-  let source = if path.ends_with("/responses/compact") {
-    RequestClassificationSource::Endpoint
-  } else {
-    let operation = endpoint.resolved().or_else(|| Endpoint::infer_from(path))?;
-    let explicit_field = match operation {
-      // Codex remote compaction appends this request control after the history.
-      // https://github.com/openai/codex/blob/main/codex-rs/core/src/compact_remote_v2_attempt.rs
-      Endpoint::Responses => {
-        body
-          .get("input")
-          .and_then(Value::as_array)
-          .and_then(|items| items.last())
-          .and_then(|item| item.get("type"))
-          .and_then(Value::as_str)
-          == Some("compaction_trigger")
-      }
-      // https://platform.claude.com/docs/en/build-with-claude/compaction-on-demand
-      // The beta header also accompanies normal requests carrying an old summary.
-      Endpoint::Messages => {
-        body
-          .get("compaction")
-          .and_then(|value| value.get("type"))
-          .and_then(Value::as_str)
-          == Some("summarize")
-      }
-      Endpoint::ChatCompletions => false,
-    };
-    if explicit_field {
-      RequestClassificationSource::RequestField
-    } else {
-      let text = active_user_text(body)?.trim();
-      if is_codex_compaction(text) {
-        RequestClassificationSource::CodexPrompt
-      } else if is_opencode_compaction(body, text) {
-        RequestClassificationSource::OpencodePrompt
-      } else if is_claude_code_compaction(text) {
-        RequestClassificationSource::ClaudeCodePrompt
-      } else {
-        return None;
-      }
-    }
-  };
-  Some(RequestClassification {
+  let compaction = |source| RequestClassification {
     purpose: RequestPurpose::Compaction,
     source,
+  };
+  if path.ends_with("/responses/compact") {
+    return Some(compaction(RequestClassificationSource::Endpoint));
+  }
+  let operation = endpoint.resolved().or_else(|| Endpoint::infer_from(path))?;
+  if let Some(source) = compaction_source(operation, body) {
+    return Some(compaction(source));
+  }
+  has_image_input(operation, body).then_some(RequestClassification {
+    purpose: RequestPurpose::ImageUnderstanding,
+    source: RequestClassificationSource::RequestField,
   })
+}
+
+/// Fallback for conversations without a classified purpose. Direct image edits
+/// can also use image tokens, so check the operation before using the counts.
+pub fn has_image_input_usage(operation: Option<&str>, input_image_tokens: Option<u64>) -> bool {
+  matches!(operation, Some("responses" | "chat_completions" | "messages"))
+    && input_image_tokens.is_some_and(|count| count > 0)
+}
+
+/// A replayed input still sends an image to the model. Inspect only input
+/// blocks, excluding assistant output, tool declarations and arbitrary text.
+fn has_image_input(operation: Endpoint, body: &Value) -> bool {
+  let items = match operation {
+    Endpoint::Responses => &body["input"],
+    Endpoint::ChatCompletions | Endpoint::Messages => &body["messages"],
+  };
+  let present = |field: &Value| field.as_str().is_some_and(|value| !value.trim().is_empty());
+  let image = |part: &Value| match (operation, part["type"].as_str()) {
+    (Endpoint::Responses, Some("input_image")) => present(&part["image_url"]) || present(&part["file_id"]),
+    (Endpoint::ChatCompletions, Some("image_url")) => present(&part["image_url"]["url"]) || present(&part["image_url"]),
+    (Endpoint::Messages, Some("image")) => {
+      let source = &part["source"];
+      present(&source["data"]) || present(&source["url"]) || present(&source["file_id"])
+    }
+    _ => false,
+  };
+  let image_parts = |parts: &Value| parts.as_array().is_some_and(|parts| parts.iter().any(image));
+  let has_image = |item: &Value| {
+    if item["role"] == "assistant" {
+      return false;
+    }
+    match (operation, item["type"].as_str()) {
+      (Endpoint::Responses, Some("function_call_output" | "custom_tool_call_output")) => image_parts(&item["output"]),
+      (Endpoint::Responses, Some("input_image")) => image(item),
+      (_, Some("message") | None) => item["content"].as_array().is_some_and(|parts| {
+        parts.iter().any(|part| {
+          image(part)
+            || (operation == Endpoint::Messages && part["type"] == "tool_result" && image_parts(&part["content"]))
+        })
+      }),
+      _ => false,
+    }
+  };
+  match items {
+    Value::Array(items) => items.iter().any(has_image),
+    Value::Object(_) => has_image(items),
+    _ => false,
+  }
+}
+
+/// Only the active input item or user block can signal prompt-based compaction.
+fn compaction_source(operation: Endpoint, body: &Value) -> Option<RequestClassificationSource> {
+  let explicit_field = match operation {
+    // Codex remote compaction appends this request control after the history.
+    // https://github.com/openai/codex/blob/main/codex-rs/core/src/compact_remote_v2_attempt.rs
+    Endpoint::Responses => {
+      body
+        .get("input")
+        .and_then(Value::as_array)
+        .and_then(|items| items.last())
+        .and_then(|item| item.get("type"))
+        .and_then(Value::as_str)
+        == Some("compaction_trigger")
+    }
+    // https://platform.claude.com/docs/en/build-with-claude/compaction-on-demand
+    // The beta header also accompanies normal requests carrying an old summary.
+    Endpoint::Messages => {
+      body
+        .get("compaction")
+        .and_then(|value| value.get("type"))
+        .and_then(Value::as_str)
+        == Some("summarize")
+    }
+    Endpoint::ChatCompletions => false,
+  };
+  if explicit_field {
+    return Some(RequestClassificationSource::RequestField);
+  }
+  let text = active_user_text(body)?.trim();
+  if is_codex_compaction(text) {
+    Some(RequestClassificationSource::CodexPrompt)
+  } else if is_opencode_compaction(body, text) {
+    Some(RequestClassificationSource::OpencodePrompt)
+  } else if is_claude_code_compaction(text) {
+    Some(RequestClassificationSource::ClaudeCodePrompt)
+  } else {
+    None
+  }
 }
 
 fn active_user_text(body: &Value) -> Option<&str> {
@@ -225,6 +281,86 @@ mod tests {
 
   fn codex_prompt() -> String {
     format!("{CODEX_COMPACTION_PREFIX}\n\n{CODEX_HANDOFF_INSTRUCTION}\nInclude progress and next steps.")
+  }
+
+  #[test]
+  fn input_images_include_replayed_messages_and_tool_results() {
+    let input = json!({"type": "input_image", "image_url": "data:image/png;base64,aW1n"});
+    let image = json!({"type": "image", "source": {"type":"base64", "data":"aW1n"}});
+    for (endpoint, body) in [
+      (Endpoint::Responses.into(), json!({"input": [input]})),
+      (
+        RequestEndpoint::custom("/backend-api/codex/responses?client_version=test"),
+        json!({"input": [
+          {"type": "message", "role": "user", "content": [input, input]},
+          {"role": "user", "content": "continue"}
+        ]}),
+      ),
+      (
+        Endpoint::Responses.into(),
+        json!({"input": [{"type": "custom_tool_call_output", "output": [input]}]}),
+      ),
+      (
+        Endpoint::Responses.into(),
+        json!({"input": [{"type": "function_call_output", "output": [{"type":"input_image","file_id":"file"}]}]}),
+      ),
+      (
+        Endpoint::ChatCompletions.into(),
+        json!({"messages": [{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.test/image"}}]}]}),
+      ),
+      (
+        Endpoint::Messages.into(),
+        json!({"messages": [{"role":"user","content":[image]}]}),
+      ),
+      (
+        Endpoint::Messages.into(),
+        json!({"messages": [{"role":"user","content":[{"type":"tool_result","content":[image]}]}]}),
+      ),
+    ] {
+      let classification = classify_request(&endpoint, &body).unwrap();
+      assert_eq!(classification.purpose.as_str(), "image_understanding");
+      assert_eq!(
+        serde_json::to_value(classification).unwrap(),
+        json!({"purpose":"image_understanding","source":"request_field"})
+      );
+    }
+  }
+
+  #[test]
+  fn output_declarations_text_and_empty_references_are_not_image_inputs() {
+    let input = json!({"type": "input_image", "file_id": "f"});
+    for body in [
+      json!({"tools":[{"type":"image_generation"}], "input":"draw a tree"}),
+      json!({"input":[{"type":"image_generation_call","result":"aW1n"}]}),
+      json!({"input":[{"role":"assistant","content":[input]}]}),
+      json!({"input":[{"type":"function_call_output","output":serde_json::to_string(&input).unwrap()}]}),
+      json!({"input":[{"type":"input_image","image_url":" "}]}),
+      json!({"input":[{"type":"input_file","file_id":"f"}]}),
+      json!({"input":[{"type":"output_image","image_url":"image"}]}),
+      json!({"messages":[{"role":"user","content":[input]}]}),
+    ] {
+      assert_eq!(classify_request(&Endpoint::Responses.into(), &body), None);
+    }
+    let body = json!({"input":[input]});
+    assert_eq!(classify_request(&RequestEndpoint::custom("/images/edits"), &body), None);
+  }
+
+  #[test]
+  fn input_images_do_not_override_compaction() {
+    let input = json!({"type":"input_image","file_id":"f"});
+    for (last, source) in [
+      (
+        json!({"type":"compaction_trigger"}),
+        RequestClassificationSource::RequestField,
+      ),
+      (
+        json!({"role":"user","content":codex_prompt()}),
+        RequestClassificationSource::CodexPrompt,
+      ),
+    ] {
+      let body = json!({"input":[input,last]});
+      assert_eq!(classify_request(&Endpoint::Responses.into(), &body), compaction(source));
+    }
   }
 
   #[test]

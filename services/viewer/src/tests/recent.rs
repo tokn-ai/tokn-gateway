@@ -13,6 +13,7 @@ fn recent_model_indicators_read_independent_metadata_without_bodies() {
       r#"
       INSERT INTO request_metadata (request_id, params_json) VALUES
         ('compact', '{"request_classification":{"purpose":"compaction","source":"codex_prompt"},"priority":false}'),
+        ('vision', '{"request_classification":{"purpose":"image_understanding","source":"request_field"}}'),
         ('priority', '{"priority":true}'),
         ('unknown', '{"priority":"true","request_classification":{"purpose":"unknown"}}'),
         ('invalid', 'invalid');
@@ -23,12 +24,13 @@ fn recent_model_indicators_read_independent_metadata_without_bodies() {
   let rows = requests_in_window(tmp.path(), MIDNIGHT, MIDNIGHT, &[]).unwrap();
   let flags = |id: &str| {
     let row = rows.iter().find(|r| r.request_id == id).unwrap();
-    (row.compaction, row.priority)
+    (row.compaction, row.image_understanding, row.priority)
   };
-  assert_eq!(flags("compact"), (Some(true), Some(false)));
-  assert_eq!(flags("priority"), (None, Some(true)));
-  assert_eq!(flags("unknown"), (None, None));
-  assert_eq!(flags("invalid"), (None, None));
+  assert_eq!(flags("compact"), (Some(true), None, Some(false)));
+  assert_eq!(flags("vision"), (None, Some(true), None));
+  assert_eq!(flags("priority"), (None, None, Some(true)));
+  assert_eq!(flags("unknown"), (None, None, None));
+  assert_eq!(flags("invalid"), (None, None, None));
 }
 
 #[test]
@@ -53,10 +55,10 @@ fn request_window_only_exposes_recognized_llm_operations() {
         ('model-only', 946684800000, NULL, 200);
       INSERT INTO request_metadata (request_id, provider_id, model, usage_json) VALUES
         ('usage', NULL, NULL, '{"kind":"chat","input":23}'),
-        ('inbound', 'test', NULL, NULL),
+        ('inbound', 'test', NULL, '{"input_image_tokens":6}'),
         ('outbound', NULL, 'test', 'invalid'),
         ('custom', NULL, 'test', NULL),
-        ('edit', NULL, 'gpt-image-2', NULL),
+        ('edit', NULL, 'gpt-image-2', '{"kind":"responses","total":36,"input_image_tokens":6}'),
         ('generate', 'test', NULL, NULL),
         ('count', 'test', 'test', '{"kind":"unknown","input":8}'),
         ('no-route', NULL, ' ', NULL),
@@ -79,9 +81,13 @@ fn request_window_only_exposes_recognized_llm_operations() {
   assert_eq!(row("usage").endpoint.as_deref(), Some("chat_completions"));
   assert_eq!(row("usage").input_tokens, Some(23));
   assert_eq!(row("inbound").endpoint.as_deref(), Some("responses"));
+  assert_eq!(row("inbound").image_understanding, Some(true));
   assert_eq!(row("outbound").endpoint.as_deref(), Some("responses_compact"));
   assert_eq!(row("custom").endpoint.as_deref(), Some("chat_completions"));
   assert_eq!(row("edit").endpoint.as_deref(), Some("images_edits"));
+  assert_eq!(row("edit").total_tokens, Some(36));
+  assert_eq!(row("edit").input_image_tokens, Some(6));
+  assert_eq!(row("edit").image_understanding, None);
   assert_eq!(row("generate").endpoint.as_deref(), Some("images_generations"));
   assert!(row("generate").failed);
   for id in ["count", "no-route", "model-only", "unrouted-image"] {
