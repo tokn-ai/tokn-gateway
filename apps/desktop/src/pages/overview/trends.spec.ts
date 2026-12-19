@@ -1,13 +1,90 @@
 import assert from "node:assert/strict";
 import {
   activityPeriod,
+  dayInPeriod,
   earlierDay,
   errorSample,
   imageActivity,
+  modelUsage,
+  trendBatches,
+  transcriptionTotals,
 } from "./trends";
 import type { RequestSummary, StorageSummary } from "../../lib/types";
 
 const today = "2024-03-02";
+for (const range of [7, 30, 365] as const) {
+  const dates = trendBatches(today, range).flatMap(({ end_day, days }) =>
+    Array.from({ length: days }, (_, i) => earlierDay(end_day, i)),
+  );
+  assert.deepEqual(
+    dates,
+    Array.from({ length: range }, (_, i) => earlierDay(today, i)),
+  );
+  assert.equal(dayInPeriod(dates[range - 1], today, range), dates[range - 1]);
+  assert.equal(dayInPeriod(earlierDay(today, range), today, range), today);
+  assert.equal(dayInPeriod("2024-03-03", today, range), today);
+}
+assert.deepEqual(trendBatches(today, 365).slice(0, 2), trendBatches(today, 30));
+assert.deepEqual(trendBatches(today, 30).slice(0, 1), trendBatches(today, 7));
+// A month read can be followed by any range switch without reusing a
+// cache entry for a different interval, including on the 31st.
+for (const end of ["2024-01-02", "2024-02-29", "2026-12-19", "2026-12-31"]) {
+  const all = trendBatches(end, 365);
+  for (const range of [7, 30, 365] as const) {
+    const report = trendBatches(end, range);
+    const picker = trendBatches(end, range, true);
+    assert.deepEqual(picker.slice(0, report.length), report);
+    assert.deepEqual(all.slice(0, picker.length), picker);
+    assert.equal(
+      report.reduce((sum, b) => sum + b.days, 0),
+      range,
+    );
+    const length = Math.max(range, Number(end.slice(-2)));
+    assert.deepEqual(
+      picker.flatMap(({ end_day, days }) =>
+        Array.from({ length: days }, (_, i) => earlierDay(end_day, i)),
+      ),
+      Array.from({ length }, (_, i) => earlierDay(end, i)),
+    );
+  }
+}
+const speech = {
+  with_text: 2,
+  empty: 1,
+  failed: 1,
+  unavailable: 0,
+  latency_ms: [400, 0, 20, 12],
+};
+assert.deepEqual(
+  transcriptionTotals([
+    speech,
+    {
+      with_text: 0,
+      empty: 1,
+      failed: 0,
+      unavailable: 1,
+      latency_ms: [33, 1500],
+    },
+  ]),
+  {
+    requests: 6,
+    with_text: 2,
+    empty: 2,
+    unavailable: 1,
+    failed: 1,
+    median_ms: 26.5,
+    p95_ms: 1500,
+  },
+);
+assert.deepEqual(speech.latency_ms, [400, 0, 20, 12]);
+assert.equal(transcriptionTotals([]).median_ms, undefined);
+assert.equal(transcriptionTotals([]).p95_ms, undefined);
+assert.equal(
+  transcriptionTotals([
+    { ...speech, latency_ms: Array.from({ length: 20 }, (_, i) => i + 1) },
+  ]).p95_ms,
+  19,
+);
 const rows = Array.from({ length: 31 }, (_, offset) => ({
   day: earlierDay(today, offset),
   requests: offset === 0 ? 8_000 : 3,
@@ -59,6 +136,12 @@ const image_day = {
   },
 };
 const image_days = [image_day, { ...image_day, day: earlierDay(today, 7) }];
+const year_images = [364, 365].map((i) => ({
+  ...image_day,
+  day: earlierDay(today, i),
+}));
+assert.equal(imageActivity(year_images, today, 365)?.requests, 6);
+assert.equal(imageActivity(year_images, today, 30), undefined);
 assert.equal(imageActivity(rows, today, 30), undefined);
 assert.deepEqual(imageActivity(image_days, today, 7), {
   requests: 6,
@@ -128,6 +211,49 @@ const partial = activityPeriod(
 );
 assert.equal(partial.totals.total_tokens, 900);
 assert.equal(partial.days.at(-1)?.total_tokens, null);
+
+const model = {
+  model: "sample",
+  providers: ["one"],
+  requests: 1,
+  input_tokens: null,
+  output_tokens: 0,
+  cached_tokens: null,
+  total_tokens: null,
+};
+const history = [
+  { ...rows[1], models: [model, { ...model, model: "other", requests: 2 }] },
+  {
+    ...rows[2],
+    models: [
+      { ...model, requests: 3, providers: ["two", "one"], total_tokens: 100 },
+    ],
+  },
+  { ...rows[0], models: [{ ...model, requests: 4, total_tokens: 50 }] },
+];
+assert.deepEqual(modelUsage(history), [
+  {
+    ...model,
+    requests: 8,
+    providers: ["one", "two"],
+    total_tokens: 150,
+    days: new Map(history.map((row) => [row.day, row.models[0]])),
+  },
+  {
+    ...model,
+    model: "other",
+    requests: 2,
+    days: new Map([[rows[1].day, history[0].models[1]]]),
+  },
+]);
+assert.equal(modelUsage(history)[0].days.get(today)?.requests, 4);
+const report_models = modelUsage(history.slice(2), history.slice(0, 2));
+assert.equal(report_models.length, 1);
+assert.equal(report_models[0].requests, 4);
+assert.equal(report_models[0].total_tokens, 50);
+assert.equal(report_models[0].days.get(rows[2].day)?.requests, 3);
+assert.deepEqual(model.providers, ["one"]);
+assert.equal(model.total_tokens, null);
 
 const request: RequestSummary = {
   day: today,

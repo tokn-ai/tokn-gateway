@@ -8,7 +8,9 @@ use super::schema::read_schema_version;
 use crate::{Result, UsageSummary, UsageSummaryError};
 
 mod images;
+mod period;
 pub use images::{trends_model_usage, ImageActivity};
+pub use period::{trends_period, TrendDay, TrendModel};
 
 /// Report recorded usage without creating or migrating the selected database.
 pub fn usage_summary(
@@ -372,4 +374,10 @@ fn nonnegative(value: i64) -> u64 {
 
 fn optional_nonnegative(value: Option<i64>) -> Option<u64> {
   value.map(nonnegative)
+}
+
+fn add(total: &mut Option<u64>, value: Option<u64>) {
+  if let Some(n) = value {
+    *total = Some(total.unwrap_or_default().saturating_add(n));
+  }
 }

@@ -1,5 +1,10 @@
 import { html, nothing } from "lit";
-import { formatTimestamp, requestOutcome, requestPath } from "./format";
+import {
+  formatTimestamp,
+  recordedModel,
+  requestOutcome,
+  requestPath,
+} from "./format";
 import { loadedRequestSummary } from "./request-timeline";
 import type { RequestSummary, TimezoneMode } from "./types";
 
@@ -15,7 +20,11 @@ export function renderRequestSnapshot(
   const route = [target.inbound_req_method, requestPath(target)]
     .filter(Boolean)
     .join(" ");
-  const context = [target.model, target.provider_id, target.account_id]
+  const context = [
+    recordedModel(target.model),
+    target.provider_id,
+    target.account_id,
+  ]
     .filter(Boolean)
     .join(" · ");
   return html`
@@ -52,7 +61,7 @@ export function renderRequestSnapshot(
       <p>Choose a model to inspect its latest request.</p>
       <ul>
         ${models.map(({ count, latest }) => {
-          const name = latest.model || "No model recorded";
+          const name = recordedModel(latest.model) ?? "No model recorded";
           const share = count / requests.length;
           return html`<li>
             <button

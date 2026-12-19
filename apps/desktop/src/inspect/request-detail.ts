@@ -1,7 +1,9 @@
 import { LitElement, html, nothing, type PropertyValues } from "lit";
+import { keyed } from "lit/directives/keyed.js";
 import { detailTabs } from "./detail-tabs";
 import { payloadUrl, renderMetadata, renderPayloads } from "./request-sections";
 import "./llm-request-overview";
+import "./transcription-detail";
 import "./web-search-detail";
 import {
   displayPath,
@@ -9,6 +11,7 @@ import {
   formatTimestamp,
   jsonRecord,
   numberField,
+  recordedModel,
   requestOutcome,
   stringField,
 } from "./format";
@@ -262,6 +265,7 @@ export class RequestDetailView extends LitElement {
     detail: RequestDetail,
     request_id: string,
     kind: RequestKind,
+    failed: boolean,
   ) {
     switch (this.active_tab) {
       case "payloads":
@@ -269,6 +273,21 @@ export class RequestDetailView extends LitElement {
       case "metadata":
         return renderMetadata(detail, this.timezone);
       default:
+        if (kind === "transcription") {
+          const params = new URLSearchParams({
+            day: detail.day,
+            request_id,
+            row_id: detail.row_id,
+          });
+          // Replacing a selection or refreshing a capture stops its playback.
+          return keyed(
+            detail,
+            html`<transcription-detail
+              .params=${params.toString()}
+              .failed=${failed}
+            ></transcription-detail>`,
+          );
+        }
         return kind !== "http"
           ? html` <llm-request-overview
               .image_operation=${kind === "conversation" ? undefined : kind}
@@ -280,13 +299,13 @@ export class RequestDetailView extends LitElement {
     }
   }
 
-  private renderSummary(request: Record<string, unknown>) {
+  private renderSummary(request: Record<string, unknown>, kind: RequestKind) {
     const elapsed = nestedValue(request, "ctx_json", "latency_ms");
     const first = nestedValue(request, "ctx_json", "latency_header_ms");
     const metrics: [IconName, string, string][] = [
       [
         "time",
-        "Duration",
+        kind === "transcription" ? "Request latency" : "Duration",
         formatMilliseconds(typeof elapsed === "number" ? elapsed : undefined),
       ],
       [
@@ -397,8 +416,9 @@ export class RequestDetailView extends LitElement {
         null,
     });
     const timestamp = numberField(request, "ts") ?? this.summary?.ts;
-    const raw_model = stringField(request, "model") ?? this.summary?.model;
-    const model = raw_model && raw_model !== "unknown" ? raw_model : undefined;
+    const model = recordedModel(
+      stringField(request, "model") ?? this.summary?.model,
+    );
     const provider =
       stringField(request, "provider_id") ?? this.summary?.provider_id;
     const account =
@@ -410,7 +430,10 @@ export class RequestDetailView extends LitElement {
       this.summary?.outbound_resp_status;
     const failed = outcome.tone === "error";
     const provider_failed = provider_status != null && provider_status >= 400;
-    const title = model || `${method} ${endpoint}`;
+    const title =
+      kind === "transcription"
+        ? "Transcription"
+        : model || `${method} ${endpoint}`;
     const failure_title = reason[outcome.label] ?? "Request failed";
     const failure_message =
       error ||
@@ -470,11 +493,11 @@ export class RequestDetailView extends LitElement {
           </div>
           <div class="exchange-meta">
             ${route ? html`<strong title=${route}>${route}</strong>` : nothing}
-            ${model ? html`<code title=${`${method} ${endpoint}`}>${method} ${endpoint}</code>` : nothing}
+            ${model || kind === "transcription" ? html`<code title=${`${method} ${endpoint}`}>${method} ${endpoint}</code>` : nothing}
             ${timestamp !== undefined ? html`<time>${formatTimestamp(timestamp, this.timezone)}${this.timezone === "utc" ? " UTC" : ""}</time>` : nothing}
             <span class="exchange-id" title=${request_id}>${request_id}</span>
           </div>
-          ${this.renderSummary(request)}
+          ${this.renderSummary(request, kind)}
         </header>
         ${
           this.state === "loading"
@@ -541,7 +564,7 @@ export class RequestDetailView extends LitElement {
           aria-labelledby="request-tab-${this.active_tab}"
           tabindex="0"
         >
-          ${this.renderTab(this.detail, request_id, kind)}
+          ${this.renderTab(this.detail, request_id, kind, failed)}
         </section>
       </section>
     `;

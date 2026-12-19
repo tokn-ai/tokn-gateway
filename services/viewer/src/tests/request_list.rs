@@ -111,6 +111,64 @@ fn request_summaries_read_classification_without_requiring_body_payloads() {
 }
 
 #[test]
+fn image_filter_uses_recorded_operations_and_metadata_before_pagination() {
+  let dir = tempfile::tempdir().unwrap();
+  let day = "2026-07-14";
+  let conn = open_day_db(&dir.path().join(format!("{day}.db"))).unwrap();
+  conn
+    .execute_batch(
+      r#"
+      INSERT INTO request_connection (request_id, ts, endpoint, status) VALUES
+        ('edit', 1, 'images_edits', 400),
+        ('generate', 2, 'custom', 200),
+        ('variation', 3, '/v1/images/variations', 200),
+        ('query-hint', 4, 'unknown', 200),
+        ('vision', 5, 'messages', 200),
+        ('text', 6, 'responses', 200),
+        ('output', 7, 'responses', 200),
+        ('input', 7, 'chat_completions', 200),
+        ('zero', 8, 'responses', 200),
+        ('compact', 9, 'responses', 200),
+        ('malformed', 10, 'responses', 200),
+        ('unrouted', 11, '/v1/images/edits', 200);
+      INSERT INTO request_metadata (request_id, model, params_json, usage_json) VALUES
+        ('generate', 'model', NULL, NULL),
+        ('variation', 'model', NULL, NULL),
+        ('query-hint', 'model', NULL, NULL),
+        ('vision', 'model', '{"request_classification":{"purpose":"image_understanding"}}', NULL),
+        ('text', 'gpt-image-2', '{"tools":["image_generation"]}', '{"input":100}'),
+        ('output', 'model', NULL, '{"output_image_tokens":5}'),
+        ('input', 'model', NULL, '{"input_image_tokens":3}'),
+        ('zero', 'model', NULL, '{"input_image_tokens":0,"output_image_tokens":0}'),
+        ('compact', 'model', '{"request_classification":{"purpose":"compaction"}}', '{"input_image_tokens":2,"output_image_tokens":1}'),
+        ('malformed', 'model', 'not json', '{"input_image_tokens":');
+      INSERT INTO request_downstream (request_id, inbound_req_url) VALUES
+        ('generate', '/v1/images/generations?size=auto'),
+        ('query-hint', '/v1/other?path=/images/generations');
+      "#,
+    )
+    .unwrap();
+  let mut options = RequestListOptions {
+    day: Some(day.into()),
+    limit: Some(2),
+    images_only: true,
+    ..Default::default()
+  };
+  for expected in [["input", "output"], ["vision", "variation"], ["generate", "edit"]] {
+    let page = list_requests(dir.path(), &options).unwrap();
+    assert_eq!(request_ids(&page.requests), expected);
+    options.cursor = page
+      .next_cursor
+      .as_deref()
+      .map(|cursor| RequestCursor::decode(cursor).unwrap());
+  }
+  assert!(options.cursor.is_none());
+  options.errors_only = true;
+  let errors = list_requests(dir.path(), &options).unwrap();
+  assert_eq!(request_ids(&errors.requests), ["edit"]);
+}
+
+#[test]
 fn paginates_a_request_day_without_duplicates_at_equal_timestamps() {
   let dir = tempdir();
   for request_id in ["request-a", "request-b", "request-c", "request-d", "request-e"] {

@@ -2,9 +2,17 @@ import { requestOutcome } from "../../inspect/format";
 import type {
   DailyActivity,
   ImageActivity,
+  RequestFilters,
   RequestPage,
   StorageSummary,
+  TranscriptionActivity,
+  TrendDay,
+  TrendModel,
 } from "../../lib/types";
+
+export type TrendRange = 7 | 30 | 365;
+export type TrendMetric = "requests" | "total_tokens" | "db_size";
+export type OpenDay = (day: string, filters?: Partial<RequestFilters>) => void;
 
 export function earlierDay(day: string, count: number) {
   return new Date(Date.parse(day) - count * 86_400_000)
@@ -12,11 +20,80 @@ export function earlierDay(day: string, count: number) {
     .slice(0, 10);
 }
 
+export function dayInPeriod(day: string, today: string, range: TrendRange) {
+  return day <= today && day >= earlierDay(today, range - 1) ? day : today;
+}
+
+// Split at each selectable range and the first UTC day of the month. This
+// keeps the same end_day cache key from ever referring to two batch sizes.
+export function trendBatches(
+  today: string,
+  range: TrendRange,
+  include_month = false,
+) {
+  const month_days = Number(today.slice(-2));
+  const length = include_month ? Math.max(month_days, range) : range;
+  const batches = [];
+  for (let offset = 0; offset < length;) {
+    const boundary = offset === 0 ? 7 : offset < 30 ? 30 : offset + 30;
+    const end = Math.min(
+      length,
+      boundary,
+      month_days > Math.max(7, offset) ? month_days : length,
+    );
+    batches.push({ end_day: earlierDay(today, offset), days: end - offset });
+    offset = end;
+  }
+  return batches;
+}
+
+export function modelUsage(rows: TrendDay[], calendar_only: TrendDay[] = []) {
+  const models = new Map<
+    string,
+    TrendModel & { days: Map<string, TrendModel> }
+  >();
+  for (const { day, models: daily } of rows) {
+    for (const model of daily) {
+      const current = models.get(model.model);
+      if (!current) {
+        models.set(model.model, {
+          ...model,
+          providers: [...model.providers],
+          days: new Map([[day, model]]),
+        });
+        continue;
+      }
+      for (const provider of model.providers) {
+        if (!current.providers.includes(provider))
+          current.providers.push(provider);
+      }
+      current.requests += model.requests;
+      for (const key of [
+        "input_tokens",
+        "output_tokens",
+        "cached_tokens",
+        "total_tokens",
+      ] as const) {
+        if (model[key] != null) current[key] = (current[key] ?? 0) + model[key];
+      }
+      current.days.set(day, model);
+    }
+  }
+  // Earlier dates can be investigated without changing rankings or totals.
+  for (const { day, models: daily } of calendar_only) {
+    for (const model of daily) models.get(model.model)?.days.set(day, model);
+  }
+  return [...models.values()].sort(
+    (left, right) =>
+      right.requests - left.requests || left.model.localeCompare(right.model),
+  );
+}
+
 export function activityPeriod(
   rows: DailyActivity[] | undefined,
   storage: StorageSummary | undefined,
   today: string,
-  length: 7 | 30,
+  length: TrendRange,
 ) {
   const activity = new Map(rows?.map((row) => [row.day, row]));
   const sizes = new Map(
@@ -66,7 +143,7 @@ export function activityPeriod(
 export function imageActivity(
   rows: DailyActivity[],
   today: string,
-  range: 7 | 30,
+  range: TrendRange,
 ) {
   const start = earlierDay(today, range - 1);
   const reports = rows.flatMap((row) =>
@@ -111,5 +188,30 @@ export function errorSample({ requests, next_cursor }: RequestPage) {
     errors: errors.length,
     http_429: limited.length,
     partial: next_cursor !== null,
+  };
+}
+
+export function transcriptionTotals(rows: TranscriptionActivity[]) {
+  const timings = rows.flatMap((row) => row.latency_ms).sort((a, b) => a - b);
+  const sum = (key: "with_text" | "empty" | "unavailable" | "failed") =>
+    rows.reduce((total, row) => total + row[key], 0);
+  const with_text = sum("with_text");
+  const empty = sum("empty");
+  const unavailable = sum("unavailable");
+  const failed = sum("failed");
+  const middle = Math.floor(timings.length / 2);
+  const median_ms = !timings.length
+    ? undefined
+    : timings.length % 2
+      ? timings[middle]
+      : (timings[middle - 1] + timings[middle]) / 2;
+  return {
+    requests: with_text + empty + unavailable + failed,
+    with_text,
+    empty,
+    unavailable,
+    failed,
+    median_ms,
+    p95_ms: timings[Math.ceil(timings.length * 0.95) - 1],
   };
 }

@@ -9,7 +9,7 @@ import type {
   GatewayStatus,
   GatewayConfiguration,
   GatewayRuntime,
-  DailyActivity,
+  TrendDay,
   StorageSummary,
   RecordedRequest,
   LiveSnapshot,
@@ -19,6 +19,7 @@ import type {
   AccountSummary,
   UsageSummary,
   InspectQuery,
+  TranscriptionActivity,
 } from "./types";
 export const api = {
   setTheme: (theme: "light" | "dark" | null) =>
@@ -65,7 +66,10 @@ export const api = {
     invoke<void>("cancel_account_login", { login_id }),
   accounts: () => invoke<AccountSummary[]>("list_accounts"),
   usage: () => invoke<UsageSummary[]>("read_usage"),
-  dailyActivity: () => invoke<DailyActivity[]>("read_daily_activity"),
+  trendsPeriod: (end_day: string, days: number) =>
+    invoke<TrendDay[]>("read_trends_period", { end_day, days }),
+  transcriptionActivity: (day: string) =>
+    invoke<TranscriptionActivity>("read_transcription_activity", { day }),
   storageSummary: () => invoke<StorageSummary>("read_storage_summary"),
   recentRequests: (active_starts_ms: number[]) =>
     invoke<RecordedRequest[]>("read_recent_requests", { active_starts_ms }),

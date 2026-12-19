@@ -1,6 +1,9 @@
 import { html } from "lit";
 
 const paths = {
+  microphone:
+    "M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0ZM5 10v2a7 7 0 0 0 14 0v-2M12 19v3",
+  waveform: "M2 10v4m4-8v12m4-16v20m4-14v8m4-11v14m4-9v4",
   image:
     "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM3 17l5-5 3 3 5-6 5 6M10 8a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0Z",
   expand: "M9 3H3v6m12-6h6v6M3 15v6h6m6 0h6v-6",

@@ -1,265 +1,142 @@
 import { useState } from "react";
-import {
-  ArrowUpRight,
-  Database,
-  Image as ImageIcon,
-  LoaderCircle,
-  ScanSearch,
-} from "lucide-react";
-import type {
-  DailyActivity,
-  RequestPage,
-  StorageSummary,
-} from "../../lib/types";
-import { ErrorMessage } from "../../components/Feedback";
+import { ArrowUpRight, ChartColumn, ScanSearch } from "lucide-react";
+import { number } from "../../components/Feedback";
 import { readInspector } from "../../inspect/api";
 import { formatBytes } from "../../lib/format";
-import { ActivityCalendar } from "./ActivityCalendar";
-import { activity_day_count } from "./activity-calendar";
+import type { RequestPage } from "../../lib/types";
 import { VolumeChart } from "./VolumeChart";
-import { errorSample, earlierDay, imageActivity } from "./trends";
+import {
+  type activityPeriod,
+  errorSample,
+  type OpenDay,
+  type TrendMetric,
+} from "./trends";
 
-const periods = [7, 30, activity_day_count] as const;
+const metrics = [
+  { key: "requests", label: "Model requests" },
+  { key: "total_tokens", label: "Reported tokens" },
+  { key: "db_size", label: "Request DB size" },
+] as const;
 const sample_limit = 100;
-
-interface HistoryProps {
-  rows?: DailyActivity[];
-  storage?: StorageSummary;
-  storage_error: string;
-  today: string;
+interface Props {
+  period: ReturnType<typeof activityPeriod>;
+  metric: TrendMetric;
+  onMetric: (metric: TrendMetric) => void;
+  day: string;
+  onSelect: (day: string) => void;
+  onOpenDay: OpenDay;
+  status: string;
   error: string;
-  onOpenDay: (day: string, errors_only?: boolean) => void;
+  retry: () => void;
 }
 
 export function RequestHistory({
-  rows,
-  storage,
-  storage_error,
-  today,
-  error,
+  period: { days, totals },
+  metric,
+  onMetric,
+  day,
+  onSelect,
   onOpenDay,
-}: HistoryProps) {
-  const [range, setRange] = useState<(typeof periods)[number]>(7);
-  const [day, setDay] = useState(today);
-  const attempts = rows?.find((row) => row.day === day)?.requests;
-  const images =
-    rows && range !== activity_day_count
-      ? imageActivity(rows, today, range)
-      : undefined;
+  status,
+  error,
+  retry,
+}: Props) {
+  const selected = days.find((entry) => entry.day === day);
+  const requests = selected?.requests;
+  const tokens = requests === 0 ? 0 : selected?.total_tokens;
+  const size = selected?.db_size;
   return (
-    <section className="request-history" aria-labelledby="history-title">
-      <div className="trend-history-body">
-        <header className="overview-section-heading">
-          <h2 id="history-title">Daily activity</h2>
-          <div
-            className="usage-range"
-            role="group"
-            aria-label="Activity period"
-          >
-            {periods.map((period) => (
-              <button
-                key={period}
-                type="button"
-                aria-pressed={range === period}
-                onClick={() => setRange(period)}
+    <section className="trend-card trend-history" aria-label="Daily activity">
+      <header className="trend-card-heading">
+        <h2>
+          <ChartColumn size={16} aria-hidden="true" /> Daily activity
+        </h2>
+        <span role="status">
+          {status ||
+            (totals.requests === 0 ? "No model requests in this period" : "")}
+        </span>
+      </header>
+      {error && (
+        <div role="alert" className="trend-retry">
+          <span>{error}</span>
+          <button type="button" onClick={retry}>
+            Retry
+          </button>
+        </div>
+      )}
+      <div
+        className="trend-metrics"
+        role="group"
+        aria-label="Daily activity metric"
+      >
+        {metrics.map(({ key, label }) => {
+          const value = totals[key];
+          const bytes = key === "db_size";
+          return (
+            <button
+              key={key}
+              type="button"
+              aria-label={label}
+              aria-pressed={metric === key}
+              onClick={() => onMetric(key)}
+            >
+              <span>{label}</span>
+              <strong
+                title={
+                  value == null
+                    ? "Unavailable"
+                    : value.toLocaleString() + (bytes ? " bytes" : "")
+                }
               >
-                {period} days
-              </button>
-            ))}
-          </div>
-        </header>
-        {error && (
-          <ErrorMessage
-            error={
-              rows ? "Showing previously loaded activity. " + error : error
-            }
-          />
-        )}
-        {!rows && !error ? (
-          <div className="activity-state" role="status">
-            <LoaderCircle size={18} className="overview-spinning" />
-            Loading activity…
-          </div>
-        ) : range === activity_day_count ? (
-          rows && (
-            <ActivityCalendar
-              rows={rows}
-              today={today}
-              selected_day={day}
-              onSelect={setDay}
-            />
-          )
-        ) : (
-          <VolumeChart
-            rows={rows}
-            storage={storage}
-            today={today}
-            range={range}
-            selected_day={day}
-            onSelect={setDay}
-          />
-        )}
+                {value == null
+                  ? "—"
+                  : bytes
+                    ? formatBytes(value)
+                    : key === "requests"
+                      ? value.toLocaleString()
+                      : number(value)}
+              </strong>
+            </button>
+          );
+        })}
       </div>
-      <aside className="trend-log" aria-labelledby="trend-log-title">
-        <header>
-          <h2 id="trend-log-title">Errors</h2>
-          <span>UTC</span>
-        </header>
-        <div className="trend-date">
-          <input
-            type="date"
-            aria-label="Request log date in UTC"
-            min={earlierDay(today, activity_day_count - 1)}
-            max={today}
-            value={day}
-            onChange={(event) => {
-              const value = event.currentTarget.value;
-              if (value && event.currentTarget.validity.valid) setDay(value);
-            }}
-          />
-          <button
-            type="button"
-            disabled={day === today}
-            onClick={() => setDay(today)}
-          >
-            Today
-          </button>
-        </div>
-        {attempts !== undefined && (
-          <span className="trend-attempts">
-            {attempts.toLocaleString()} recorded model{" "}
-            {attempts === 1 ? "attempt" : "attempts"}
-            {day === today ? " so far" : ""}
+      <VolumeChart
+        days={days}
+        metric={metric}
+        selected_day={day}
+        onSelect={onSelect}
+      />
+      <div className="trend-day">
+        <input
+          type="date"
+          aria-label="Request log date in UTC"
+          min={days[0].day}
+          max={days.at(-1)?.day}
+          value={day}
+          onChange={(event) => {
+            const { value, validity } = event.currentTarget;
+            if (value && validity.valid) onSelect(value);
+          }}
+        />
+        <div className="trend-day-values">
+          <span>
+            {requests?.toLocaleString() ?? "—"}{" "}
+            {requests === 1 ? "request" : "requests"}
           </span>
-        )}
-        <LogSample key={day + "-" + attempts} day={day} />
-        <div className="trend-log-links">
-          <button type="button" onClick={() => onOpenDay(day)}>
-            Open day <ArrowUpRight size={13} aria-hidden="true" />
-          </button>
-          <button type="button" onClick={() => onOpenDay(day, true)}>
-            Open errors <ArrowUpRight size={13} aria-hidden="true" />
-          </button>
+          <span title={tokens?.toLocaleString()}>
+            {tokens == null ? "—" : number(tokens)} tokens
+          </span>
+          <span>{size == null ? "—" : formatBytes(size)}</span>
         </div>
-      </aside>
-      {images && <ImageActivitySummary images={images} range={range} />}
-      <footer className="trend-storage">
-        {storage_error && (
-          <ErrorMessage
-            error={`${storage ? "Showing previously loaded sizes. " : "Database sizes unavailable. "}${storage_error}`}
-          />
-        )}
-        {storage ? (
-          <DatabaseSizes storage={storage} />
-        ) : (
-          !storage_error && <span role="status">Reading database sizes…</span>
-        )}
-      </footer>
+        <LogSample key={day} day={day} onOpenDay={onOpenDay} />
+      </div>
     </section>
   );
 }
 
-function ImageActivitySummary({
-  images,
-  range,
-}: {
-  images: NonNullable<ReturnType<typeof imageActivity>>;
-  range: number;
-}) {
-  const operations = [
-    ["Edit", images.edits],
-    ["Generation", images.generations],
-    ["Variation", images.variations],
-    ["Understanding", images.understanding],
-  ] as const;
-  return (
-    <section className="trend-images" aria-label="Image activity">
-      <div>
-        <h3>
-          <ImageIcon size={16} aria-hidden="true" /> Image requests
-          <span title="All reported tokens for these requests, including conversation context">
-            {images.requests.toLocaleString()}
-            {images.total_tokens != null &&
-              ` · ${images.total_tokens.toLocaleString()} tokens`}
-            {" · "}
-            {range} days
-          </span>
-        </h3>
-        <dl>
-          {operations.map(
-            ([label, count]) =>
-              count > 0 && (
-                <div key={label}>
-                  <dt>{label}</dt>
-                  <dd>{count.toLocaleString()}</dd>
-                </div>
-              ),
-          )}
-        </dl>
-        <p>
-          {images.reports > 0
-            ? `Token breakdown for ${images.reports.toLocaleString()} of ${images.requests.toLocaleString()} requests`
-            : "No image and text token breakdown reported"}
-          {images.recovered > 0 &&
-            ` · ${images.recovered.toLocaleString()} recovered from saved responses`}
-        </p>
-      </div>
-      <table aria-label="Reported tokens for image requests">
-        <thead>
-          <tr>
-            <th scope="col">Tokens</th>
-            <th scope="col">Input</th>
-            <th scope="col">Output</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr>
-            <th scope="row">Image</th>
-            <td>{images.input_image?.toLocaleString() ?? "—"}</td>
-            <td>{images.output_image?.toLocaleString() ?? "—"}</td>
-          </tr>
-          <tr>
-            <th scope="row">Text</th>
-            <td>{images.input_text?.toLocaleString() ?? "—"}</td>
-            <td>{images.output_text?.toLocaleString() ?? "—"}</td>
-          </tr>
-        </tbody>
-      </table>
-    </section>
-  );
-}
-
-function DatabaseSizes({ storage }: { storage: StorageSummary }) {
-  const parts = [
-    { label: "Request files", bytes: storage.request_bytes },
-    { label: "Archives", bytes: storage.archive_bytes },
-    { label: "Usage", bytes: storage.usage_bytes },
-    { label: "Sessions", bytes: storage.sessions_bytes },
-  ];
-  const total = parts.reduce((sum, part) => sum + part.bytes, 0);
-  return (
-    <dl title="All dates, including database write-ahead logs and archives">
-      <div>
-        <dt>
-          <Database size={14} aria-hidden="true" /> Total on disk · all dates
-        </dt>
-        <dd title={`${total.toLocaleString()} bytes`}>{formatBytes(total)}</dd>
-      </div>
-      {parts.map(({ label, bytes }) => (
-        <div key={label}>
-          <dt>{label}</dt>
-          <dd title={`${bytes.toLocaleString()} bytes`}>
-            {formatBytes(bytes)}
-          </dd>
-        </div>
-      ))}
-    </dl>
-  );
-}
-
-// Usage attempts and request logs come from different stores. Always compute
-// the failure rate from one bounded log read, never the usage count above it.
-function LogSample({ day }: { day: string }) {
+// Log entries and usage attempts come from separate stores. Keep the error
+// denominator scoped to the same bounded read as the failures.
+function LogSample({ day, onOpenDay }: { day: string; onOpenDay: OpenDay }) {
   const [sample, setSample] = useState<ReturnType<typeof errorSample>>();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -279,42 +156,59 @@ function LogSample({ day }: { day: string }) {
     }
   }
   return (
-    <div className="trend-sample">
-      <div role="status">
-        {loading ? (
-          "Reading request log…"
-        ) : error ? (
-          <ErrorMessage error={error} />
-        ) : sample ? (
-          sample.count ? (
-            <>
-              <strong>
-                {((100 * sample.errors) / sample.count).toLocaleString(
-                  undefined,
-                  { maximumFractionDigits: 1 },
-                )}
-                % errors
-              </strong>
-              <span>
+    <>
+      <div className="trend-day-actions">
+        <button
+          type="button"
+          disabled={loading}
+          onClick={() => void analyze()}
+          title={`Check the newest ${sample_limit} request log entries`}
+        >
+          <ScanSearch size={14} aria-hidden="true" />
+          {loading
+            ? "Checking…"
+            : sample
+              ? "Check again"
+              : error
+                ? "Retry"
+                : "Analyze errors"}
+        </button>
+        <button
+          type="button"
+          onClick={() => onOpenDay(day, { errors_only: true })}
+        >
+          Open errors <ArrowUpRight size={13} aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          className="primary"
+          onClick={() => onOpenDay(day)}
+        >
+          Open day <ArrowUpRight size={13} aria-hidden="true" />
+        </button>
+      </div>
+      {(error || sample) && (
+        <div className="trend-sample" role="status">
+          {error ||
+            (sample?.count ? (
+              <>
+                <strong>
+                  {((100 * sample.errors) / sample.count).toLocaleString(
+                    undefined,
+                    { maximumFractionDigits: 1 },
+                  )}
+                  % errors
+                </strong>
+                {" · "}
                 {sample.errors} of {sample.partial ? "newest " : ""}
                 {sample.count} log {sample.count === 1 ? "entry" : "entries"} ·{" "}
                 {sample.http_429} with HTTP 429
-              </span>
-            </>
-          ) : (
-            "No request log entries for this date."
-          )
-        ) : (
-          <>
-            Check the newest {sample_limit} log entries for errors and HTTP 429
-            responses.
-          </>
-        )}
-      </div>
-      <button type="button" disabled={loading} onClick={() => void analyze()}>
-        <ScanSearch size={15} aria-hidden="true" />
-        {sample ? "Check again" : error ? "Try again" : "Analyze errors"}
-      </button>
-    </div>
+              </>
+            ) : (
+              "No request log entries for this date."
+            ))}
+        </div>
+      )}
+    </>
   );
 }

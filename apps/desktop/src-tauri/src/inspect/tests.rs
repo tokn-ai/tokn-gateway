@@ -88,7 +88,7 @@ async fn get_response(requests_dir: &std::path::Path, sessions_db: &std::path::P
         .parse::<u64>()
         .map(serde_json::Value::from)
         .unwrap_or_else(|_| text.to_string().into()),
-      "errors_only" => (text == "true").into(),
+      "errors_only" | "images_only" => (text == "true").into(),
       _ => text.to_string().into(),
     };
   }
@@ -498,6 +498,30 @@ async fn requests_endpoint_filters_errors_only() {
 }
 
 #[tokio::test]
+async fn requests_endpoint_filters_images_only_when_requested() {
+  let dir = tempfile::tempdir().unwrap();
+  let sessions_db = dir.path().join("sessions.db");
+  write_request(dir.path(), "2026-07-14", "vision", "session/one");
+  write_request(dir.path(), "2026-07-14", "plain", "session/one");
+  let conn = open_day_db(&dir.path().join("2026-07-14.db")).unwrap();
+  conn
+    .execute(
+      r#"UPDATE request_metadata SET usage_json = '{"input_image_tokens":8}' WHERE request_id = 'vision'"#,
+      [],
+    )
+    .unwrap();
+  for (filter, expected) in [("", 2), ("&images_only=false", 2), ("&images_only=true", 1)] {
+    let uri = format!("/api/requests?day=2026-07-14{filter}");
+    let response = get_response(dir.path(), &sessions_db, &uri).await;
+    assert_eq!(response.status(), 200);
+    let page: serde_json::Value = serde_json::from_str(&response_body(response).await).unwrap();
+    let rows = page["requests"].as_array().unwrap();
+    assert_eq!(rows.len(), expected);
+    assert!(rows.iter().any(|row| row["request_id"] == "vision"));
+  }
+}
+
+#[tokio::test]
 async fn request_url_paths_endpoint_drives_exact_path_filtering() {
   let tempdir = tempfile::tempdir().unwrap();
   let sessions_db = tempdir.path().join("sessions.db");
@@ -748,4 +772,54 @@ async fn opening_empty_inspector_does_not_create_databases() {
     assert_eq!(response.status(), 200, "{locator}: {}", response.body);
   }
   assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn transcription_queries_require_an_exact_request_and_return_only_the_selected_direction() {
+  let dir = tempfile::tempdir().unwrap();
+  let sessions = dir.path().join("sessions.db");
+  write_request(dir.path(), "2026-07-14", "voice", "session");
+  write_request(dir.path(), "2026-07-14", "other", "session");
+  let db = open_day_db(&dir.path().join("2026-07-14.db")).unwrap();
+  db.execute_batch(
+    r#"UPDATE request_connection SET endpoint = '/backend-api/transcribe' WHERE request_id = 'voice';
+       UPDATE request_downstream SET inbound_resp_body = '{"text":"Good morning","asset_pointer":"ignored"}';
+       UPDATE request_metadata SET model = 'unknown';"#,
+  )
+  .unwrap();
+  drop(db);
+  let audio = b"\xff\xfb\x90\x64";
+  let mut body =
+    b"--test\r\nContent-Disposition: form-data; name=\"file\"; filename=\"clip\"\r\nContent-Type: audio/mpeg\r\n\r\n"
+      .to_vec();
+  body.extend_from_slice(audio);
+  body.resize(body.len() + 413, 0);
+  body.extend_from_slice(b"\r\n--test--\r\n");
+  open_day_db(&dir.path().join("2026-07-14.db")).unwrap().execute(
+    r#"UPDATE request_downstream SET inbound_req_headers = '{"content-type":"multipart/form-data; boundary=test"}', inbound_req_body = ?1"#,
+    [body],
+  ).unwrap();
+
+  for kind in ["request-transcription", "request-transcription-audio"] {
+    for (query, status) in [
+      ("day=2026-02-29&request_id=voice", 400),
+      ("day=2026-07-14&request_id=voice&row_id=2", 404),
+      ("day=2026-07-14&request_id=other", 404),
+      ("day=2026-07-14&request_id=voice&field=inbound_req_body", 400),
+    ] {
+      let reply = get_response(dir.path(), &sessions, &format!("/api/{kind}?{query}")).await;
+      assert_eq!(reply.status(), status);
+    }
+    let url = format!("/api/{kind}?day=2026-07-14&request_id=voice&row_id=1");
+    let reply = get_response(dir.path(), &sessions, &url).await;
+    assert_eq!(reply.status(), 200);
+    let body: serde_json::Value = serde_json::from_str(&reply.body).unwrap();
+    if kind == "request-transcription" {
+      assert_eq!(body, serde_json::json!({"text":"Good morning"}));
+    } else {
+      assert_eq!(body.as_object().unwrap().len(), 2);
+      assert_eq!(body["mime_type"], "audio/mpeg");
+      assert_eq!(body["data_base64"].as_str().unwrap().len(), 556);
+    }
+  }
 }

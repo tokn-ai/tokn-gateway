@@ -53,6 +53,26 @@ const MONITOR_OPERATIONS: &[(&str, &str)] = &[
   ("images_variations", "images/variations"),
 ];
 
+pub const TRANSCRIPTION_PATH: &str = "/backend-api/transcribe";
+
+/// Codex sends multipart audio without a model. Only this exact endpoint
+/// can identify it before routing, never a suffix or a query parameter.
+pub fn is_transcription(value: &str) -> bool {
+  if value == "transcription" {
+    return true;
+  }
+  let target = value.split(['?', '#']).next().unwrap_or_default();
+  let Some(prefix) = target.strip_suffix(TRANSCRIPTION_PATH) else {
+    return false;
+  };
+  prefix.is_empty()
+    || prefix.split_once("://").is_some_and(|(scheme, host)| {
+      (scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http"))
+        && !host.is_empty()
+        && !host.contains('/')
+    })
+}
+
 /// Safe label for request monitors. Typed operations and usage identify an
 /// LLM request even if it failed before a model or provider was selected.
 pub fn llm_operation(
@@ -73,6 +93,11 @@ pub fn llm_operation(
   if let Some(operation) = endpoint.and_then(known_operation) {
     return Some(operation);
   }
+  // Transcription is a client operation. An upstream rewrite on its own
+  // must not reclassify a different inbound request.
+  if endpoint.is_some_and(is_transcription) || inbound_url.is_some_and(is_transcription) {
+    return Some("transcription");
+  }
   // Image endpoints share the Responses usage shape. A known route tells
   // us the operation, whereas the token counters only identify a format.
   if has_route_identity {
@@ -87,8 +112,8 @@ pub fn llm_operation(
   usage_kind.and_then(known_operation)
 }
 
-/// Retain only a potential operation label when a URL arrives before route
-/// metadata. A raw path requires a model or provider to count as LLM traffic.
+/// Retain a suffix shared by inbound and upstream URLs until route identity
+/// is known. Check Codex transcription separately on the inbound path only.
 pub fn llm_path_hint(url: &str) -> Option<&'static str> {
   let target = url.split(['?', '#']).next()?;
   let path = match target.split_once("://") {
@@ -227,6 +252,53 @@ pub fn glob_match(pattern: &str, input: &str) -> bool {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn codex_transcription_requires_the_exact_path_but_no_model_or_usage() {
+    for path in [
+      "transcription",
+      TRANSCRIPTION_PATH,
+      "/backend-api/transcribe?key=secret",
+      "https://example.test/backend-api/transcribe#fragment",
+      "http://example.test/backend-api/transcribe",
+    ] {
+      assert!(is_transcription(path));
+      for routed in [false, true] {
+        assert_eq!(
+          llm_operation(Some(path), None, routed, None, None),
+          Some("transcription")
+        );
+        assert_eq!(
+          llm_operation(None, None, routed, Some(path), None),
+          Some("transcription")
+        );
+        assert_eq!(llm_operation(None, None, routed, None, Some(path)), None);
+      }
+    }
+    assert_eq!(llm_operation(None, Some("transcription"), true, None, None), None);
+    for path in [
+      "/transcribe",
+      "/backend-api/transcribe/",
+      "/backend-api/transcribe/results",
+      "/backend-api/Transcribe",
+      "/transcription",
+      "backend-api/transcribe",
+      "/other/backend-api/transcribe",
+      "https://example.test/prefix/backend-api/transcribe",
+      "https:///backend-api/transcribe",
+      "/status?next=/backend-api/transcribe",
+      "/v1/audio/transcriptions",
+      "/backend-api/codex/realtime/calls",
+    ] {
+      assert!(!is_transcription(path), "{path}");
+      assert_eq!(
+        llm_operation(Some(path), None, true, Some(path), Some(path)),
+        None,
+        "{path}"
+      );
+    }
+    assert_eq!(Endpoint::infer_from(TRANSCRIPTION_PATH), None);
+  }
 
   #[test]
   fn routed_image_paths_win_over_usage_shape_but_not_typed_endpoints() {

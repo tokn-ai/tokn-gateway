@@ -95,6 +95,11 @@ export function requestPath(request: RequestSummary): string {
   return displayPath(value);
 }
 
+// Older captures can use the placeholder "unknown" for a model-less request.
+export function recordedModel(model: string | null | undefined) {
+  return model && model !== "unknown" ? model : undefined;
+}
+
 function isSensitiveParameter(name: string): boolean {
   const normalized = name.toLowerCase().replaceAll("_", "-");
   return (

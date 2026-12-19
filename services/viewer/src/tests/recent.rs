@@ -49,6 +49,9 @@ fn request_window_only_exposes_recognized_llm_operations() {
         ('custom', 946684800000, '/private/chat/completions?key=secret', 429),
         ('edit', 946684800000, '/private/images/edits', 200),
         ('generate', 946684800000, NULL, 400),
+        ('audio', 946684800000, '/backend-api/transcribe', 200),
+        ('audio-url', 946684800000, NULL, 200),
+        ('other-audio', 946684800000, '/private/backend-api/transcribe', 200),
         ('unrouted-image', 946684800000, '/private/images/edits', 200),
         ('count', 946684800000, '/private/messages/count_tokens', 200),
         ('no-route', 946684800000, NULL, 200),
@@ -60,15 +63,19 @@ fn request_window_only_exposes_recognized_llm_operations() {
         ('custom', NULL, 'test', NULL),
         ('edit', NULL, 'gpt-image-2', '{"kind":"responses","total":36,"input_image_tokens":6}'),
         ('generate', 'test', NULL, NULL),
+        ('audio', 'test', 'unknown', NULL),
+        ('other-audio', 'test', 'unknown', NULL),
         ('count', 'test', 'test', '{"kind":"unknown","input":8}'),
         ('no-route', NULL, ' ', NULL),
         ('model-only', NULL, 'test', NULL);
       INSERT INTO request_downstream (request_id, inbound_req_url) VALUES
         ('inbound', '/private/V1/RESPONSES/?key=secret'),
         ('generate', '/private/images/generations?key=secret'),
+        ('audio-url', 'https://example.test/backend-api/transcribe?key=secret'),
         ('count', '/private/messages/count_tokens?path=/messages'),
         ('no-route', '/private/messages');
       INSERT INTO request_upstream (request_id, outbound_req_url) VALUES
+        ('other-audio', '/backend-api/transcribe'),
         ('outbound', '/private/responses/compact#secret');
       "#,
     )
@@ -90,7 +97,12 @@ fn request_window_only_exposes_recognized_llm_operations() {
   assert_eq!(row("edit").image_understanding, None);
   assert_eq!(row("generate").endpoint.as_deref(), Some("images_generations"));
   assert!(row("generate").failed);
-  for id in ["count", "no-route", "model-only", "unrouted-image"] {
+  for id in ["audio", "audio-url"] {
+    assert_eq!(row(id).endpoint.as_deref(), Some("transcription"));
+    assert_eq!(row(id).total_tokens, None);
+    assert!(!row(id).failed);
+  }
+  for id in ["count", "no-route", "model-only", "unrouted-image", "other-audio"] {
     assert_eq!(row(id).endpoint, None, "{id}");
   }
   let json = serde_json::to_string(&rows).unwrap();

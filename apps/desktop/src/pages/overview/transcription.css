@@ -1,0 +1,64 @@
+.trend-transcriptions {
+  font-variant-numeric: tabular-nums;
+}
+
+.trend-transcriptions dl {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin: auto 0;
+  padding: 12px 0;
+}
+
+.trend-transcriptions dt,
+.trend-transcriptions p,
+.transcription-incomplete {
+  color: var(--ui-muted);
+  font-size: 12px;
+}
+
+.trend-transcriptions dd {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.transcription-failures {
+  color: var(--ui-error);
+}
+
+.trend-transcriptions p,
+.trend-transcriptions progress {
+  margin: auto 0;
+}
+
+.trend-transcriptions progress {
+  width: 100%;
+  accent-color: var(--ui-accent);
+}
+
+.transcription-incomplete {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.transcription-incomplete button {
+  min-height: 28px;
+  padding: 4px 8px;
+  font-size: 12px;
+}
+
+.transcription-incomplete button {
+  border-color: transparent;
+  background: transparent;
+  color: var(--ui-accent-strong);
+}
+
+.transcription-incomplete {
+  margin-top: auto;
+  padding-top: 4px;
+  color: var(--ui-warning);
+}

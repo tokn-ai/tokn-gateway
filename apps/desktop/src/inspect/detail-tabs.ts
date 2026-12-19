@@ -19,6 +19,11 @@ const httpTabs = [
 export function detailTabs(kind: RequestKind) {
   if (kind === "conversation") return llmTabs;
   if (kind === "http") return httpTabs;
+  if (kind === "transcription")
+    return [
+      { id: "overview", label: "Transcription", icon: "microphone" },
+      ...sharedTabs,
+    ] as const;
   return [
     { id: "overview", label: imageOperationLabel(kind), icon: "image" },
     ...sharedTabs,

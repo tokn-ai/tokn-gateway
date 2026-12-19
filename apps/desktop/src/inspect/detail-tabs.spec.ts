@@ -12,6 +12,14 @@ assert.deepEqual(
   ["Image edit", "Payloads", "Metadata"],
 );
 assert.equal(detailTabs("images_generations")[0].label, "Image generation");
+assert.deepEqual(
+  detailTabs("transcription").map(({ id, label }) => [id, label]),
+  [
+    ["overview", "Transcription"],
+    ["payloads", "Payloads"],
+    ["metadata", "Metadata"],
+  ],
+);
 for (const tab of llm) assert.equal(parseDetailTab(tab), tab);
 assert.equal(parseDetailTab("client"), "payloads");
 assert.equal(parseDetailTab("provider"), "payloads");

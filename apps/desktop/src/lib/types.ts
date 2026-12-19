@@ -38,6 +38,18 @@ export interface DailyActivity {
   total_tokens: number | null;
   image_usage?: ImageActivity;
 }
+export interface TrendDay extends DailyActivity {
+  models: TrendModel[];
+}
+export interface TrendModel {
+  model: string;
+  providers: string[];
+  requests: number;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  cached_tokens: number | null;
+  total_tokens: number | null;
+}
 export interface ImageActivity {
   edits: number;
   generations: number;
@@ -436,6 +448,23 @@ export interface RequestFilters {
   url_path: string;
   status: string;
   errors_only: boolean;
+  images_only: boolean;
+}
+
+export interface TranscriptionResult {
+  text: string | null;
+}
+
+export type TranscriptionAudio =
+  | { mime_type: "audio/wav" | "audio/mpeg"; data_base64: string }
+  | { mime_type: null; data_base64: null };
+
+export interface TranscriptionActivity {
+  with_text: number;
+  empty: number;
+  unavailable: number;
+  failed: number;
+  latency_ms: number[];
 }
 
 export interface RequestIdentity {
@@ -456,10 +485,17 @@ export type InspectQuery =
       url_path?: string;
       status?: number;
       errors_only?: boolean;
+      images_only?: boolean;
       query?: string;
     }
   | { kind: "latest_requests"; limit?: number; cursor?: string }
-  | ({ kind: "request" | "request_llm_summary" } & RequestIdentity)
+  | ({
+      kind:
+        | "request"
+        | "request_llm_summary"
+        | "request_transcription"
+        | "request_transcription_audio";
+    } & RequestIdentity)
   | ({ kind: "request_payload"; field: string } & RequestIdentity)
   | ({
       kind: "request_llm_message" | "request_llm_tool_definition";

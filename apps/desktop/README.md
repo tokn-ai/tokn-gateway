@@ -48,6 +48,9 @@ Turn it off to include other HTTP traffic. Live remembers the choice on this
 device. Chat completions, messages, responses, routed compaction calls and
 routed `/images/edits`, `/images/generations` and `/images/variations` requests
 qualify even when they fail. A model name alone does not qualify a request.
+Codex calls to `/backend-api/transcribe` also appear with **LLM only**
+enabled. Look for the microphone or search for **Transcription**. The
+operation is identifiable even when the gateway has no model or token data.
 When workers report only an aggregate count, Live shows a dash for the
 unknown LLM count. Turn off **LLM only** to see the gateway total.
 
@@ -77,7 +80,9 @@ display as a dash. No archives are unpacked for Live.
 **Investigate** opens the latest failure among the loaded requests, or the
 newest request if none failed. An explicit request or session link takes
 precedence. Pick a UTC day, search, or jump to a time on the request timeline.
-The timeline and summary cover the entries loaded so far.
+The timeline and summary cover the entries loaded so far. **Images only**
+filters the request history to image edits, generations, variations and
+image understanding. Combine it with **Errors only** to find failed requests.
 
 The request header shows the outcome, timing and available token counts.
 A dash indicates a missing measurement. **Open session** jumps to the
@@ -101,6 +106,13 @@ request in the session tree when available.
 - **Tools** lists the tool definitions sent with a model request. Expand
   one to read its description, parameter types, required fields and original
   definition. For a namespace, open the group and select a tool inside it.
+- **Transcription** shows the text returned by `/backend-api/transcribe`.
+  **Empty transcript** means the response contained a blank text field.
+  **Transcript unavailable** means the field could not be read from the
+  capture. Choose **Load audio** to play a saved WAV or MP3 upload and
+  see its format, size and duration. This reads the local multipart capture
+  on demand, up to 10 MiB. It never fetches a remote audio reference.
+  Leaving the request or switching pages stops playback.
   Other HTTP requests have an **Overview** in place of Conversation and Tools.
 - **Payloads** follows the client request to the provider and back. Open
   individual headers or bodies to load them. For a failure, the shortcut in
@@ -132,17 +144,29 @@ To investigate a routing decision or a failure, use the request context.
   copy its API address or jump to its source. Inspect model scores or edit
   section-level TOML for defaults, profiles, routes, scores, retries and proxy
   routing rules.
-- **Trends** shows counts, reported tokens and request database sizes for
-  the last 7 or 30 UTC days including today, plus a 365-day calendar.
-  Sizes reflect files currently on disk, including compressed archives and
-  SQLite write-ahead logs. Total storage also covers usage and sessions.
-  **Analyze errors** reads up to the newest 100 log entries
-  for the selected date. Open the day's errors in Investigate for details.
-  Model totals cover the past 24 hours. Selecting a model searches the
-  chosen UTC log day.
+- **Trends** uses one period for daily activity, model usage, image requests
+  and transcriptions. Choose 7, 30 (default) or 365 UTC dates including today.
+  Pick model requests, reported tokens or request database size to chart it.
+  The year view displays a calendar. Older days load progressively. Switching
+  periods reuses loaded days, and **Refresh** reads the latest data.
+
+  Selecting a date leaves the period totals unchanged. **Analyze errors**
+  checks the newest 100 log entries for that date. **Open errors** opens
+  the day's failures in Investigate.
+
+  Choose **Investigate** on Image requests, Transcriptions or a model row
+  to open the current UTC month. The calendar includes all matching dates
+  this month, even before the reporting period, plus earlier dates in that
+  period. Dates without matching activity or a saved request log are disabled.
+  Hover or focus a date to preview its counts. Select a day to open the
+  filtered request list without changing the chart selection or totals.
+
+  Database sizes reflect files currently on disk for the selected dates,
+  including compressed archives and SQLite write-ahead logs. The storage
+  footer covers all dates, including the usage and session databases.
 
   **Image requests** shows the types of requests and the reported image
-  and text tokens for the selected 7 or 30 days. The total includes the
+  and text tokens for the selected period. The total includes the
   whole request, including any conversation context. The breakdown covers
   only reports with separate counts. A dash means the count was unavailable.
   These requests and tokens are already included in daily activity.
@@ -152,6 +176,13 @@ To investigate a routing decision or a failure, use the request context.
   counts without writing to either database. Older conversations appear in
   this breakdown only if they have image metadata. Open an individual
   conversation in Investigate to see any captured images.
+
+  **Transcriptions** counts completed Codex transcription requests in the
+  same period. Median and P95 measure request latency. Trends
+  reads the request history one day at a time, including archived responses,
+  and distinguishes returned text, empty text, missing results and failures.
+  It leaves model usage and token totals unchanged. Use **Refresh** to
+  include newly completed requests.
 
 ## Manage the gateway
 

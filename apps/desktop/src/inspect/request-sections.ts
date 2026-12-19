@@ -5,6 +5,7 @@ import {
   formatTimestamp,
   jsonRecord,
   numberField,
+  recordedModel,
   stringField,
 } from "./format";
 import { icon } from "./icons";
@@ -130,6 +131,7 @@ export function renderMetadata(
   timezone: TimezoneMode,
 ) {
   const overview = buildLlmRequestOverview(request);
+  const kind = requestKind(request);
   const classification =
     overview?.request_classification ?? readRequestClassification(request);
   const ts = numberField(request, "ts");
@@ -143,7 +145,7 @@ export function renderMetadata(
     ],
     ["Storage day", day],
     ["Provider", stringField(request, "provider_id")],
-    ["Model", stringField(request, "model")],
+    ["Model", recordedModel(stringField(request, "model"))],
     ["Account", stringField(request, "account_id")],
     ["Endpoint", stringField(request, "endpoint")],
   ];
@@ -152,8 +154,9 @@ export function renderMetadata(
       .filter(Boolean)
       .join(" · ");
     if (pipeline) fields.push(["Pipeline", pipeline]);
-    const kind = requestKind(request);
-    if (kind !== "http" && kind !== "conversation") {
+    if (kind === "transcription") {
+      fields.push(["Operation", "Transcription"]);
+    } else if (kind !== "http" && kind !== "conversation") {
       fields.push(["Operation", imageOperationLabel(kind)]);
     } else if (overview.usage.kind) {
       fields.push(["Usage type", overview.usage.kind]);
@@ -209,7 +212,7 @@ export function renderMetadata(
         )}
       </dl>
     </section>
-    ${overview ? renderUsage(overview.usage) : nothing}
+    ${overview && (kind !== "transcription" || request.usage_json) ? renderUsage(overview.usage) : nothing}
     <section aria-label="Raw data">
       <header class="section-heading"><h3>Raw data</h3></header>
       <div class="payload-stack">

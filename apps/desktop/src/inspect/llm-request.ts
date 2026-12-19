@@ -1,6 +1,7 @@
 import {
   imageOperation,
   isLlmEndpoint,
+  isTranscription,
   type ImageOperation,
 } from "../lib/llm-endpoint.js";
 import { jsonRecord, numberField, stringField } from "./format.js";
@@ -124,12 +125,19 @@ function endpointPath(value: unknown): string | undefined {
   }
 }
 
-export type RequestKind = "http" | "conversation" | ImageOperation;
+export type RequestKind =
+  "http" | "conversation" | "transcription" | ImageOperation;
 
 // Mirror the monitor's trust boundary. A known label is enough, but an
 // arbitrary proxy path also needs a model or provider before we inspect it.
 export function requestKind(request: Record<string, unknown>): RequestKind {
   const endpoint = stringField(request, "endpoint");
+  // Codex voice uploads have a dedicated path but no recorded model.
+  if (
+    isTranscription(endpoint) ||
+    isTranscription(stringField(request, "inbound_req_url"))
+  )
+    return "transcription";
   if (isLlmEndpoint(endpoint))
     return imageOperation(endpoint) ?? "conversation";
 
@@ -153,7 +161,7 @@ export function requestKind(request: Record<string, unknown>): RequestKind {
   // Image endpoints share the Responses token format. Use the recorded
   // operation before falling back to that generic format.
   const usage_kind = stringField(jsonRecord(request.usage_json) ?? {}, "kind");
-  return isLlmEndpoint(usage_kind)
+  return isLlmEndpoint(usage_kind) && !isTranscription(usage_kind)
     ? (imageOperation(usage_kind) ?? "conversation")
     : "http";
 }

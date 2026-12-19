@@ -9,7 +9,7 @@ use tokn_core::util::now_unix_ms;
 use tokn_persistence::requests::{day_key, open_day_db};
 use tokn_persistence::UsageDb;
 
-use crate::{trends_activity, trends_model_usage, DailyActivity, DbPaths, UsageSummary};
+use crate::{trends_activity, trends_model_usage, trends_period, DailyActivity, DbPaths, UsageSummary};
 
 const EDIT: &str = "/backend-api/codex/images/edits";
 const GENERATE: &str = "/backend-api/codex/images/generations";
@@ -170,6 +170,13 @@ fn completed_events_fill_only_missing_counts_including_a_missing_direction() {
   history.record("total", EDIT, 200, None, Some(json!({"output":0,"total":11})));
   history.capture("total", EDIT, stream);
   let day = history.activity();
+  let period = trends_period(&history.paths, &day.day, 1).unwrap();
+  assert_eq!(period[0].activity, day);
+  let model = &period[0].models[0];
+  assert_eq!(
+    (model.input_tokens, model.output_tokens, model.total_tokens),
+    (Some(14), Some(3), Some(21))
+  );
   assert_eq!(
     (day.input_tokens, day.output_tokens, day.total_tokens),
     (Some(14), Some(3), Some(21))
@@ -185,6 +192,53 @@ fn completed_events_fill_only_missing_counts_including_a_missing_direction() {
     (models[0].count, models[0].input_tokens, models[0].output_tokens),
     (2, 14, 3)
   );
+}
+
+#[test]
+fn recovers_only_the_matching_image_model_on_the_first_day_of_a_year() {
+  let mut history = History::new();
+  history.ts = time::macros::date!(2023 - 03 - 03)
+    .midnight()
+    .assume_utc()
+    .unix_timestamp()
+    * 1_000;
+  history.record("edit", EDIT, 200, None, Some(json!({"input": 7})));
+  history.capture(
+    "edit",
+    EDIT,
+    r#"{"usage":{"input_tokens":7,"output_tokens":5,"total_tokens":12,"output_tokens_details":{"image_tokens":5}}}"#,
+  );
+  Connection::open(&history.paths.usage_db)
+    .unwrap()
+    .execute(
+      r#"INSERT INTO requests (ts, model, usage_json) VALUES (?1, 'other', '{"input":3,"output":4}')"#,
+      [history.ts],
+    )
+    .unwrap();
+  let before = std::fs::read(&history.paths.usage_db).unwrap();
+  let captures = std::fs::read(history.day_db()).unwrap();
+  let year = trends_period(&history.paths, "2024-03-01", 365).unwrap();
+  let first = &year[0];
+  assert_eq!(first.activity.requests, 2);
+  assert_eq!(first.activity.input_tokens, Some(10));
+  assert_eq!(first.activity.output_tokens, Some(9));
+  assert_eq!(first.activity.total_tokens, Some(19));
+  let images = first.activity.image_usage.as_ref().unwrap();
+  assert_eq!((images.recovered, images.edits, images.breakdown_reports), (1, 1, 1));
+  assert_eq!(images.total_tokens, Some(12));
+  assert_eq!(images.output_image_tokens, Some(5));
+  assert_eq!(first.models.len(), 2);
+  assert_eq!(first.models[0].model, "other");
+  assert_eq!(first.models[0].total_tokens, Some(7));
+  let model = &first.models[1];
+  assert_eq!(model.model, "test-model");
+  assert_eq!(
+    (model.input_tokens, model.output_tokens, model.total_tokens),
+    (Some(7), Some(5), Some(12))
+  );
+  assert!(year[1..].iter().all(|day| day.activity.image_usage.is_none()));
+  assert_eq!(std::fs::read(&history.paths.usage_db).unwrap(), before);
+  assert_eq!(std::fs::read(history.day_db()).unwrap(), captures);
 }
 
 #[test]

@@ -1,225 +1,161 @@
-import { useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useMemo, useRef, type KeyboardEvent, type MouseEvent } from "react";
 import { number } from "../../components/Feedback";
 import { formatBytes } from "../../lib/format";
-import type { DailyActivity, StorageSummary } from "../../lib/types";
-import { activityPeriod } from "./trends";
+import { ActivityCalendar } from "./ActivityCalendar";
+import {
+  activity_day_count,
+  activityDayForKey,
+  axisTicks,
+  chartValues,
+  type ActivityDays,
+} from "./activity-calendar";
+import type { TrendMetric } from "./trends";
+import "./chart.css";
 
 const date = new Intl.DateTimeFormat(undefined, {
   month: "short",
   day: "numeric",
   timeZone: "UTC",
 });
+const full_date = new Intl.DateTimeFormat(undefined, {
+  dateStyle: "medium",
+  timeZone: "UTC",
+});
 const weekday = new Intl.DateTimeFormat(undefined, {
   weekday: "short",
   timeZone: "UTC",
 });
+const labels = {
+  requests: "Requests",
+  total_tokens: "Tokens",
+  db_size: "Request DB size",
+};
 
-const metrics = [
-  {
-    key: "requests",
-    label: "Requests",
-    empty: "No requests recorded for these dates.",
-  },
-  {
-    key: "total_tokens",
-    label: "Tokens",
-    empty: "No tokens reported for these dates.",
-  },
-  {
-    key: "db_size",
-    label: "Request DB size",
-    empty: "No request files on disk for these dates.",
-  },
-] as const;
-type VolumeMetric = (typeof metrics)[number]["key"];
-
-function valueLabel(metric: VolumeMetric, value?: number | null) {
-  if (value == null) return "—";
+function detail(metric: TrendMetric, value?: number) {
+  if (value == null) return "No data";
   if (metric === "db_size") return formatBytes(value);
-  return value >= 1_000_000 ? number(value) : value.toLocaleString();
-}
-
-function metricNote(
-  metric: VolumeMetric,
-  totals: ReturnType<typeof activityPeriod>["totals"],
-) {
-  if (metric === "requests") return "Recorded model attempts";
-  if (metric === "db_size") return "Current size of daily files and archives";
-  const counts = [
-    [totals.input_tokens, "input"],
-    [totals.output_tokens, "output"],
-    [totals.cached_tokens, "cached"],
-  ] as const;
-  return (
-    counts
-      .flatMap(([value, name]) =>
-        value == null ? [] : [`${number(value)} ${name}`],
-      )
-      .join(" · ") || "Reported tokens"
-  );
+  const unit = metric === "requests" ? "request" : "token";
+  return `${value.toLocaleString()} ${unit}${value === 1 ? "" : "s"}`;
 }
 
 export function VolumeChart({
-  rows,
-  storage,
-  today,
-  range,
+  days,
   selected_day,
   onSelect,
+  metric,
 }: {
-  rows?: DailyActivity[];
-  storage?: StorageSummary;
-  today: string;
-  range: 7 | 30;
+  days: ActivityDays;
   selected_day: string;
   onSelect: (day: string) => void;
+  metric: TrendMetric;
 }) {
-  const [chosen, setChosen] = useState<VolumeMetric>("requests");
-  const metric = rows ? chosen : "db_size";
-  const [preview, setPreview] = useState<string>();
   const buttons = useRef<Array<HTMLButtonElement | null>>([]);
-  const { days, totals } = useMemo(
-    () => activityPeriod(rows, storage, today, range),
-    [rows, storage, today, range],
-  );
-  const selected = days.find((item) => item.day === selected_day);
-  const active = days.find((item) => item.day === preview) ?? selected;
-  const maximum = Math.max(...days.map((day) => day[metric] ?? 0));
-  const peak = Math.ceil(maximum / 2) * 2;
-  const axis = metric === "db_size" ? formatBytes : number;
-  const missing = days.filter((day) => day[metric] == null).length;
+  const values = useMemo(() => chartValues(days, metric), [days, metric]);
+  const range = days.length;
+  if (!range) return null;
+  const today = days[range - 1].day;
+  const calendar = range === activity_day_count;
+  const selected = days.some(({ day }) => day === selected_day)
+    ? selected_day
+    : today;
 
-  function navigate(event: KeyboardEvent<HTMLButtonElement>, index: number) {
-    if (event.altKey || event.ctrlKey || event.metaKey) return;
-    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-    event.preventDefault();
-    const next = index + (event.key === "ArrowLeft" ? -1 : 1);
-    if (!days[next]) return;
-    onSelect(days[next].day);
-    buttons.current[next]?.focus();
+  function dayProps(index: number) {
+    const { day, value } = values[index];
+    const stamp = new Date(day);
+    return {
+      type: "button" as const,
+      "aria-label": `${(calendar ? full_date : date).format(stamp)} UTC · ${detail(metric, value)}`,
+      "aria-pressed": selected === day,
+      "data-align":
+        index < range * 0.2
+          ? "start"
+          : index >= range * 0.8
+            ? "end"
+            : undefined,
+      tabIndex: selected === day ? 0 : -1,
+      onClick(event: MouseEvent<HTMLButtonElement>) {
+        onSelect(day);
+        event.currentTarget.focus({ preventScroll: true });
+      },
+      ref: (button: HTMLButtonElement | null) => {
+        buttons.current[index] = button;
+      },
+      onKeyDown(event: KeyboardEvent<HTMLButtonElement>) {
+        if (event.altKey || event.ctrlKey || event.metaKey) return;
+        const next = activityDayForKey(
+          index,
+          range,
+          event.key,
+          calendar ? stamp.getUTCDay() : undefined,
+        );
+        if (next == null) return;
+        event.preventDefault();
+        if (next === index) return;
+        onSelect(days[next].day);
+        buttons.current[next]?.focus();
+      },
+    };
   }
 
-  if (!rows && !storage) return null;
+  const bytes = metric === "db_size";
+  const axis = bytes ? formatBytes : number;
+  const ticks = axisTicks(
+    Math.max(...values.map(({ value }) => value ?? 0)),
+    bytes,
+  );
 
   return (
-    <>
-      <div className="trend-metrics" role="group" aria-label="Daily metric">
-        {metrics.map(({ key, label }) => {
-          const value = totals[key];
-          return (
-            <button
-              type="button"
-              key={key}
-              disabled={key === "db_size" ? !storage : !rows}
-              aria-pressed={metric === key}
-              title={
-                value == null
-                  ? undefined
-                  : `${value.toLocaleString()} ${key === "db_size" ? "bytes" : label.toLowerCase()}`
-              }
-              onClick={() => setChosen(key)}
-            >
-              {label}
-              <strong>{valueLabel(key, value)}</strong>
-            </button>
-          );
-        })}
-      </div>
-      <div className="trend-note">
-        <span>
-          {date.formatRange(new Date(days[0].day), new Date(today))} UTC
-        </span>
-        <span>{metricNote(metric, totals)}</span>
-      </div>
-      {!peak ? (
-        <div className="activity-state" role="status">
-          {metrics.find(({ key }) => key === metric)?.empty}
-        </div>
+    <div
+      className="volume-chart"
+      role="group"
+      aria-label={`${labels[metric]} by UTC day`}
+      aria-describedby="volume-chart-keys"
+    >
+      <p className="sr-only" id="volume-chart-keys">
+        Use the arrow keys to select a date. Home and End select the first and
+        last date.
+      </p>
+      {calendar ? (
+        <ActivityCalendar
+          values={values}
+          dayProps={dayProps}
+          show_streaks={metric === "requests"}
+        />
       ) : (
-        <>
-          <div className="trend-chart">
-            <div className="trend-axis" aria-hidden="true">
-              <span>{axis(peak)}</span>
-              <span>{axis(peak / 2)}</span>
-              <span>0</span>
-            </div>
-            <div className="trend-plot" role="group" aria-label="Select a day">
-              {days.map((entry, index) => {
-                const { day } = entry;
-                const value = entry[metric];
-                const detail =
-                  value == null
-                    ? "No data"
-                    : metric === "db_size"
-                      ? formatBytes(value)
-                      : `${value.toLocaleString()} ${metric === "requests" ? "requests" : "tokens"}`;
-                const label = `${date.format(new Date(day))} UTC · ${detail}`;
-                return (
-                  <button
-                    type="button"
-                    key={day}
-                    className="trend-point"
-                    aria-pressed={selected_day === day}
-                    aria-label={label}
-                    title={label}
-                    tabIndex={(selected?.day ?? today) === day ? 0 : -1}
-                    onClick={() => onSelect(day)}
-                    onMouseEnter={() => setPreview(day)}
-                    onMouseLeave={() => setPreview(undefined)}
-                    onFocus={() => setPreview(day)}
-                    onBlur={() => setPreview(undefined)}
-                    ref={(button) => {
-                      buttons.current[index] = button;
-                    }}
-                    onKeyDown={(event) => navigate(event, index)}
-                  >
-                    {value == null ? (
-                      <span className="trend-gap">–</span>
-                    ) : (
-                      value > 0 && (
-                        <span
-                          className="trend-bar"
-                          style={{ height: `${(100 * value) / peak}%` }}
-                        />
-                      )
-                    )}
-                    {(range === 7 || index % 6 === 0 || day === today) && (
-                      <time dateTime={day}>
-                        {day === today
-                          ? "Today"
-                          : (range === 7 ? weekday : date).format(
-                              new Date(day),
-                            )}
-                      </time>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
+        <div className="trend-chart">
+          <div className="trend-axis" aria-hidden="true">
+            {ticks.map((tick) => (
+              <span key={tick}>{tick ? axis(tick) : "0"}</span>
+            ))}
           </div>
-          <div className="chart-caption">
-            {active ? (
-              <>
-                <time dateTime={active.day}>
-                  {date.format(new Date(active.day))}
-                </time>
-                <span>{valueLabel("requests", active.requests)} requests</span>
-                <span>
-                  {valueLabel("total_tokens", active.total_tokens)} tokens
-                </span>
-                <span>{valueLabel("db_size", active.db_size)} on disk</span>
-              </>
-            ) : (
-              "Select a day to check its log."
-            )}
-            {missing > 0 && (
-              <span>
-                {range - missing}/{range} days reported
-              </span>
-            )}
+          <div className="trend-guides" aria-hidden="true">
+            {ticks.map((tick) => (
+              <span key={tick} />
+            ))}
           </div>
-        </>
+          <div className="trend-plot" data-days={range}>
+            {values.map(({ day, value }, index) => (
+              <button key={day} className="trend-point" {...dayProps(index)}>
+                {value == null ? (
+                  <span className="trend-gap" />
+                ) : (
+                  <span
+                    className={value === 0 ? "trend-zero" : "trend-bar"}
+                    style={{ height: `${(100 * value) / ticks[0]}%` }}
+                  />
+                )}
+                {(range === 7 || index % 5 === 0 || day === today) && (
+                  <time dateTime={day}>
+                    {day === today
+                      ? "Today"
+                      : (range === 7 ? weekday : date).format(new Date(day))}
+                  </time>
+                )}
+              </button>
+            ))}
+          </div>
+        </div>
       )}
-    </>
+    </div>
   );
 }

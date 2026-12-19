@@ -250,7 +250,7 @@
   flex-shrink: 0;
   color: var(--ui-muted);
 }
-.live-model .live-image {
+.live-model .live-media {
   color: var(--ui-accent);
 }
 .live-model .live-fast {

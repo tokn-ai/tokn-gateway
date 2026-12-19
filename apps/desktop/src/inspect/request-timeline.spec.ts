@@ -78,6 +78,13 @@ assert.deepEqual(loadedRequestSummary([]), {
   models: [],
 });
 assert.equal(loadedRequestSummary([latest]).latest_error, undefined);
+const transcription = row(70_000, {
+  endpoint: "/backend-api/transcribe",
+  model: "unknown",
+});
+assert.deepEqual(loadedRequestSummary([transcription, latest]).models, [
+  { latest: transcription, count: 2 },
+]);
 const first_model = row(6000, { model: "first" });
 const next_model = row(5000, { model: "next", outbound_resp_status: 502 });
 const summary = loadedRequestSummary([

@@ -1,6 +1,7 @@
 import { LitElement, html, nothing } from "lit";
 import {
   formatTimestamp,
+  recordedModel,
   requestKey,
   requestOutcome,
   requestPath,
@@ -12,6 +13,7 @@ import {
 } from "./request-classification";
 import { imageOperationLabel } from "../lib/llm-endpoint";
 import { requestKind } from "./llm-request";
+import { icon } from "./icons";
 
 export class RequestList extends LitElement {
   static properties = {
@@ -48,19 +50,24 @@ export class RequestList extends LitElement {
           const route = [request.inbound_req_method, requestPath(request)]
             .filter(Boolean)
             .join(" ");
-          const title = request.model || route;
           const kind = requestKind({
             endpoint: request.endpoint,
             model: request.model,
             provider_id: request.provider_id,
             inbound_req_url: request.inbound_req_url,
           });
+          const transcription = kind === "transcription";
+          const title = transcription
+            ? "Transcription"
+            : recordedModel(request.model);
           const operation =
-            kind === "http" || kind === "conversation" ? undefined : kind;
+            kind === "http" || kind === "conversation" || transcription
+              ? undefined
+              : kind;
           const context =
             [request.provider_id, request.account_id]
               .filter(Boolean)
-              .join(" · ") || (request.model ? route : request.request_id);
+              .join(" · ") || (title ? route : request.request_id);
           return html`
             <li>
               <button
@@ -73,8 +80,8 @@ export class RequestList extends LitElement {
               >
                 <span
                   class="request-title"
-                  title=${request.model ? `${title} · ${route}` : route}
-                  >${title}</span
+                  title=${title ? `${title} · ${route}` : route}
+                  >${transcription ? icon("microphone", 14) : nothing}${title || route}</span
                 >
                 <time
                   class="row-time"

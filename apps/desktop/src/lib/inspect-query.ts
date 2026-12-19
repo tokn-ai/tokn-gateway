@@ -1,4 +1,14 @@
-import type { InspectQuery, RequestIdentity } from "./types";
+import type { InspectQuery, RequestFilters, RequestIdentity } from "./types";
+
+// History entries and paginated requests must describe the same filters.
+export function appendRequestFilters(
+  params: URLSearchParams,
+  filters: Partial<RequestFilters>,
+) {
+  for (const [key, value] of Object.entries(filters)) {
+    if (value) params.set(key, String(value));
+  }
+}
 
 // Existing lazy payload locators are local identifiers, never network URLs.
 // Convert them to a closed set of native queries at the transport boundary.
@@ -43,6 +53,7 @@ export function inspectQuery(locator: string): InspectQuery {
         url_path: text("url_path"),
         status: number("status"),
         errors_only: text("errors_only") === "true",
+        images_only: text("images_only") === "true",
         query: text("query"),
       };
     case "/api/requests/latest":
@@ -53,6 +64,10 @@ export function inspectQuery(locator: string): InspectQuery {
       };
     case "/api/request":
       return { kind: "request", ...identity() };
+    case "/api/request-transcription":
+      return { kind: "request_transcription", ...identity() };
+    case "/api/request-transcription-audio":
+      return { kind: "request_transcription_audio", ...identity() };
     case "/api/request-llm-summary":
       return { kind: "request_llm_summary", ...identity() };
     case "/api/request-payload":

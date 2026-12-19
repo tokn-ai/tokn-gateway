@@ -1,0 +1,65 @@
+use rusqlite::{functions::FunctionFlags, Connection};
+use serde_json::Value;
+use tokn_core::{endpoint::llm_operation, request_classification::has_image_input_usage};
+
+use crate::{schema::RequestSchema, Result};
+
+/// Shared by Trends and Investigate. Only direct image endpoints can recover
+/// missing usage from a saved response. Conversation images use recorded metadata.
+pub(crate) fn image_operation(
+  label: Option<&'static str>,
+  params: &Value,
+  usage: &Value,
+) -> Option<(&'static str, bool)> {
+  let purpose = &params["request_classification"]["purpose"];
+  match label {
+    Some(name @ ("images_edits" | "images_generations" | "images_variations")) => Some((name, true)),
+    Some("responses" | "chat_completions" | "messages")
+      if usage["output_image_tokens"].as_u64().is_some_and(|n| n > 0) && purpose != "compaction" =>
+    {
+      Some(("images_generations", false))
+    }
+    _ if purpose == "image_understanding"
+      || (purpose.is_null() && has_image_input_usage(label, usage["input_image_tokens"].as_u64())) =>
+    {
+      Some(("image_understanding", false))
+    }
+    _ => None,
+  }
+}
+
+/// Filter before LIMIT so sparse image days paginate like any other request list.
+pub(super) fn append_image_filter(conn: &Connection, sql: &mut String, schema: RequestSchema) -> Result<()> {
+  let identity = if schema.is_split() {
+    "c.endpoint, m.model, m.provider_id, d.inbound_req_url, u.outbound_req_url"
+  } else {
+    "endpoint, model, provider_id, inbound_req_url, outbound_req_url"
+  };
+  let metadata = if schema.has_params_json() {
+    // Skip JSON parsing on ordinary text requests. A compaction may still
+    // report image tokens, so keep its purpose when evaluating image usage.
+    "CASE WHEN m.params_json LIKE '%request_classification%' THEN m.params_json END,
+     CASE WHEN m.usage_json LIKE '%image%' THEN m.usage_json END"
+  } else {
+    "NULL, NULL"
+  };
+  sql.push_str(&format!(" AND tokn_image_request({identity}, {metadata})"));
+  conn.create_scalar_function(
+    "tokn_image_request",
+    7,
+    FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC | FunctionFlags::SQLITE_INNOCUOUS,
+    |ctx| {
+      let text = |i| ctx.get_raw(i).as_str().ok();
+      let json = |i| {
+        text(i)
+          .and_then(|s| serde_json::from_str::<Value>(s).ok())
+          .unwrap_or_default()
+      };
+      let routed = [text(1), text(2)].into_iter().flatten().any(|s| !s.trim().is_empty());
+      let usage = json(6);
+      let label = llm_operation(text(0), usage["kind"].as_str(), routed, text(3), text(4));
+      Ok(image_operation(label, &json(5), &usage).is_some())
+    },
+  )?;
+  Ok(())
+}

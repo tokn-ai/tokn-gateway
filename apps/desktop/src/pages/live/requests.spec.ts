@@ -5,9 +5,14 @@ import type {
   RequestProgress,
 } from "../../lib/types";
 import { formatBytes } from "../../lib/format";
-import { imageOperation, isLlmEndpoint } from "../../lib/llm-endpoint";
+import {
+  imageOperation,
+  isLlmEndpoint,
+  isTranscription,
+} from "../../lib/llm-endpoint";
 import {
   liveImageLabel,
+  liveModelLabels,
   modelIndicators,
   requestFeed,
   requestView,
@@ -359,6 +364,7 @@ for (const endpoint of [
   "images_edits",
   "images_generations",
   "images_variations",
+  "transcription",
 ]) {
   const matched = { ...stored, endpoint };
   const scoped = requestFeed(unknown, [matched], now, true);
@@ -367,6 +373,76 @@ for (const endpoint of [
   assert.equal(scoped.rows[0].endpoint, endpoint);
   assert.equal(scoped.in_flight, 1);
 }
+
+// The worker and the local history reader emit the safe label. Only
+// Investigate examines the full path, even if no model was recorded.
+for (const target of [
+  "/backend-api/transcribe",
+  "/backend-api/transcribe?key=private",
+  "https://example.test/backend-api/transcribe#private",
+]) {
+  assert.equal(isTranscription(target), true);
+  assert.equal(isLlmEndpoint(target), false);
+}
+for (const target of [
+  null,
+  "/transcribe",
+  "/transcription",
+  "/backend-api/transcribe/",
+  "/backend-api/transcribe/results",
+  "/backend-api/Transcribe",
+  "/other/backend-api/transcribe",
+  "https://example.test/other/backend-api/transcribe",
+  "/models?next=/backend-api/transcribe",
+  "/v1/audio/transcriptions",
+  "/backend-api/codex/realtime/calls",
+]) {
+  assert.equal(isTranscription(target), false);
+  assert.equal(isLlmEndpoint(target), false);
+}
+const audio = {
+  ...stored,
+  model: "unknown",
+  endpoint: "transcription",
+  input_tokens: null,
+  output_tokens: null,
+  cached_tokens: null,
+  status: 200,
+  elapsed_ms: 1400,
+};
+assert.equal(isTranscription(audio.endpoint), true);
+const transcribed = requestFeed(null, [audio, other_error], now);
+assert.equal(transcribed.rows.length, 1);
+assert.equal(transcribed.median, 1400);
+assert.equal(transcribed.tokens, null);
+assert.equal(transcribed.token_reports, 0);
+assert.deepEqual(liveModelLabels(transcribed.rows[0]), {
+  title: "Transcription",
+  subtitle: "/backend-api/transcribe",
+  icon: "mic",
+});
+for (const term of ["transcribe", "Transcription", "/backend-api/transcribe"]) {
+  assert.equal(requestView(transcribed, "all", term).rows.length, 1);
+}
+const uploading = requestFeed(
+  {
+    ...idle,
+    requests: [{ ...base, model: null, endpoint: audio.endpoint }],
+    in_flight: 1,
+  },
+  [],
+  now,
+);
+assert.equal(uploading.in_flight, 1);
+assert.equal(liveModelLabels(uploading.rows[0]).title, "Transcription");
+assert.deepEqual(
+  liveModelLabels({ ...uploading.rows[0], model: "speech-model" }),
+  {
+    title: "speech-model",
+    subtitle: "Transcription",
+    icon: "mic",
+  },
+);
 
 // Live gets safe labels only. The inspector can also derive a hint from a
 // routed path, but a raw URL in a Live snapshot must never pass the filter.
