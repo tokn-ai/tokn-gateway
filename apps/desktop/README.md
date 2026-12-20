@@ -40,8 +40,9 @@ Older workers and recordings may lack priority metadata.
 The picture icon identifies image requests. Search for **Image edit**,
 **Image generation**, **Image variation** or **Image understanding** to
 narrow the list. For new recordings, **Image understanding** means the current
-user message or the latest batch of tool results contains an image. Images
-replayed from earlier turns can still contribute to token totals. Older
+user message or the latest batch of tool results contains an image. In
+Responses requests, trailing text-only developer notes leave the tool image
+label intact. Replayed images can still contribute to token totals. Older
 recordings keep their original labels and counts.
 Hover over a token count to see any reported image and text subtotals.
 

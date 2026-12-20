@@ -116,6 +116,22 @@ fn tool_result_has_image(operation: Endpoint, item: &Value) -> Option<bool> {
   }
 }
 
+fn is_text_developer_note(item: &Value) -> bool {
+  if item["role"] != "developer" || item.get("type").is_some_and(|kind| kind != "message") {
+    return false;
+  }
+  match &item["content"] {
+    Value::String(text) => !text.trim().is_empty(),
+    Value::Array(parts) => {
+      !parts.is_empty()
+        && parts
+          .iter()
+          .all(|part| matches!(part["type"].as_str(), Some("input_text" | "text")) && present(&part["text"]))
+    }
+    _ => false,
+  }
+}
+
 /// Image tokens can include conversation history. Determine purpose from
 /// the final message or the group of tool results being returned together.
 fn has_active_image_input(operation: Endpoint, body: &Value) -> bool {
@@ -150,9 +166,12 @@ fn has_active_image_input(operation: Endpoint, body: &Value) -> bool {
       .take_while(|item| direct_part(item))
       .any(|item| is_image_part(operation, item));
   }
+  // Codex can append developer notes after returning tool results. Skip only
+  // that suffix so a later turn or tool call still ends the current batch.
   items
     .iter()
     .rev()
+    .skip_while(|item| operation == Endpoint::Responses && is_text_developer_note(item))
     .map_while(|item| tool_result_has_image(operation, item))
     .any(|has_image| has_image)
 }
@@ -417,6 +436,53 @@ mod tests {
       let body = json!({"input":[{"type":"computer_call_output","output":output}]});
       assert_eq!(classify_request(&endpoint, &body), None);
     }
+  }
+
+  #[test]
+  fn responses_tool_images_survive_trailing_developer_notes() {
+    let endpoint = RequestEndpoint::custom("/backend-api/codex/responses");
+    let tool = json!({"type":"custom_tool_call_output","output":[{"type":"input_image","file_id":"file"}]});
+    let note = json!({"type":"message","role":"developer","content":[{"type":"input_text","text":"note"}]});
+    let screenshot = json!({"type":"computer_call_output","output":{"type":"computer_screenshot","file_id":"file"}});
+    for input in [
+      json!([tool, note]),
+      json!([tool, {"type":"function_call_output","output":"done"}, note, note]),
+      json!([screenshot, {"role":"developer","content":"note"}]),
+      json!([tool, {"role":"developer","content":[{"type":"text","text":"note"}]}]),
+    ] {
+      let body = json!({"input":input});
+      assert_eq!(
+        classify_request(&endpoint, &body).map(|c| c.purpose),
+        Some(RequestPurpose::ImageUnderstanding),
+        "{input}"
+      );
+    }
+  }
+
+  #[test]
+  fn developer_notes_only_expose_the_immediately_preceding_responses_tool_batch() {
+    let endpoint = Endpoint::Responses.into();
+    let image = json!({"type":"input_image","file_id":"file"});
+    let tool = json!({"type":"custom_tool_call_output","output":[image]});
+    let note = json!({"role":"developer","content":"note"});
+    for boundary in [
+      json!({"role":"assistant","content":"done"}),
+      json!({"role":"user","content":"continue"}),
+      json!({"role":"system","content":"note"}),
+      json!({"type":"reasoning"}),
+      json!({"type":"function_call"}),
+      json!({"type":"unknown","role":"developer","content":"note"}),
+      json!({"role":"developer","content":[]}),
+      json!({"role":"developer","content":[{"type":"input_text","text":42}]}),
+      json!({"role":"developer","content":[image,{"type":"input_text","text":"note"}]}),
+    ] {
+      let body = json!({"input":[tool, boundary, note]});
+      assert_eq!(classify_request(&endpoint, &body), None, "{boundary}");
+    }
+    let user = json!({"input":[{"role":"user","content":[image]},note]});
+    assert_eq!(classify_request(&endpoint, &user), None);
+    let chat = json!({"messages":[{"role":"tool","content":[{"type":"image_url","image_url":"image"}]},note]});
+    assert_eq!(classify_request(&Endpoint::ChatCompletions.into(), &chat), None);
   }
 
   #[test]
