@@ -134,7 +134,7 @@ and gateway logs and exported databases may contain sensitive request data;
 directories are mode 0700 and files mode 0600. The private client API key is
 passed through process environment and is never embedded in generated files.
 
-The runner allows 40 seconds for shutdown. Only an exit code of zero plus the
+The runner allows 160 seconds for shutdown. Only an exit code of zero plus the
 gateway's persistence-cleanup confirmation permits export. Check
 `export_complete: true` before using the `export/` directory. A failed export may
 leave partial files; recover from the retained volume, rather than importing that

@@ -17,10 +17,16 @@ const SUPERVISED: &str = "TOKN_GATEWAY_SUPERVISED";
 const LAUNCHER_PID: &str = "TOKN_GATEWAY_LAUNCHER_PID";
 const HANDOFF: &[u8] = b"tokn-gateway transferred\n";
 const READY: &[u8] = b"tokn-gateway ready\n";
-// Allow the frontend's 30s HTTP grace and 5s persistence flush before
-// terminating the child. The launcher has additional time to reap it.
-const FRONTEND_GRACE: Duration = Duration::from_secs(37);
-const LAUNCHER_GRACE: Duration = Duration::from_secs(40);
+// The desktop supervisor does not link the router.
+#[cfg(not(feature = "runtime"))]
+const HTTP_GRACE: Duration = Duration::from_secs(30);
+#[cfg(feature = "runtime")]
+const HTTP_GRACE: Duration = tokn_router::server::SHUTDOWN_GRACE_PERIOD;
+// Public HTTP drain, persistence cleanup and process exit. The outer launcher
+// also allows the private worker listener to drain after public admission ends.
+pub(crate) const FRONTEND_GRACE: Duration =
+  Duration::from_secs(HTTP_GRACE.as_secs() + crate::PERSISTENCE_DRAIN_LIMIT.as_secs() + 2);
+const LAUNCHER_GRACE: Duration = Duration::from_secs(FRONTEND_GRACE.as_secs() + HTTP_GRACE.as_secs() + 3);
 
 /// Use a short path for macOS Unix sockets. Configuration identity is stable
 /// across binary versions, and explicit config paths keep test homes isolated.

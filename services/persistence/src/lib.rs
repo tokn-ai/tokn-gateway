@@ -22,6 +22,32 @@ pub use tokn_core::db::{DbPaths, HttpSnapshot, MessageRecord, PartRecord};
 pub(crate) use tokn_core::db::{Usage, UsageDetails};
 pub use usage::{UsageDb, UsageEventHandler};
 
+/// Only retry lock contention. Constraints, corruption and I/O errors need
+/// reporting, not a loop that can indefinitely stall unrelated requests.
+fn retry_busy<T>(metrics: &tokn_core::event::PersistenceMetrics, mut write: impl FnMut() -> Result<T>) -> Result<T> {
+  let mut delay_ms = 2;
+  let mut last_warning = std::time::Instant::now();
+  loop {
+    match write() {
+      Err(error) if is_busy(&error) && metrics.is_active() => {
+        if last_warning.elapsed() >= std::time::Duration::from_secs(5) {
+          tracing::warn!(?error, "persistence is busy; retaining pending writes");
+          last_warning = std::time::Instant::now();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+        delay_ms = (delay_ms * 2).min(250);
+      }
+      result => return result,
+    }
+  }
+}
+
+fn is_busy(error: &Error) -> bool {
+  matches!(error, Error::Sqlite { source }
+    if matches!(source.sqlite_error_code(), Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)))
+    || matches!(error, Error::Io { source } if source.kind() == std::io::ErrorKind::WouldBlock)
+}
+
 /// Open an existing SQLite database for queries without creating or migrating it.
 pub fn open_readonly(
   path: &std::path::Path,

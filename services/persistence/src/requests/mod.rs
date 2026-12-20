@@ -21,6 +21,7 @@ use time::macros::format_description;
 use crate::Result;
 
 pub mod bodies;
+mod compact;
 pub mod stages;
 
 pub use stages::{RequestEventHandler, RequestPersistenceOptions};
@@ -85,6 +86,7 @@ pub fn latest_version() -> u32 {
   migrate::latest_version(MIGRATIONS)
 }
 
+#[derive(Clone)]
 struct RequestMeta {
   day: String,
   started_at_ms: i64,
@@ -102,13 +104,38 @@ pub struct RequestsDb {
   conns: HashMap<String, DayConnection>,
   order: VecDeque<String>,
   request_meta: HashMap<String, RequestMeta>,
+  /// Only set while the caller holds the day lock and an open transaction.
+  batch_day: Option<String>,
 }
+
+// On Unix, closing a second descriptor for a database can release SQLite's
+// POSIX locks held by other threads in this process. The live connection
+// already keeps the inode alive, so compare stat results without opening it.
+#[cfg(unix)]
+#[derive(PartialEq, Eq, Hash)]
+struct DayIdentity(u64, u64);
+
+#[cfg(unix)]
+impl DayIdentity {
+  fn from_path(path: &Path) -> std::io::Result<Self> {
+    Ok(Self::from_metadata(&path.metadata()?))
+  }
+
+  fn from_metadata(metadata: &std::fs::Metadata) -> Self {
+    use std::os::unix::fs::MetadataExt;
+    Self(metadata.dev(), metadata.ino())
+  }
+}
+
+#[cfg(not(unix))]
+type DayIdentity = same_file::Handle;
 
 struct DayConnection {
   connection: Connection,
-  identity: same_file::Handle,
+  identity: DayIdentity,
   cache_scope: u64,
   schema_version: u32,
+  staged: Option<Vec<String>>,
 }
 
 impl RequestsDb {
@@ -119,6 +146,7 @@ impl RequestsDb {
       conns: HashMap::new(),
       order: VecDeque::new(),
       request_meta: HashMap::new(),
+      batch_day: None,
     })
   }
 
@@ -138,8 +166,12 @@ impl RequestsDb {
     Ok(out)
   }
 
-  pub(crate) fn lock_day(&self, day: &str) -> Result<RequestDayLock> {
-    Ok(RequestDayLock::acquire(&self.day_path(day))?)
+  fn lock_day(&self, day: &str) -> Result<Option<RequestDayLock>> {
+    if let Some(active) = &self.batch_day {
+      assert_eq!(active, day, "a write batch cannot span request days");
+      return Ok(None);
+    }
+    Ok(Some(RequestDayLock::acquire(&self.day_path(day))?))
   }
 
   fn day_path(&self, day: &str) -> PathBuf {
@@ -149,6 +181,10 @@ impl RequestsDb {
   /// Borrow (or open) the day connection keyed by `day` (e.g. `"2026-05-19"`).
   /// The caller holds that day's lock while accessing the connection.
   fn conn_for_day(&mut self, key: &str) -> Result<&mut DayConnection> {
+    if let Some(active) = &self.batch_day {
+      assert_eq!(active, key);
+      return Ok(self.conns.get_mut(key).expect("locked batch connection"));
+    }
     let path = self.day_path(key);
     if self.conns.get(key).is_some_and(|cached| !cached.matches_path(&path)) {
       self.conns.remove(key);
@@ -168,14 +204,16 @@ impl RequestsDb {
     Ok(self.conns.get_mut(key).expect("opened requests db"))
   }
 
-  /// Lock and open the pinned day for an existing request. An unknown request
-  /// or a connection open failure preserves the stage's no-op behavior.
-  fn locked_conn_for_request(&mut self, request_id: &str) -> Result<Option<(RequestDayLock, &mut DayConnection)>> {
+  /// An unknown request is distinct from a failed database open.
+  fn locked_conn_for_request(
+    &mut self,
+    request_id: &str,
+  ) -> Result<Option<(Option<RequestDayLock>, &mut DayConnection)>> {
     let Some(day) = self.pinned_day(request_id).map(str::to_owned) else {
       return Ok(None);
     };
     let lock = self.lock_day(&day)?;
-    Ok(self.conn_for_day(&day).ok().map(|conn| (lock, conn)))
+    Ok(Some((lock, self.conn_for_day(&day)?)))
   }
 
   /// A self-contained rejection may follow an inbound-connection record.
@@ -206,9 +244,15 @@ impl RequestsDb {
     let Some(meta) = self.request_meta.remove(request_id) else {
       return;
     };
-    if !self.request_meta.values().any(|other| other.day == meta.day) {
-      self.conns.remove(&meta.day);
-      self.order.retain(|day| day != &meta.day);
+    if self.batch_day.is_none() {
+      self.release_idle(&meta.day);
+    }
+  }
+
+  fn release_idle(&mut self, day: &str) {
+    if !self.request_meta.values().any(|other| other.day == day) {
+      self.conns.remove(day);
+      self.order.retain(|entry| entry != day);
     }
   }
 }
@@ -216,7 +260,7 @@ impl RequestsDb {
 impl DayConnection {
   fn open(path: &Path) -> Result<Self> {
     let (connection, schema_version) = open_recording_day(path)?;
-    let identity = same_file::Handle::from_path(path)?;
+    let identity = DayIdentity::from_path(path)?;
     // Let the writer retain its cache while idle without keeping a file handle
     // open that could interfere with maintenance replacing or removing a day.
     let mut scope = DefaultHasher::new();
@@ -227,11 +271,12 @@ impl DayConnection {
       identity,
       cache_scope: scope.finish(),
       schema_version,
+      staged: None,
     })
   }
 
   fn matches_path(&self, path: &Path) -> bool {
-    same_file::Handle::from_path(path).is_ok_and(|identity| identity == self.identity)
+    DayIdentity::from_path(path).is_ok_and(|identity| identity == self.identity)
   }
 }
 
@@ -414,6 +459,24 @@ fn select_row(conn: &Connection, request_id: &str) -> Result<Option<serde_json::
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[cfg(unix)]
+  #[test]
+  fn cached_day_tracks_the_file_across_rename_and_replacement() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("2000-01-01.db");
+    let original = DayConnection::open(&path)?;
+    assert!(original.matches_path(&path));
+    let renamed = dir.path().join("renamed.db");
+    std::fs::rename(&path, &renamed)?;
+    assert!(!original.matches_path(&path));
+    assert!(original.matches_path(&renamed));
+    let replacement = DayConnection::open(&path)?;
+    assert!(replacement.matches_path(&path));
+    assert!(!original.matches_path(&path));
+    assert_ne!(original.cache_scope, replacement.cache_scope);
+    Ok(())
+  }
 
   #[test]
   fn fresh_day_file_has_canonical_columns() {

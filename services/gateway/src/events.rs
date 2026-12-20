@@ -4,7 +4,7 @@ use anyhow::Result;
 use std::path::Path;
 use std::sync::Arc;
 use tokn_config::v2::PersistencePlan;
-use tokn_core::event::{spawn_event_loop, EventBus, EventHandler};
+use tokn_core::event::{spawn_event_loop, EventBus, EventHandler, PersistenceMetrics};
 use tokn_maintenance::{ArchiveEventHandler, ArchiveRuntime};
 use tokn_persistence::{RequestEventHandler, RequestPersistenceOptions, SessionEventHandler, UsageEventHandler};
 
@@ -54,20 +54,28 @@ impl RuntimeEvents {
     observers: impl FnOnce() -> EventObservers,
   ) -> Result<Self> {
     let mut handlers: Vec<Box<dyn EventHandler>> = Vec::new();
+    let metrics = PersistenceMetrics::default();
     let requests_dir = if persistence.enabled() {
       let paths = persistence.resolve_paths()?;
-      handlers.push(Box::new(RequestEventHandler::with_body_delta_options(
-        paths.requests_dir.clone(),
-        RequestPersistenceOptions {
-          record_request_bodies: persistence.record_request_bodies(),
-          body_max_bytes: persistence.body_max_bytes(),
-        },
-        persistence.body_delta_depth(),
-        persistence.body_delta_window(),
-      )?));
-      handlers.push(Box::new(UsageEventHandler::new(paths.usage_db)?));
+      handlers.push(Box::new(
+        RequestEventHandler::with_body_delta_options(
+          paths.requests_dir.clone(),
+          RequestPersistenceOptions {
+            record_request_bodies: persistence.record_request_bodies(),
+            body_max_bytes: persistence.body_max_bytes(),
+          },
+          persistence.body_delta_depth(),
+          persistence.body_delta_window(),
+        )?
+        .buffered(metrics.clone())?,
+      ));
+      handlers.push(Box::new(
+        UsageEventHandler::new(paths.usage_db)?.with_metrics(metrics.clone()),
+      ));
       if persistence.record_sessions() {
-        handlers.push(Box::new(SessionEventHandler::new(paths.sessions_db)?));
+        handlers.push(Box::new(
+          SessionEventHandler::new(paths.sessions_db)?.with_metrics(metrics.clone()),
+        ));
       }
       Some(paths.requests_dir)
     } else {
@@ -75,7 +83,6 @@ impl RuntimeEvents {
     };
 
     let observers = observers();
-    handlers.extend(observers.requests);
     let archive = requests_dir.and_then(|requests_dir| match retention {
       Retention::Disabled => None,
       Retention::ArchiveOnly => tokn_maintenance::start_request_archive_worker(
@@ -93,8 +100,14 @@ impl RuntimeEvents {
       ),
     });
 
-    let events = Arc::new(EventBus::new(persistence.write_queue_capacity().max(256)));
-    spawn_event_loop(events.subscribe(), handlers);
+    let events = Arc::new(EventBus::with_persistence(
+      persistence.write_queue_capacity().max(256),
+      handlers,
+      metrics,
+    ));
+    if !observers.requests.is_empty() {
+      spawn_event_loop(events.subscribe(), observers.requests);
+    }
     Ok(Self { events, archive })
   }
 

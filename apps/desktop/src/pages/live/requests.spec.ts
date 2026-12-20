@@ -5,6 +5,7 @@ import type {
   RequestProgress,
 } from "../../lib/types";
 import { formatBytes } from "../../lib/format";
+import { delayedWriteAge } from "../../lib/persistence";
 import {
   imageOperation,
   isLlmEndpoint,
@@ -50,8 +51,14 @@ const snapshot: LiveSnapshot = {
   workers: 2,
   reporting: 1,
   in_flight: 3,
+  oldest_pending_write_ms: null,
   requests: [base],
 };
+for (const age of [undefined, null, 0, 4_999]) {
+  assert.equal(delayedWriteAge(age), undefined);
+}
+assert.equal(delayedWriteAge(5_000), "5s");
+assert.equal(delayedWriteAge(1_210_000), "20m 10s");
 const error = {
   ...stored,
   row_id: "43",

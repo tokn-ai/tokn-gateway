@@ -249,10 +249,12 @@ describe("container agent-test runner", () => {
     expect(wait.options.timeout_ms).toBe(7000);
     const agent_stop = engine.calls.findIndex(({ args }) => args[0] === "stop" && args.at(-1) === wait.args[1]);
     const gateway_stop = engine.calls.findIndex(({ args }) => args[0] === "stop" && args.at(-1) === `${report.run_id}-gateway`);
+    const gateway_run = engine.calls.find(({ args }) => args[0] === "run" && args.includes(`${report.run_id}-gateway`))!;
+    expect(gateway_run.args[gateway_run.args.indexOf("--stop-timeout") + 1]).toBe("160");
     expect(agent_stop).toBeGreaterThan(-1);
     expect(agent_stop).toBeLessThan(gateway_stop);
-    expect(engine.calls[gateway_stop].args.slice(0, 4)).toEqual(["stop", "--time", "40", `${report.run_id}-gateway`]);
-    expect(engine.calls[gateway_stop].options.timeout_ms).toBeGreaterThanOrEqual(40_000);
+    expect(engine.calls[gateway_stop].args.slice(0, 4)).toEqual(["stop", "--time", "160", `${report.run_id}-gateway`]);
+    expect(engine.calls[gateway_stop].options.timeout_ms).toBeGreaterThan(160_000);
     expectCleaned(engine);
   });
 

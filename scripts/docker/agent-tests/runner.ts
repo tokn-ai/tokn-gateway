@@ -2,6 +2,7 @@ import { chmodSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from "
 import { join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 
+import { gatewayStopSeconds } from "../runtime";
 import { resolveAgent, type AgentTestCase, type AgentTestResult } from "./agents";
 import { checked, directNetworkEnv, type ContainerEngine } from "./engine";
 import { resolveMode } from "./modes";
@@ -116,7 +117,7 @@ export async function runSuite(engine: ContainerEngine, suite: AgentTestSuite, o
     if (!api_key) throw new Error("Unable to create a private agent-test API key");
     // Register before starting so cancellation during `run -d` still cleans up.
     gateway_started = true;
-    await checked(engine, ["run", "-d", "--name", gateway_name, "--network", network_name, "--stop-timeout", "40", ...directNetworkEnv, "--env", "RUST_LOG=info", ...mounts, suite.gateway_image, "--config", config_path, "serve", ...suite.serve_args], { signal: options.signal });
+    await checked(engine, ["run", "-d", "--name", gateway_name, "--network", network_name, "--stop-timeout", String(gatewayStopSeconds), ...directNetworkEnv, "--env", "RUST_LOG=info", ...mounts, suite.gateway_image, "--config", config_path, "serve", ...suite.serve_args], { signal: options.signal });
     await waitReady(engine, gateway_name, options.signal);
     for (const { testCase, adapter, evaluate, mode, input } of prepared) {
       options.signal?.throwIfAborted();
@@ -165,7 +166,9 @@ export async function runSuite(engine: ContainerEngine, suite: AgentTestSuite, o
     if (gateway_started) {
       try {
         note("Stopping gateway and exporting private databases");
-        await checked(engine, ["stop", "--time", "40", gateway_name], { timeout_ms: 50_000 });
+        await checked(engine, ["stop", "--time", String(gatewayStopSeconds), gateway_name], {
+          timeout_ms: (gatewayStopSeconds + 10) * 1000,
+        });
         const state = await containerState(engine, gateway_name);
         report.gateway_exit_code = state.ExitCode;
         const logs = await engine.run(["logs", gateway_name]);

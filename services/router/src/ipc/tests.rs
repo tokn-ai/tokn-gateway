@@ -901,8 +901,8 @@ operation = "translate_compatible"
 }
 
 #[tokio::test]
-async fn worker_progress_is_private_to_local_observers() {
-  use super::protocol::{WireContext, PROGRESS_PATH};
+async fn worker_telemetry_is_private_to_local_observers() {
+  use super::protocol::{WireContext, PERSISTENCE_PATH, PROGRESS_PATH};
   use base64::Engine;
   let (plan, service) = mount_config(address(), "/api").into_parts();
   let states = build_worker_runtime_states(
@@ -917,33 +917,46 @@ async fn worker_progress_is_private_to_local_observers() {
   let info = live.worker_info("fixture");
   let prepare = WorkerReload::new(|_| async { unreachable!() });
   let worker = Worker::start_with(move |path, stopped| {
-    serve_reloadable_worker_with_progress(path, live, info, prepare, || vec!["private"], async {
-      let _ = stopped.await;
-    })
+    serve_reloadable_worker_with_telemetry(
+      path,
+      live,
+      info,
+      prepare,
+      || vec!["private"],
+      || Some(serde_json::json!({"queue_depth": 3})),
+      async {
+        let _ = stopped.await;
+      },
+    )
   })
   .await;
 
-  let get = || Request::get(PROGRESS_PATH);
-  let response = super::transport::exchange(&worker.path, get().body(Body::empty()).unwrap())
-    .await
-    .unwrap();
-  assert_eq!(response.status(), StatusCode::OK);
-  assert_eq!(to_bytes(response.into_body(), 100).await.unwrap(), r#"["private"]"#);
-
-  let mut context = context();
-  context.origin = RequestOrigin::Api;
-  context.listener_id = "api".into();
-  let wire = WireContext::new(context, PROGRESS_PATH.into());
-  let metadata = base64::engine::general_purpose::STANDARD.encode(serde_json::to_vec(&wire).unwrap());
-  for builder in [
-    get().header(CONTEXT_HEADER, metadata),
-    get().header(CONTEXT_HEADER, ""),
-    Request::post(PROGRESS_PATH),
+  for (path, expected) in [
+    (PROGRESS_PATH, r#"["private"]"#),
+    (PERSISTENCE_PATH, r#"{"queue_depth":3}"#),
   ] {
-    let response = super::transport::exchange(&worker.path, builder.body(Body::empty()).unwrap())
+    let get = || Request::get(path);
+    let response = super::transport::exchange(&worker.path, get().body(Body::empty()).unwrap())
       .await
       .unwrap();
-    assert!(response.status().is_client_error());
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(to_bytes(response.into_body(), 100).await.unwrap(), expected);
+
+    let mut context = context();
+    context.origin = RequestOrigin::Api;
+    context.listener_id = "api".into();
+    let wire = WireContext::new(context, path.into());
+    let metadata = base64::engine::general_purpose::STANDARD.encode(serde_json::to_vec(&wire).unwrap());
+    for builder in [
+      get().header(CONTEXT_HEADER, metadata),
+      get().header(CONTEXT_HEADER, ""),
+      Request::post(path),
+    ] {
+      let response = super::transport::exchange(&worker.path, builder.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+      assert!(response.status().is_client_error());
+    }
   }
   worker.stop().await;
 }

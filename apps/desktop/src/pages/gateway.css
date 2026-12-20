@@ -191,6 +191,31 @@
   font-size: 12px;
 }
 
+.gateway-persistence :is(th, td) {
+  padding-inline: 10px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.gateway-persistence :is(th, td):not(:first-child, [colspan]) {
+  text-align: right;
+}
+
+.gateway-persistence td[colspan] {
+  color: var(--ui-muted);
+  text-align: left;
+}
+
+.gateway-write-delay {
+  color: var(--ui-warning);
+  font-weight: 600;
+}
+
+.gateway-write-failures {
+  color: var(--ui-error);
+  font-weight: 600;
+}
+
 .gateway-bind {
   gap: 6px;
 }

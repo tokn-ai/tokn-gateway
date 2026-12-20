@@ -4,6 +4,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use tokio::sync::{broadcast, oneshot};
 
+mod persistence;
+pub use persistence::{PersistenceMetrics, PersistenceStatus};
+
 /// Top-level event flowing on the in-process broadcast bus.
 ///
 /// Subdomain enums group related variants so consumers can `match` on the
@@ -73,7 +76,8 @@ pub enum SessionEvent {
   Expired { session_id: String },
 }
 
-/// Non-blocking event emitter backed by a tokio broadcast channel.
+/// Event emitter with optional bounded persistence writers and a broadcast
+/// channel for independent, best-effort observers.
 ///
 /// Cloneable; subscribers obtain independent [`broadcast::Receiver`]s via
 /// [`EventBus::subscribe`]. The channel carries `Arc<Event>` so every
@@ -84,6 +88,7 @@ pub enum SessionEvent {
 pub struct EventBus {
   tx: broadcast::Sender<Arc<Event>>,
   active_finalizers: Arc<AtomicUsize>,
+  persistence: Option<Arc<persistence::Persistence>>,
 }
 
 impl EventBus {
@@ -95,7 +100,40 @@ impl EventBus {
     Self {
       tx,
       active_finalizers: Arc::new(AtomicUsize::new(0)),
+      persistence: None,
     }
+  }
+
+  /// Register writers before accepting traffic. Bypass the lossy broadcast
+  /// for request persistence, including ingress rejections.
+  pub fn with_persistence(capacity: usize, writers: Vec<Box<dyn EventHandler>>, metrics: PersistenceMetrics) -> Self {
+    let mut bus = Self::new(capacity);
+    if !writers.is_empty() {
+      bus.persistence = Some(Arc::new(persistence::Persistence::start(capacity, writers, metrics)));
+    }
+    bus
+  }
+
+  pub fn persistence_status(&self) -> Option<PersistenceStatus> {
+    self.persistence.as_ref().map(|writers| writers.status())
+  }
+
+  /// Completed handler deliveries across all persistence queues. Unlike
+  /// depth this advances when a finalizer enqueues work during shutdown.
+  pub fn persistence_progress(&self) -> u64 {
+    self.persistence.as_ref().map_or(0, |writers| writers.progress())
+  }
+
+  /// A connection may be blocked on admission when HTTP drain begins.
+  /// Bound that wait so the caller can join it and flush admitted events.
+  pub fn begin_drain(&self, grace: std::time::Duration) {
+    if let Some(writers) = &self.persistence {
+      writers.begin_drain(grace);
+    }
+  }
+
+  pub fn persistence_rejected(&self) -> bool {
+    self.persistence.as_ref().is_some_and(|writers| writers.rejected())
   }
 
   /// Subscribe to events. The returned receiver only sees events emitted
@@ -104,13 +142,16 @@ impl EventBus {
     self.tx.subscribe()
   }
 
-  /// Emit an event without blocking. The event is wrapped in an `Arc` so
-  /// subscribers share a single allocation. No-op if there are no
-  /// subscribers.
+  /// Admission waits only when a configured persistence queue is full.
+  /// The consumer threads run independently of the async runtime.
   pub fn emit(&self, event: Event) {
+    let event = Arc::new(event);
+    if let (Some(writers), Event::Requests(_)) = (&self.persistence, &*event) {
+      writers.push(&event);
+    }
     // broadcast::Sender::send returns Err only when there are no active
     // receivers; treat that as "nobody listening" and drop quietly.
-    let _ = self.tx.send(Arc::new(event));
+    let _ = self.tx.send(event);
   }
 
   /// Publish the portable request event through the standard event bus.
@@ -133,11 +174,14 @@ impl EventBus {
       self.active_finalizers.load(Ordering::Acquire)
     );
     while self.active_finalizers.load(Ordering::Acquire) != 0 {
-      tokio::task::yield_now().await;
+      tokio::time::sleep(std::time::Duration::from_millis(2)).await;
     }
     tracing::debug!("no active finalizers, sending shutdown signal");
     let (tx, rx) = oneshot::channel();
     let _ = self.tx.send(Arc::new(Event::Shutdown(Mutex::new(Some(tx)))));
+    if let Some(writers) = &self.persistence {
+      writers.shutdown().await;
+    }
     let _ = rx.await;
   }
 }
@@ -182,6 +226,14 @@ pub trait EventHandler: Send + 'static {
   /// Handle a single event. Calls to one handler remain sequential and ordered.
   fn handle(&mut self, event: &Event);
 
+  /// A bounded sequence in arrival order. Writers can share one commit
+  /// across adjacent stages. Other handlers retain per-event semantics.
+  fn handle_batch(&mut self, events: &[Arc<Event>]) {
+    for event in events {
+      self.handle(event);
+    }
+  }
+
   /// Called once before the consumer thread exits.
   fn flush(&mut self) {}
 }
@@ -193,13 +245,11 @@ impl EventBus {
   }
 }
 
-/// Spawn a background dispatcher with one ordered worker queue per handler.
+/// Spawn a background dispatcher for best-effort observers.
 ///
 /// The dispatcher drains the bounded broadcast receiver without running
-/// handler work itself. This prevents one slow handler from making every
-/// handler lose events while preserving arrival order within each handler.
-/// Worker queues are unbounded so temporary persistence stalls do not discard
-/// events. Shutdown waits for every queued event and handler flush to complete.
+/// handler work itself. Small bounded queues absorb bursts. Reliable gateway
+/// writers use [EventBus::with_persistence] instead.
 pub fn spawn_event_loop(
   mut receiver: broadcast::Receiver<Arc<Event>>,
   handlers: Vec<Box<dyn EventHandler>>,
@@ -209,7 +259,7 @@ pub fn spawn_event_loop(
     let mut senders = Vec::with_capacity(handlers.len());
     let mut workers = Vec::with_capacity(handlers.len());
     for mut handler in handlers {
-      let (tx, rx) = mpsc::channel::<Arc<Event>>();
+      let (tx, rx) = mpsc::sync_channel::<Arc<Event>>(64);
       senders.push(Some(tx));
       workers.push(std::thread::spawn(move || {
         while let Ok(event) = rx.recv() {
@@ -229,12 +279,15 @@ pub fn spawn_event_loop(
             break;
           }
           for (handler_index, sender) in senders.iter_mut().enumerate() {
-            let stopped = sender
-              .as_ref()
-              .is_some_and(|sender| sender.send(event.clone()).is_err());
-            if stopped {
-              tracing::error!(handler_index, "event handler worker stopped before shutdown");
-              *sender = None;
+            if let Some(tx) = sender {
+              match tx.try_send(event.clone()) {
+                Ok(()) => {}
+                Err(mpsc::TrySendError::Full(_)) => tracing::warn!(handler_index, "observer lagged; skipped event"),
+                Err(mpsc::TrySendError::Disconnected(_)) => {
+                  tracing::error!(handler_index, "event handler worker stopped before shutdown");
+                  *sender = None;
+                }
+              }
             }
           }
         }
@@ -308,9 +361,10 @@ mod tests {
 
   #[tokio::test]
   async fn slow_handler_does_not_block_or_drop_other_handlers() {
-    const EVENT_COUNT: usize = 32;
+    // Saturate the blocked observer's entire queue.
+    const EVENT_COUNT: usize = 96;
 
-    let bus = EventBus::new(8);
+    let bus = EventBus::new(EVENT_COUNT);
     let receiver = bus.subscribe();
     let slow_count = Arc::new(AtomicUsize::new(0));
     let fast_count = Arc::new(AtomicUsize::new(0));
@@ -355,7 +409,7 @@ mod tests {
       fast_handler_finished_while_slow_handler_was_blocked,
       "fast handler should drain independently of the blocked handler"
     );
-    assert_eq!(slow_count.load(Ordering::Relaxed), EVENT_COUNT);
+    assert_eq!(slow_count.load(Ordering::Relaxed), 65);
     assert_eq!(fast_count.load(Ordering::Relaxed), EVENT_COUNT);
   }
 }

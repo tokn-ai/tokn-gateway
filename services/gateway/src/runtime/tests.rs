@@ -54,7 +54,18 @@ fn model_refresh_changes_require_restart() {
 #[cfg(unix)]
 #[tokio::test]
 async fn worker_reports_requests_with_persistence_disabled() -> Result<()> {
-  use crate::progress::{worker_progress, worker_socket_path};
+  check_worker_telemetry(false).await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn worker_reports_persistence_alongside_request_progress() -> Result<()> {
+  check_worker_telemetry(true).await
+}
+
+#[cfg(unix)]
+async fn check_worker_telemetry(enabled: bool) -> Result<()> {
+  use crate::progress::{worker_persistence, worker_progress, worker_socket_path, workers_persistence};
   use std::time::Duration;
   use tokn_router::dispatch::{DispatchContext, RequestDispatcher, RequestOrigin};
   use tokn_router::ipc::{WorkerEndpoint, WorkerPool};
@@ -82,10 +93,18 @@ provider = {{ kind = "any" }}
 providers = ["openai"]
 model = {{ kind = "capability" }}
 operation = "translate_compatible"
-[service.persistence]
+[service.models]
 enabled = false
+[service.persistence]
+enabled = {enabled}
+usage_db_path = {:?}
+sessions_db_path = {:?}
+requests_dir = {:?}
 "#,
-      SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 4141))
+      SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 4141)),
+      temp.path().join("usage.db"),
+      temp.path().join("sessions.db"),
+      temp.path().join("requests"),
     ),
     &path,
   )?;
@@ -115,6 +134,12 @@ enabled = false
     while worker_progress(&path, &worker_id).await.is_err() {
       tokio::time::sleep(Duration::from_millis(10)).await;
     }
+    let status = worker_persistence(&path, &worker_id).await?;
+    assert_eq!(status.is_some(), enabled);
+    let missing = uuid::Uuid::new_v4().simple().to_string();
+    let statuses = workers_persistence(&path, [missing.as_str(), worker_id.as_str()]).await;
+    assert!(!statuses.contains_key(&missing));
+    assert_eq!(statuses.get(&worker_id), status.as_ref());
     let context = DispatchContext {
       listener_id: "api".into(),
       origin: RequestOrigin::Api,
@@ -135,6 +160,16 @@ enabled = false
         assert_eq!(row.request_id, "req-progress-test");
         assert!(row.failed);
         assert!(!serde_json::to_string(&rows)?.contains("private"));
+        if enabled {
+          let status = worker_persistence(&path, &worker_id)
+            .await?
+            .expect("persistence enabled");
+          assert_eq!(status.write_failures, 0);
+          if status.last_write_ms.is_none() || status.queue_depth > 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            continue;
+          }
+        }
         break Ok::<_, anyhow::Error>(());
       }
       tokio::time::sleep(Duration::from_millis(10)).await;

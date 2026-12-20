@@ -11,7 +11,7 @@ use std::sync::Arc;
 use tokio::net::UnixListener;
 use tokio::sync::watch;
 use tokn_config::v2::{CompiledConfig, PersistencePlan};
-use tokn_core::event::{EventBus, EventHandler};
+use tokn_core::event::EventBus;
 use tokn_maintenance::ArchiveEventHandler;
 use tokn_router::frontend::BoundFrontend;
 use tokn_router::ipc::WorkerPool;
@@ -43,7 +43,6 @@ pub struct Gateway {
   lease: Option<ParentLease>,
   persistence: PersistencePlan,
   events: Arc<EventBus>,
-  handlers: Vec<Box<dyn EventHandler>>,
   reloader: AdminReloader,
 }
 
@@ -79,8 +78,7 @@ impl Gateway {
       .map(|_| FrontendOwner::for_launch().map(Arc::new))
       .transpose()?;
     let persistence = service.persistence().clone();
-    let handlers = crate::ingress::handlers(&persistence)?;
-    let events = Arc::new(EventBus::new(persistence.write_queue_capacity().max(256)));
+    let events = Arc::new(crate::ingress::events(&persistence)?);
     let pool = Arc::new(WorkerPool::empty(&plan)?);
     let mut frontend =
       tokn_router::frontend::Frontend::new_with_events(plan, service, access, pool.dispatcher(), events.clone())?;
@@ -127,14 +125,13 @@ impl Gateway {
       lease,
       persistence,
       events,
-      handlers,
       reloader,
     })
   }
 
   /// Start retention only after binding succeeds. Advertise the actual maintained directory to workers.
   pub async fn serve(
-    mut self,
+    self,
     settings: impl Serialize,
     default_rollout: RolloutPolicy,
     maintenance_handlers: Vec<Box<dyn ArchiveEventHandler>>,
@@ -143,7 +140,6 @@ impl Gateway {
     let (directory, maintenance) =
       tokn_maintenance::start_v2_maintenance(&self.persistence, maintenance_handlers)?.unzip();
     let events = self.events.clone();
-    let _event_thread = tokn_core::event::spawn_event_loop(events.subscribe(), std::mem::take(&mut self.handlers));
     let result = self.serve_bound(settings, default_rollout, directory, shutdown).await;
     let cleanup = crate::finish_events(&events, maintenance).await;
     result.and(cleanup)
@@ -168,8 +164,10 @@ impl Gateway {
       self.reloader,
     )?;
     let control = host.serve(self.listener, worker_shutdown);
+    let events = self.events;
     let public = self.frontend.serve(async move {
       let _ = public_shutdown.changed().await;
+      events.begin_drain(tokn_router::server::SHUTDOWN_GRACE_PERIOD);
     });
     let released = async {
       match (self.owner, self.lease) {

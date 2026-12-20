@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, Copy, Play, RefreshCw, RotateCw, Square } from "lucide-react";
 import { ErrorMessage, PageHeading } from "../components/Feedback";
+import { GatewayPersistence } from "../components/GatewayPersistence";
 import { useGateway } from "../lib/gateway";
 import { api } from "../lib/tauri";
 import { useResource } from "../lib/useResource";
@@ -25,6 +26,8 @@ const worker_labels = {
   stale: "Stale",
   exiting: "Draining",
 };
+
+const readRuntime = () => api.runtimeStatus({ include_persistence: true });
 
 function GatewayLines() {
   return (
@@ -54,7 +57,7 @@ function GatewayLines() {
 export function Gateway({ active }: { active: boolean }) {
   const gateway = useGateway();
   const configuration = useResource(api.gatewayConfiguration);
-  const runtime = useResource(api.runtimeStatus);
+  const runtime = useResource(readRuntime);
   const [pending, setPending] = useState<Operation | null>(null);
   const [action_error, setActionError] = useState("");
   const [message, setMessage] = useState("");
@@ -254,6 +257,8 @@ export function Gateway({ active }: { active: boolean }) {
           {message}
         </p>
       )}
+
+      {workers.length > 0 && <GatewayPersistence workers={workers} />}
 
       <section className="gateway-section" aria-labelledby="frontend-heading">
         <header>

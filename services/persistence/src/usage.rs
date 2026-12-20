@@ -271,6 +271,7 @@ impl UsageDb {
 
 pub struct UsageEventHandler {
   db: UsageDb,
+  metrics: tokn_core::event::PersistenceMetrics,
   pending: HashMap<String, PendingUsageRecord>,
 }
 
@@ -278,8 +279,14 @@ impl UsageEventHandler {
   pub fn new(usage_db: PathBuf) -> Result<Self> {
     Ok(Self {
       db: UsageDb::open(&usage_db)?,
+      metrics: Default::default(),
       pending: HashMap::new(),
     })
+  }
+
+  pub fn with_metrics(mut self, metrics: tokn_core::event::PersistenceMetrics) -> Self {
+    self.metrics = metrics;
+    self
   }
 
   fn ensure_pending(&mut self, request_id: &str, attempt: u32, ts: i64) -> &mut PendingUsageRecord {
@@ -311,7 +318,7 @@ impl UsageEventHandler {
         .or_else(|| pending.usage.as_ref().and_then(usage_json));
       let endpoint = request_endpoint_from_str(pending.endpoint.as_deref());
       let model = pending.model.as_deref().unwrap_or("");
-      self.db.record(&UsageRecord {
+      let record = UsageRecord {
         ts: pending.ts,
         session_id: pending.session_id.as_deref(),
         request_id: &pending.request_id,
@@ -327,7 +334,8 @@ impl UsageEventHandler {
         usage_json: usage_json.as_deref(),
         ctx_json: ctx_json.as_deref(),
         status: pending.status,
-      })?;
+      };
+      crate::retry_busy(&self.metrics, || self.db.record(&record))?;
     }
     let complete = self
       .pending
@@ -541,7 +549,8 @@ impl EventHandler for UsageEventHandler {
       },
     };
     if let Err(error) = result {
-      tracing::warn!(%error, request_id, attempt, "usage persistence write failed");
+      self.metrics.write_failed();
+      tracing::warn!(?error, request_id, attempt, "usage persistence write failed");
     }
   }
 }
@@ -883,6 +892,85 @@ mod tests {
       )
       .unwrap();
     assert_eq!(user.as_deref(), Some("client-a"));
+  }
+
+  #[tokio::test]
+  async fn burst_keeps_history_and_usage_in_sync_after_a_stalled_writer() -> anyhow::Result<()> {
+    use crate::request_files::RequestDayLock;
+    use crate::requests::{day_key, RequestEventHandler};
+    use std::time::Duration;
+    use tokn_core::event::{EventBus, PersistenceMetrics};
+
+    const COUNT: usize = 160;
+    let root = tempfile::tempdir()?;
+    let usage_path = root.path().join("usage.db");
+    let dir = root.path().join("requests");
+    let metrics = PersistenceMetrics::default();
+    let history = RequestEventHandler::new(dir.clone())?.buffered(metrics.clone())?;
+    let usage = UsageEventHandler::new(usage_path.clone())?.with_metrics(metrics.clone());
+    let bus = EventBus::with_persistence(32, vec![Box::new(history), Box::new(usage)], metrics);
+    let ts = 1_700_000_000_000;
+    let path = dir.join(format!("{}.db", day_key(ts)));
+    let lock = RequestDayLock::try_acquire(&path)?;
+    let producer = tokio::task::spawn_blocking({
+      let bus = bus.clone();
+      move || {
+        for index in 0..COUNT {
+          let id = format!("burst-{index}");
+          let started = StageEvent::Started {
+            request_endpoint: RequestEndpoint::Known(Endpoint::Responses),
+          };
+          for stage in [
+            started,
+            extract_summary(),
+            resolve_summary(),
+            send_summary(),
+            converted_response_summary(),
+          ] {
+            bus.emit(request_stage(&id, 0, ts, stage));
+          }
+          let tokens = Usage {
+            total_tokens: Some(5),
+            ..Default::default()
+          };
+          bus.emit(request_record(&id, 0, ts, RecordEvent::Usage(tokens)));
+          bus.emit(request_stage(
+            &id,
+            0,
+            ts + 10,
+            StageEvent::Completed {
+              success: true,
+              attempts: 1,
+            },
+          ));
+        }
+      }
+    });
+    tokio::time::timeout(Duration::from_secs(10), async {
+      while bus.persistence_status().unwrap().queue_depth != 32 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+      }
+    })
+    .await?;
+    assert!(!producer.is_finished());
+    drop(lock);
+    producer.await?;
+    bus.shutdown().await;
+    let health = bus.persistence_status().unwrap();
+    assert_eq!(health.queue_depth, 0);
+    assert_eq!(health.write_failures, 0);
+    let db = Connection::open(path)?;
+    db.execute("ATTACH ?1 AS usage", [usage_path.to_str().unwrap()])?;
+    let count: i64 = db.query_row(
+      "SELECT count(*) FROM request_connection AS r JOIN usage.requests AS u USING (request_id)
+       JOIN request_metadata AS m USING (request_id)
+       WHERE r.status=200 AND u.status=200 AND json_extract(r.ctx_json,'$.latency_ms')=10
+       AND json_extract(m.usage_json,'$.total')=5 AND json_extract(u.usage_json,'$.total')=5",
+      [],
+      |row| row.get(0),
+    )?;
+    assert_eq!(count, COUNT as i64);
+    Ok(())
   }
 
   #[test]

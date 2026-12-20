@@ -105,6 +105,11 @@ pub async fn serve(
     frontend_maintenance_dir,
     observers,
   )?;
+  let shutdown = async {
+    let result = shutdown.await;
+    events.events().begin_drain(tokn_router::server::SHUTDOWN_GRACE_PERIOD);
+    result
+  };
   let result = serve_runtime(
     config,
     mode,
@@ -244,6 +249,7 @@ async fn serve_worker(
 ) -> Result<()> {
   let info = live.worker_info(tokn_core::util::version::full());
   let runtime = live.clone();
+  let events = reload.events.clone();
   let prepare = tokn_router::ipc::WorkerReload::new(move |revision| {
     let reload = reload.clone();
     let runtime = runtime.clone();
@@ -254,12 +260,13 @@ async fn serve_worker(
     }
   });
   let (stop_tx, stop_rx) = watch::channel(false);
-  let server: BoxFuture<'static, _> = Box::pin(tokn_router::ipc::serve_reloadable_worker_with_progress(
+  let server: BoxFuture<'static, _> = Box::pin(tokn_router::ipc::serve_reloadable_worker_with_telemetry(
     socket_path,
     live,
     info,
     prepare,
     move || progress.snapshot(),
+    move || events.persistence_status(),
     wait_for_shutdown(stop_rx),
   ));
   supervise_listeners(vec![server], stop_tx, shutdown).await

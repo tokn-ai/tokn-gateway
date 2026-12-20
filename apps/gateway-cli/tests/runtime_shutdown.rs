@@ -48,6 +48,24 @@ fn frontend(home: &Path, config: &Path) -> Child {
   start_command(home, config, &["frontend"], "frontend-stderr.log")
 }
 
+async fn runtime_report(home: &Path, path: &Path) -> serde_json::Value {
+  let output = tokio::time::timeout(
+    WAIT,
+    Command::new(env!("CARGO_BIN_EXE_tokn-gateway"))
+      .env("HOME", home)
+      .arg("--config")
+      .arg(path)
+      .arg("runtime-status")
+      .kill_on_drop(true)
+      .output(),
+  )
+  .await
+  .unwrap()
+  .unwrap();
+  assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+  serde_json::from_slice(&output.stdout).unwrap()
+}
+
 #[tokio::test]
 async fn gateway_maintains_history_across_worker_lifetimes_and_viewer_reads_it_offline() {
   let home = tempfile::tempdir().unwrap();
@@ -108,6 +126,13 @@ async fn gateway_maintains_history_across_worker_lifetimes_and_viewer_reads_it_o
   );
   ready(&mut worker, address, home.path()).await;
   wait_for_prune(worker_db.clone(), home.path().join("stderr.log")).await;
+  let report = runtime_report(home.path(), &config).await;
+  let persistence = &report["workers"][0]["persistence"];
+  assert!(persistence["queue_depth"].is_u64());
+  assert!(persistence["oldest_pending_ms"].is_u64());
+  assert!(persistence.get("last_write_ms").is_some());
+  assert_eq!(persistence["write_failures"], 0);
+  assert_eq!(persistence["pending_bodies"], 0);
   signal(&frontend, "-TERM");
   assert!(tokio::time::timeout(WAIT, frontend.wait())
     .await
@@ -216,22 +241,7 @@ level = "info"
 "#
   );
   fs::write(&path, &original).unwrap();
-  let runtime_status = || async {
-    let output = tokio::time::timeout(
-      WAIT,
-      Command::new(env!("CARGO_BIN_EXE_tokn-gateway"))
-        .arg("--config")
-        .arg(&path)
-        .arg("runtime-status")
-        .kill_on_drop(true)
-        .output(),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
-  };
+  let runtime_status = || runtime_report(home.path(), &path);
   assert!(runtime_status().await.is_null());
 
   let mut frontend = frontend(home.path(), &path);
@@ -275,6 +285,7 @@ level = "info"
   assert_eq!(workers[0]["state"], "current");
   assert!(workers[0]["weight"].as_u64().unwrap() > 0);
   assert_eq!(workers[0]["in_flight"], 0);
+  assert!(workers[0].get("persistence").is_none());
 
   let upstream_task = tokio::spawn(async move {
     for _ in 0..2 {

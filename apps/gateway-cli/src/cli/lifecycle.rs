@@ -8,7 +8,9 @@ use tokio::process::Command;
 use tokio::sync::watch;
 use tokn_core::util::shutdown::ShutdownSignal;
 use tokn_gateway::control::{self, LaunchMode};
+use tokn_gateway::progress::{workers_persistence, PersistenceStatus};
 use tokn_gateway::split::{self, ForceShutdown, WorkerRegistration, WorkerSettings};
+use tokn_gateway::status::RuntimeStatus;
 
 #[derive(Args, Debug)]
 #[command(args_conflicts_with_subcommands = true)]
@@ -69,9 +71,39 @@ pub async fn reload(config: Option<&Path>) -> Result<()> {
 
 pub async fn runtime_status(config: Option<&Path>) -> Result<()> {
   let path = config_path(config)?;
-  let status = control::runtime_status(&path).await?;
+  let status = runtime_report(&path).await?;
   println!("{}", serde_json::to_string(&status)?);
   Ok(())
+}
+
+#[derive(serde::Serialize)]
+struct RuntimeWorker {
+  #[serde(flatten)]
+  worker: tokn_router::routing::WorkerStatus,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  persistence: Option<PersistenceStatus>,
+}
+
+/// Enrich the report at the client so the frontend control protocol stays
+/// compatible with workers and frontends of different versions.
+async fn runtime_report(path: &Path) -> Result<Option<RuntimeStatus<RuntimeWorker>>> {
+  let Some(report) = control::runtime_status(path).await? else {
+    return Ok(None);
+  };
+  let mut persistence = workers_persistence(path, report.workers.iter().map(|worker| worker.worker_id.as_str())).await;
+  let workers = report
+    .workers
+    .into_iter()
+    .map(|worker| RuntimeWorker {
+      persistence: persistence.remove(&worker.worker_id),
+      worker,
+    })
+    .collect();
+  Ok(Some(RuntimeStatus {
+    frontend_pid: report.frontend_pid,
+    main_worker_id: report.main_worker_id,
+    workers,
+  }))
 }
 
 pub async fn stop_frontend(config: Option<&Path>) -> Result<()> {

@@ -14,7 +14,7 @@ use std::time::Duration;
 use tokio::net::{TcpListener, UnixStream};
 use tokio::sync::{mpsc, oneshot};
 use tokn_access::AccessStore;
-use tokn_core::event::{spawn_event_loop, EventBus};
+use tokn_core::event::{EventBus, PersistenceMetrics};
 use tokn_persistence::requests::read_request_row;
 use tokn_persistence::{RequestEventHandler, RequestPersistenceOptions};
 use tokn_router::frontend::Frontend;
@@ -91,7 +91,7 @@ async fn requests_are_forwarded(configured_capture_limit: Option<usize>, body_le
   assert_eq!(service.request_limits().max_wire_bytes(), usize::MAX);
   assert_eq!(service.request_limits().max_decoded_bytes(), usize::MAX);
   let access = Arc::new(AccessStore::disabled());
-  let events = Arc::new(EventBus::new(128));
+  let metrics = PersistenceMetrics::default();
   let requests_dir = tempfile::tempdir().unwrap();
   let persistence = RequestEventHandler::with_options(
     requests_dir.path().to_path_buf(),
@@ -101,7 +101,8 @@ async fn requests_are_forwarded(configured_capture_limit: Option<usize>, body_le
     },
   )
   .unwrap();
-  let event_thread = spawn_event_loop(events.subscribe(), vec![Box::new(persistence)]);
+  let persistence = persistence.buffered(metrics.clone()).unwrap();
+  let events = Arc::new(EventBus::with_persistence(128, vec![Box::new(persistence)], metrics));
 
   let states = build_worker_runtime_states(plan.clone(), service.clone(), &[], access.clone(), events.clone()).unwrap();
   let runtime = Arc::new(LiveRuntime::new(states, 0));
@@ -178,7 +179,7 @@ async fn requests_are_forwarded(configured_capture_limit: Option<usize>, body_le
   stop_worker.send(()).unwrap();
   worker_task.await.unwrap().unwrap();
   events.shutdown().await;
-  event_thread.join().unwrap();
+  assert_eq!(events.persistence_status().unwrap().write_failures, 0);
   upstream_task.abort();
 
   for (request_id, marker, body) in completed_requests {

@@ -7,6 +7,7 @@ import {
   containerOk,
   defaultTag,
   gatewayImageRepo,
+  gatewayStopSeconds,
   scriptDir,
 } from "./runtime";
 
@@ -155,14 +156,19 @@ function loadHintForTag(tag: string): string {
   return `run \`bun --cwd scripts docker load --tag ${tag} <image.tar>\` first`;
 }
 
+function stopGateway(names: ContainerNames): void {
+  if (resourceExists("container", names.gatewayContainer)) {
+    container(["stop", "--time", String(gatewayStopSeconds), names.gatewayContainer]);
+    container(["rm", names.gatewayContainer]);
+  }
+}
+
 export function up(args: string[] = []): void {
   const parsed = parseUpArgs(args);
   const names = namesForTag(parsed.tag);
   ensureImage(names.gatewayImage, loadHintForTag(parsed.tag));
   ensureNetwork(names);
-  if (resourceExists("container", names.gatewayContainer)) {
-    container(["rm", "-f", names.gatewayContainer]);
-  }
+  stopGateway(names);
   copyLocalRouterFiles(names, parsed);
   const portArgs: string[] = [];
   if (parsed.port !== undefined) {
@@ -177,7 +183,7 @@ export function up(args: string[] = []): void {
     "--name",
     names.gatewayContainer,
     "--stop-timeout",
-    "40",
+    String(gatewayStopSeconds),
     "--network",
     names.networkName,
     ...portArgs,
@@ -202,10 +208,7 @@ export function down(args: string[] = []): void {
   const tagged = parseTaggedArgs(args, defaultTag);
   if (tagged.rest.length !== 0) throw new UsageError("down does not accept positional arguments");
   const names = namesForTag(tagged.tag);
-  if (resourceExists("container", names.gatewayContainer)) {
-    container(["stop", "--time", "40", names.gatewayContainer]);
-    container(["rm", names.gatewayContainer]);
-  }
+  stopGateway(names);
   if (resourceExists("network", names.networkName)) {
     container(["network", "rm", names.networkName]);
   }

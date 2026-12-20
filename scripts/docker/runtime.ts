@@ -6,6 +6,8 @@ export const tmpRoot = "/tmp";
 export const engine = process.env.TOKN_CONTAINER_ENGINE ?? "podman";
 export const defaultTag = "ci";
 export const gatewayImageRepo = "tokn-gateway-cli";
+// Allow 30s for HTTP shutdown, 120s for persistence and 10s for process exit.
+export const gatewayStopSeconds = 160;
 export const agentImage = "tokn-agent-runner:ci";
 export const gatewayArtifactName = "tokn-gateway-cli-image";
 export const repoRoot = resolve(scriptDir, "../..");

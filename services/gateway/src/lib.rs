@@ -2,6 +2,11 @@
 
 pub mod progress;
 
+// The lightweight desktop supervisor and the full gateway must agree on how
+// long a worker may keep draining after its listeners have stopped.
+#[cfg(any(unix, feature = "runtime"))]
+const PERSISTENCE_DRAIN_LIMIT: std::time::Duration = std::time::Duration::from_secs(120);
+
 #[cfg(unix)]
 pub mod status;
 #[cfg(unix)]
