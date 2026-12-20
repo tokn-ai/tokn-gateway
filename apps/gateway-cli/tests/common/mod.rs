@@ -8,7 +8,7 @@ use tempfile::TempDir;
 use tokio::time::{sleep, Duration};
 use tokn_config::{Config, ModelFamily, RouteMode};
 use tokn_core::account::{AccountConfig, AccountTier, AuthType, Secret};
-use tokn_core::event::{spawn_event_loop, EventBus};
+use tokn_core::event::{EventBus, PersistenceMetrics};
 use tokn_persistence::{read_request_row, RequestEventHandler, UsageEventHandler};
 
 pub struct RequestsHarness {
@@ -16,7 +16,6 @@ pub struct RequestsHarness {
   pub requests_dir: PathBuf,
   pub usage_db: PathBuf,
   pub events: Arc<EventBus>,
-  event_thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl RequestsHarness {
@@ -24,17 +23,23 @@ impl RequestsHarness {
     let tmp = tempfile::tempdir().expect("create temp db dir");
     let requests_dir = tmp.path().join("requests");
     let usage_db = tmp.path().join("usage.db");
-    let events = Arc::new(EventBus::new(1024));
-    let receiver = events.subscribe();
-    let request_handler = RequestEventHandler::new(requests_dir.clone()).expect("create requests event handler");
-    let usage_handler = UsageEventHandler::new(usage_db.clone()).expect("create usage event handler");
-    let event_thread = spawn_event_loop(receiver, vec![Box::new(request_handler), Box::new(usage_handler)]);
+    let metrics = PersistenceMetrics::default();
+    let request_handler = RequestEventHandler::new(requests_dir.clone())
+      .and_then(|handler| handler.buffered(metrics.clone()))
+      .expect("create requests event handler");
+    let usage_handler = UsageEventHandler::new(usage_db.clone())
+      .expect("create usage event handler")
+      .with_metrics(metrics.clone());
+    let events = Arc::new(EventBus::with_persistence(
+      1024,
+      vec![Box::new(request_handler), Box::new(usage_handler)],
+      metrics,
+    ));
     Self {
       _tmp: tmp,
       requests_dir,
       usage_db,
       events,
-      event_thread: Some(event_thread),
     }
   }
 
@@ -52,9 +57,7 @@ impl RequestsHarness {
 
   pub async fn shutdown(&mut self) {
     self.events.shutdown().await;
-    if let Some(thread) = self.event_thread.take() {
-      thread.join().expect("join event loop");
-    }
+    assert_eq!(self.events.persistence_status().unwrap().write_failures, 0);
   }
 
   pub fn usage_session_id(&self, request_id: &str) -> Option<String> {

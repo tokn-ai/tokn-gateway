@@ -17,6 +17,7 @@ const PENDING_RETENTION_MS: i64 = 24 * 60 * 60 * 1_000;
 /// Builds semantic session trees directly from live request events.
 pub struct SessionEventHandler {
   db: SessionsDb,
+  metrics: tokn_core::event::PersistenceMetrics,
   pending: HashMap<String, PendingSession>,
 }
 
@@ -97,8 +98,14 @@ impl SessionEventHandler {
   pub fn new(path: PathBuf) -> Result<Self> {
     Ok(Self {
       db: SessionsDb::open(&path)?,
+      metrics: Default::default(),
       pending: HashMap::new(),
     })
+  }
+
+  pub fn with_metrics(mut self, metrics: tokn_core::event::PersistenceMetrics) -> Self {
+    self.metrics = metrics;
+    self
   }
 
   fn handle_request(&mut self, event: &RequestEvent) {
@@ -216,8 +223,9 @@ impl SessionEventHandler {
       tracing::debug!(request_id, "live session capture had no semantic messages");
       return;
     };
-    if let Err(error) = self.db.record_tree(&record) {
-      tracing::warn!(error = %error, request_id, session_id = %record.session_id, "live session persistence write failed");
+    if let Err(error) = crate::retry_busy(&self.metrics, || self.db.record_tree(&record)) {
+      self.metrics.write_failed();
+      tracing::warn!(?error, request_id, "live session persistence write failed");
     }
   }
 

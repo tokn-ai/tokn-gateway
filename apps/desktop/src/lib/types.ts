@@ -28,6 +28,14 @@ export interface GatewayWorker {
   state: "current" | "stale" | "exiting";
   weight: number;
   in_flight: number;
+  persistence: PersistenceStatus | null;
+}
+export interface PersistenceStatus {
+  queue_depth: number;
+  oldest_pending_ms: number;
+  last_write_ms: number | null;
+  write_failures: number;
+  pending_bodies: number;
 }
 export interface DailyActivity {
   day: string;
@@ -116,6 +124,7 @@ export interface LiveSnapshot {
   in_flight: number;
   workers: number;
   reporting: number;
+  oldest_pending_write_ms: number | null;
   requests: RequestProgress[];
 }
 export interface RoutingOverview {

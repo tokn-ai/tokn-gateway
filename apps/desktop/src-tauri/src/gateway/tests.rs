@@ -196,17 +196,45 @@ impl Drop for TestFrontend {
   }
 }
 
+#[test]
+fn live_delay_tracks_the_oldest_waiting_event_across_workers() {
+  let statuses = [
+    PersistenceStatus {
+      pending_bodies: 12,
+      write_failures: 3,
+      oldest_pending_ms: 90_000,
+      ..Default::default()
+    },
+    PersistenceStatus {
+      queue_depth: 1,
+      oldest_pending_ms: 6_000,
+      ..Default::default()
+    },
+    PersistenceStatus {
+      queue_depth: 40,
+      oldest_pending_ms: 100,
+      ..Default::default()
+    },
+  ];
+  assert_eq!(oldest_pending_write_ms(std::iter::empty()), None);
+  assert_eq!(oldest_pending_write_ms(statuses[..1].iter()), None);
+  assert_eq!(oldest_pending_write_ms(statuses.iter()), Some(6_000));
+}
+
 #[tokio::test]
 #[ignore = "requires TOKN_DESKTOP_TEST_GATEWAY and loopback sockets"]
 async fn bundled_gateway_start_reload_stop() {
   let dir = tempfile::tempdir().unwrap();
   let gateway = Gateway::default();
-  assert!(runtime_status(dir.path().join("config.toml")).await.unwrap().is_none());
+  assert!(runtime_status(&dir.path().join("config.toml"), true)
+    .await
+    .unwrap()
+    .is_none());
   let (config, address) = start_fixture(&gateway, dir.path()).await.unwrap();
   let managed = gateway.status(address).await.unwrap();
   assert_eq!(managed.ownership, "managed");
   let original_worker = worker_id(address).await;
-  let runtime = runtime_status(config.clone())
+  let runtime = runtime_status(&config, true)
     .await
     .unwrap()
     .expect("the frontend is listening");
@@ -214,6 +242,7 @@ async fn bundled_gateway_start_reload_stop() {
   assert_eq!(runtime.main_worker_id.as_deref(), Some(original_worker.as_str()));
   assert_eq!(runtime.workers.len(), 1);
   assert!(matches!(runtime.workers[0].state, WorkerState::Current));
+  assert!(runtime.workers[0].persistence.is_none());
   let snapshot = live_requests(config.clone()).await.unwrap().unwrap();
   assert_eq!(snapshot.workers, 1);
   assert_eq!(snapshot.reporting, 1);
@@ -249,7 +278,7 @@ async fn bundled_gateway_start_reload_stop() {
   drop(client);
   gateway.stop().await.unwrap();
   assert_eq!(gateway.status(address).await.unwrap().ownership, "none");
-  assert!(runtime_status(config).await.unwrap().is_none());
+  assert!(runtime_status(&config, true).await.unwrap().is_none());
   TcpListener::bind(address).await.expect("stop releases the API port");
 }
 
@@ -508,6 +537,10 @@ base_url = "http://{base}/v1"
   .await?;
   assert_eq!(progress.received_bytes, first.len() as u64);
   assert!(progress.elapsed_ms > 0);
+  let runtime = runtime_status(&config, true).await?.unwrap();
+  assert!(runtime.workers[0].persistence.is_some());
+  let runtime = runtime_status(&config, false).await?.unwrap();
+  assert!(runtime.workers[0].persistence.is_none());
   release.send(()).unwrap();
   response.bytes().await?;
   sender.await??;

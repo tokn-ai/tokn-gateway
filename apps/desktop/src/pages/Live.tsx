@@ -20,6 +20,7 @@ import { ErrorMessage, number } from "../components/Feedback";
 import { formatMilliseconds, shortId } from "../inspect/format";
 import { formatBytes } from "../lib/format";
 import { useGateway } from "../lib/gateway";
+import { delayedWriteAge } from "../lib/persistence";
 import type { RecordedRequest } from "../lib/types";
 import {
   RECENT_WINDOW_MINUTES,
@@ -147,6 +148,7 @@ export function Live({ active, onOpen, onGateway }: LiveProps) {
   }
 
   const notice = sourceNotice();
+  const delay = delayedWriteAge(snapshot?.oldest_pending_write_ms);
   return (
     <section className="live-page">
       <header className="live-heading">
@@ -234,9 +236,18 @@ export function Live({ active, onOpen, onGateway }: LiveProps) {
           </div>
         </dl>
 
-        {notice && (
+        {(delay || notice) && (
           <div className="live-source">
-            <span>{notice}</span>
+            <div>
+              {delay && (
+                <div className="live-write-delay">
+                  <CircleAlert size={14} aria-hidden="true" />
+                  <strong role="status">Saving is delayed.</strong>
+                  Oldest queued event · {delay}
+                </div>
+              )}
+              {notice && <span>{notice}</span>}
+            </div>
             <button type="button" onClick={onGateway}>
               View gateway <ChevronRight size={13} />
             </button>

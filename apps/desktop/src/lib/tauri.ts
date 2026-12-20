@@ -27,7 +27,8 @@ export const api = {
   status: () => invoke<GatewayStatus>("gateway_status"),
   gatewayConfiguration: () =>
     invoke<GatewayConfiguration>("read_gateway_configuration"),
-  runtimeStatus: () => invoke<GatewayRuntime | null>("gateway_runtime_status"),
+  runtimeStatus: (options?: { include_persistence: boolean }) =>
+    invoke<GatewayRuntime | null>("gateway_runtime_status", options),
   start: () => invoke<void>("start_gateway"),
   stop: () => invoke<void>("stop_gateway"),
   reload: () => invoke<string>("reload_gateway"),

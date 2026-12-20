@@ -1,7 +1,8 @@
 //! Owned Unix connections, streaming bodies, and exclusive socket lifecycle.
 
 use super::protocol::{
-  WireContext, CONNECT_TIMEOUT, CONTEXT_HEADER, MAX_CONTEXT_BYTES, PROGRESS_PATH, PROTOCOL_VERSION, READY_PATH,
+  WireContext, CONNECT_TIMEOUT, CONTEXT_HEADER, MAX_CONTEXT_BYTES, PERSISTENCE_PATH, PROGRESS_PATH, PROTOCOL_VERSION,
+  READY_PATH,
 };
 use super::{
   reload::{WorkerGenerations, GENERATION_HEADER, LEASE_CAPABILITY, PIN_PATH, PREPARE_PATH},
@@ -177,7 +178,7 @@ where
     path,
     WorkerService::Reloadable {
       revisions,
-      progress: None,
+      telemetry: None,
     },
     shutdown,
   )
@@ -198,12 +199,39 @@ where
   F: Future<Output = ()> + Send,
   T: serde::Serialize,
 {
+  serve_reloadable_worker_with_telemetry(path, live, info, prepare, snapshot, || None::<()>, shutdown).await
+}
+
+/// Serve private request and persistence snapshots independently. A status
+/// check never needs to clone or serialize the recent request list.
+pub async fn serve_reloadable_worker_with_telemetry<F, T, S>(
+  path: PathBuf,
+  live: Arc<crate::v2::LiveRuntime>,
+  info: WorkerInfo,
+  prepare: WorkerReload,
+  progress: impl Fn() -> Vec<T> + Send + Sync + 'static,
+  persistence: impl Fn() -> Option<S> + Send + Sync + 'static,
+  shutdown: F,
+) -> Result<()>
+where
+  F: Future<Output = ()> + Send,
+  T: serde::Serialize,
+  S: serde::Serialize,
+{
   let revisions = Arc::new(WorkerGenerations::new(live, info, prepare));
   let worker = WorkerService::Reloadable {
     revisions,
-    progress: Some(Box::new(move || axum::Json(snapshot()).into_response())),
+    telemetry: Some(WorkerTelemetry {
+      progress: Box::new(move || axum::Json(progress()).into_response()),
+      persistence: Box::new(move || axum::Json(persistence()).into_response()),
+    }),
   };
   serve_worker_inner(path, worker, shutdown).await
+}
+
+struct WorkerTelemetry {
+  progress: Box<dyn Fn() -> Response + Send + Sync>,
+  persistence: Box<dyn Fn() -> Response + Send + Sync>,
 }
 
 enum WorkerService {
@@ -213,7 +241,7 @@ enum WorkerService {
   },
   Reloadable {
     revisions: Arc<WorkerGenerations>,
-    progress: Option<Box<dyn Fn() -> Response + Send + Sync>>,
+    telemetry: Option<WorkerTelemetry>,
   },
 }
 
@@ -287,15 +315,20 @@ async fn worker_request(
 ) -> Response {
   // Every frontend dispatch has a context, including requests targeting private paths.
   if request.method() == Method::GET
-    && request.uri().path() == PROGRESS_PATH
+    && matches!(request.uri().path(), PROGRESS_PATH | PERSISTENCE_PATH)
     && !request.headers().contains_key(CONTEXT_HEADER)
   {
-    return match worker.as_ref() {
-      WorkerService::Reloadable {
-        progress: Some(snapshot),
-        ..
-      } => snapshot(),
-      _ => StatusCode::NOT_IMPLEMENTED.into_response(),
+    let WorkerService::Reloadable {
+      telemetry: Some(telemetry),
+      ..
+    } = worker.as_ref()
+    else {
+      return StatusCode::NOT_IMPLEMENTED.into_response();
+    };
+    return if request.uri().path() == PERSISTENCE_PATH {
+      (telemetry.persistence)()
+    } else {
+      (telemetry.progress)()
     };
   }
   if matches!(request.uri().path(), PREPARE_PATH | PIN_PATH)

@@ -12,7 +12,7 @@ use std::path::Path;
 use std::time::Duration;
 use tokio::net::UnixStream;
 
-const STOP_TIMEOUT: Duration = Duration::from_secs(45);
+const STOP_TIMEOUT: Duration = Duration::from_secs(crate::supervision::FRONTEND_GRACE.as_secs() + 3);
 
 /// Settings and an exit handle for one specific frontend process.
 pub struct RunningFrontend<S> {

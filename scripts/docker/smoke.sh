@@ -5,6 +5,7 @@ set -euo pipefail
 image=${1:?usage: bash scripts/docker/smoke.sh IMAGE}
 smoke_volume=
 smoke_container=
+stop_seconds=160
 cleanup() {
   if [ -n "$smoke_container" ]; then
     docker logs "$smoke_container" 2>&1 || true
@@ -18,7 +19,7 @@ trap cleanup EXIT
 # An engine-owned volume also works with remote/rootless engines, where host
 # temporary directories can have incompatible ownership or mount permissions.
 smoke_volume=$(docker volume create)
-smoke_container=$(docker create --stop-timeout 40 \
+smoke_container=$(docker create --stop-timeout "$stop_seconds" \
   -v "$smoke_volume:/root/.tokn/router" -p 127.0.0.1::4141 "$image")
 docker cp examples/docker/config.toml "$smoke_container:/root/.tokn/router/config.toml"
 
@@ -45,7 +46,7 @@ test "$status" = 401
 curl --noproxy '*' --fail --silent --show-error --max-time 5 \
   --retry 30 --retry-delay 1 --retry-max-time 30 \
   -H "Authorization: Bearer $token" "http://$address/v1/models" >/dev/null
-docker stop --time 40 "$smoke_container"
+docker stop --time "$stop_seconds" "$smoke_container"
 test "$(docker inspect --format '{{.State.ExitCode}}' "$smoke_container")" = 0
 docker logs "$smoke_container" 2>&1 | grep -q 'shutdown persistence cleanup complete'
 echo 'Docker startup, authentication, and SIGTERM cleanup passed'

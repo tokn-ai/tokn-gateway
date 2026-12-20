@@ -10,7 +10,7 @@
 //! [`RequestsDb`] stays the low-level day-rotated connection cache and
 //! `request_id → day` index used to route updates to the correct file.
 
-use super::{bodies, composite_request_id, DayConnection, RequestsDb};
+use super::{bodies, compact::Compactor, composite_request_id, DayConnection, RequestsDb};
 use crate::request_archive::{
   FIELDS, INBOUND_REQUEST_SLOT, INBOUND_RESPONSE_SLOT, OUTBOUND_REQUEST_SLOT, OUTBOUND_RESPONSE_SLOT,
 };
@@ -18,15 +18,18 @@ use crate::{headers_json, Result};
 use rusqlite::{params, OptionalExtension};
 use serde_json::{Map, Value};
 use std::path::PathBuf;
-use tokn_core::event::{Event, EventHandler};
+use std::sync::Arc;
+use tokn_core::event::{Event, EventHandler, PersistenceMetrics};
 use tokn_core::request_body_storage::{DEFAULT_DELTA_DEPTH, DEFAULT_DELTA_WINDOW, MAX_DELTA_DEPTH, MAX_DELTA_WINDOW};
 use tokn_core::request_classification::RequestClassification;
 use tokn_core::request_event::{
-  IngressRejection, RecordEvent, RequestEndpoint, RequestEventPayload, Stage, StageEvent,
+  IngressRejection, RecordEvent, RequestEndpoint, RequestEvent, RequestEventPayload, Stage, StageEvent,
 };
 
+mod batch;
+
 /// `EventHandler` that persists requests stage events into the requests DB.
-/// Construct once and register with `spawn_event_loop`; its dedicated worker
+/// Register with `EventBus::with_persistence`. Its dedicated worker
 /// preserves event order while this handler maintains its per-day connection
 /// cache.
 pub struct RequestEventHandler {
@@ -34,6 +37,8 @@ pub struct RequestEventHandler {
   body_cache: bodies::BodyCache,
   body_delta: BodyDeltaOptions,
   options: RequestPersistenceOptions,
+  metrics: PersistenceMetrics,
+  compactor: Option<Compactor>,
 }
 
 /// Independent safety policy for projecting event bodies into SQLite.
@@ -110,7 +115,24 @@ impl RequestEventHandler {
       body_cache: bodies::BodyCache::default(),
       body_delta: BodyDeltaOptions { depth, window },
       options,
+      metrics: PersistenceMetrics::default(),
+      compactor: None,
     })
+  }
+
+  /// Live gateways commit allowed wire bodies inline. Deduplication and
+  /// delta encoding can then fall behind without hiding the request.
+  pub fn buffered(mut self, metrics: PersistenceMetrics) -> Result<Self> {
+    if self.options.record_request_bodies {
+      self.compactor = Some(Compactor::start(
+        self.db.dir.clone(),
+        self.body_delta.depth,
+        self.body_delta.window,
+        metrics.clone(),
+      )?);
+    }
+    self.metrics = metrics;
+    Ok(self)
   }
 }
 
@@ -120,6 +142,19 @@ impl DayConnection {
     cache: &'cache mut bodies::BodyCache,
     options: BodyDeltaOptions,
   ) -> Result<bodies::Writer<'conn, 'cache>> {
+    if !self.connection.is_autocommit() {
+      let (depth, window) = if self.schema_version <= 9 {
+        (options.depth.min(4), 1)
+      } else {
+        (options.depth, options.window)
+      };
+      return Ok(bodies::Writer::batched(
+        &self.connection,
+        depth,
+        window,
+        self.staged.as_mut(),
+      ));
+    }
     let tx = self.connection.transaction()?;
     if self.schema_version <= 9 {
       return Ok(bodies::Writer::new(tx, None, options.depth.min(4), 1));
@@ -131,16 +166,35 @@ impl DayConnection {
 
 impl EventHandler for RequestEventHandler {
   fn handle(&mut self, event: &Event) {
-    let Event::Requests(r2) = event else {
-      return;
-    };
-    if matches!(r2.payload, RequestEventPayload::Custom(_)) {
-      return;
+    if let Event::Requests(request) = event {
+      if let Err(error) = self.write_event(request) {
+        self.report_failure(request, &error);
+      }
     }
+  }
+
+  fn handle_batch(&mut self, events: &[Arc<Event>]) {
+    self.write_batch(events);
+  }
+
+  fn flush(&mut self) {
+    if let Some(compactor) = self.compactor.as_mut() {
+      compactor.finish();
+    }
+  }
+}
+
+impl RequestEventHandler {
+  fn report_failure(&self, request: &RequestEvent, error: &crate::Error) {
+    self.metrics.write_failed();
+    tracing::warn!(?error, request_id = %request.request_id, attempt = request.attempt, "requests persistence write failed");
+  }
+
+  fn write_event(&mut self, r2: &RequestEvent) -> Result<()> {
     let request_id = r2.request_id.as_str();
     let attempt = r2.attempt;
-    let result = match &r2.payload {
-      RequestEventPayload::Custom(_) => unreachable!("custom request events were filtered before locking"),
+    match &r2.payload {
+      RequestEventPayload::Custom(_) => Ok(()),
       RequestEventPayload::Stage(stage) => match stage {
         StageEvent::Started { request_endpoint } => self.on_started(request_id, attempt, r2.ts, Some(request_endpoint)),
         StageEvent::Extract(s) => self.on_extract(
@@ -183,9 +237,6 @@ impl EventHandler for RequestEventHandler {
         self.on_ingress_rejected(request_id, attempt, r2.ts, rejection)
       }
       RequestEventPayload::Record(record) => self.on_record(request_id, attempt, r2.ts, record),
-    };
-    if let Err(e) = result {
-      tracing::warn!(error = %e, request_id, attempt, "requests persistence write failed");
     }
   }
 }
@@ -196,20 +247,14 @@ impl RequestEventHandler {
     let day = self.db.request_day_or_ts(&id, ts);
     let _lock = self.db.lock_day(&day)?;
     if self.db.pinned_day(&id).is_none() {
-      if let Err(error) = self.write_started(&id, day.clone(), ts, None) {
-        tracing::warn!(%error, request_id, attempt, "requests record bootstrap failed");
-        return Ok(());
-      }
+      self.write_started(&id, day.clone(), ts, None)?;
     }
     let latency_header_ms = if matches!(record, RecordEvent::UpstreamResp { .. }) {
       self.db.latency_since_start(&id, ts)
     } else {
       0
     };
-    let Ok(conn) = self.db.conn_for_day(&day) else {
-      tracing::warn!(request_id = %id, "requests record connection unavailable");
-      return Ok(());
-    };
+    let conn = self.db.conn_for_day(&day)?;
     let writer = RecordWriter {
       id: &id,
       conn,
@@ -888,7 +933,7 @@ fn write_body<'a>(
   headers: Option<&[u8]>,
   body: Option<&'a [u8]>,
 ) -> Result<Option<&'a [u8]>> {
-  if !bodies::has_body_store(tx)? {
+  if !bodies::has_body_store(tx)? || tx.stage_inline(id, slot, body.is_some())? {
     return Ok(body);
   }
   // Body-only events follow the event that saved their headers. Read those

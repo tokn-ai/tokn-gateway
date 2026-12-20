@@ -119,6 +119,48 @@ This lifecycle uses frontend control protocol version 2. Restart a frontend
 running control version 1 before attaching these workers. Request IPC remains
 version 1.
 
+## Request history and writer health
+
+Run `tokn-gateway runtime-status` to inspect a running worker without opening
+its databases. The CLI and desktop read `workers[].persistence` through the
+private worker socket. Older workers, disabled recording and unavailable
+workers may omit these counters. Desktop shows **Unavailable** in that case.
+
+| Field | Meaning |
+| --- | --- |
+| `queue_depth` | Outstanding events on the busiest writer, including its active batch. One request generates several events. |
+| `oldest_pending_ms` | Age of the oldest unfinished event across request, usage and session writers. Live warns at five seconds. |
+| `last_write_ms` | Duration of the latest committed request batch, including retries. Null until the first commit. |
+| `write_failures` | Write failures since worker startup. Check the worker log for the operation and SQLite error. |
+| `pending_bodies` | Queued and running compression jobs. Multiple jobs can refer to one request. A later recovery scan can find more work on disk. |
+
+Each writer receives ordered events directly. The configured
+`service.persistence.write_queue_capacity` bounds outstanding events per
+writer, with a minimum of 256. A second limit applies pressure at an estimated
+32 MiB of payload buffers per writer. A single larger event may enter an
+empty queue. If a writer falls behind, producers wait for space. This can
+increase request latency during sustained storage contention.
+
+The request writer groups up to 32 adjacent events, waiting at most two
+milliseconds to form a batch. It commits each UTC day separately. A request
+that crosses midnight keeps its original day. SQLite lock contention retries
+the same transaction. A failed transaction rolls back its in-memory day
+assignments as well as its SQL changes.
+
+Current recording days store allowed HTTP bodies inline with their metadata
+before a background worker deduplicates and compresses them. The inline
+copy remains readable until its replacement commits. After an interruption,
+the next recording worker checks today and yesterday in UTC for unfinished
+jobs. Older inline captures remain readable. This can temporarily use more
+disk space. The capture size limit and header redaction apply before storage.
+
+An HTTP response can finish before the SQLite commit. Events still waiting
+for their first commit are in memory and can be lost on a forced exit. Use
+the first shutdown signal to drain them. After listeners stop, cleanup allows
+up to 30 seconds without writer progress and up to 120 seconds in total.
+If cleanup times out, the process reports the remaining queue depth and
+returns a failure.
+
 ## Configuration and discovery
 
 All commands use the usual global `--config` option. Discovery is scoped to the

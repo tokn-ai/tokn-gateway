@@ -153,11 +153,28 @@ fn validate_hash(bytes: &[u8], hash: &Hash) -> Result<()> {
 
 /// Publish cache changes only after the body and its HTTP metadata commit.
 pub(super) struct Writer<'conn, 'cache> {
-  tx: Transaction<'conn>,
+  tx: WriteTransaction<'conn>,
+  staged: Option<&'conn mut Vec<String>>,
   cache: Option<&'cache mut BodyCache>,
   depth: u8,
   window: u8,
   updates: Vec<Update>,
+}
+
+enum WriteTransaction<'conn> {
+  Single(Transaction<'conn>),
+  Batch(&'conn Connection),
+}
+
+impl Deref for WriteTransaction<'_> {
+  type Target = Connection;
+
+  fn deref(&self) -> &Connection {
+    match self {
+      Self::Single(tx) => tx,
+      Self::Batch(conn) => conn,
+    }
+  }
 }
 
 struct Delta {
@@ -166,10 +183,28 @@ struct Delta {
   payload: Vec<u8>,
 }
 
+/// Body preprocessing has no side effects. A deferred writer can decode,
+/// hash and compare candidate bases without holding a SQLite write lock.
+pub(super) struct Sources<'a> {
+  pub(super) db: &'a Connection,
+  pub(super) cache: Option<&'a BodyCache>,
+  pub(super) depth: u8,
+  pub(super) window: u8,
+}
+
+pub(super) struct Prepared<'a> {
+  bytes: Cow<'a, [u8]>,
+  hash: Hash,
+  flags: u8,
+  delta: Option<Delta>,
+  verified: bool,
+}
+
 impl<'conn, 'cache> Writer<'conn, 'cache> {
   pub(super) fn new(tx: Transaction<'conn>, cache: Option<&'cache mut BodyCache>, depth: u8, window: u8) -> Self {
     Self {
-      tx,
+      tx: WriteTransaction::Single(tx),
+      staged: None,
       cache,
       depth,
       window,
@@ -177,8 +212,45 @@ impl<'conn, 'cache> Writer<'conn, 'cache> {
     }
   }
 
+  /// An outer transaction commits the entire batch. Never publish cache
+  /// updates for an individual stage that might subsequently roll back.
+  pub(super) fn batched(
+    conn: &'conn Connection,
+    depth: u8,
+    window: u8,
+    staged: Option<&'conn mut Vec<String>>,
+  ) -> Self {
+    debug_assert!(!conn.is_autocommit());
+    Self {
+      tx: WriteTransaction::Batch(conn),
+      staged,
+      cache: None,
+      depth,
+      window,
+      updates: Vec::new(),
+    }
+  }
+
+  /// An inline slot is a complete, readable capture while compression is
+  /// pending. A replacement must never leave a stale object reference.
+  pub(super) fn stage_inline(&mut self, id: &str, slot: u8, has_body: bool) -> Result<bool> {
+    if self.staged.is_none() {
+      return Ok(false);
+    }
+    self.write(id, slot, None, None)?;
+    if let Some(staged) = &mut self.staged {
+      if has_body && !staged.iter().any(|queued| queued == id) {
+        super::compact::mark(&self.tx, id)?;
+        staged.push(id.to_owned());
+      }
+    }
+    Ok(true)
+  }
+
   pub(super) fn commit(self) -> Result<()> {
-    self.tx.commit()?;
+    if let WriteTransaction::Single(tx) = self.tx {
+      tx.commit()?;
+    }
     if let Some(cache) = self.cache {
       for update in self.updates {
         cache.record(update, usize::from(self.window));
@@ -189,6 +261,21 @@ impl<'conn, 'cache> Writer<'conn, 'cache> {
 
   /// Replace or clear a slot in the transaction that records its HTTP metadata.
   pub(super) fn write(&mut self, id: &str, slot: u8, headers: Option<&[u8]>, body: Option<&[u8]>) -> Result<()> {
+    let sources = self.sources();
+    let prepared = body.map(|wire| sources.prepare(id, slot, headers, wire)).transpose()?;
+    self.write_prepared(id, slot, prepared)
+  }
+
+  fn sources(&self) -> Sources<'_> {
+    Sources {
+      db: &self.tx,
+      cache: self.cache.as_deref(),
+      depth: self.depth,
+      window: self.window,
+    }
+  }
+
+  pub(super) fn write_prepared(&mut self, id: &str, slot: u8, body: Option<Prepared<'_>>) -> Result<()> {
     let old: Option<Hash> = self
       .tx
       .prepare_cached("SELECT body_hash FROM request_bodies WHERE request_id=?1 AND slot=?2")?
@@ -197,18 +284,10 @@ impl<'conn, 'cache> Writer<'conn, 'cache> {
     if body.is_none() && old.is_none() {
       return Ok(());
     }
-    let turn: Option<Turn> = self
-      .tx
-      .prepare_cached("SELECT session_id, rowid FROM request_metadata WHERE request_id=?1 AND trim(session_id)<>''")?
-      .query_row([id], |row| Ok(Turn::new(row.get(0)?, row.get(1)?)))
-      .optional()?;
-
-    let stored = if let Some(wire) = body {
-      let decoded = headers.and_then(|headers| decode_body(headers, wire));
-      let flags = if decoded.is_some() { BODY_IS_DECODED } else { 0 };
-      let bytes = decoded.map_or(Cow::Borrowed(wire), Cow::Owned);
-      let hash: Hash = Sha256::digest(&bytes).into();
-      self.store_object(id, slot, turn.as_ref(), &hash, &bytes)?;
+    let turn = self.sources().turn(id)?;
+    let stored = if let Some(body) = body {
+      self.sources().store_object(turn.as_ref(), &body)?;
+      let Prepared { hash, bytes, flags, .. } = body;
       self
         .tx
         .prepare_cached(
@@ -239,47 +318,105 @@ impl<'conn, 'cache> Writer<'conn, 'cache> {
     }
     Ok(())
   }
+}
 
-  fn object(&self, turn: Option<&Turn>, hash: &Hash) -> Result<Cow<'_, [u8]>> {
-    if let (Some(cache), Some(turn)) = (&self.cache, turn) {
-      if let Some(bytes) = cache.get(turn, hash) {
-        return Ok(Cow::Borrowed(bytes));
-      }
-    }
-    Ok(Cow::Owned(read_object(&self.tx, hash)?))
+impl Sources<'_> {
+  fn turn(&self, id: &str) -> Result<Option<Turn>> {
+    Ok(
+      self
+        .db
+        .prepare_cached("SELECT session_id, rowid FROM request_metadata WHERE request_id=?1 AND trim(session_id)<>''")?
+        .query_row([id], |row| Ok(Turn::new(row.get(0)?, row.get(1)?)))
+        .optional()?,
+    )
   }
 
-  fn store_object(&self, id: &str, slot: u8, turn: Option<&Turn>, hash: &Hash, bytes: &[u8]) -> Result<()> {
-    let exists: bool = self
-      .tx
-      .prepare_cached("SELECT EXISTS(SELECT 1 FROM body_objects WHERE hash=?1)")?
-      .query_row([hash], |r| r.get(0))?;
-    if exists {
-      if self.object(turn, hash)?.as_ref() != bytes {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "live body hash collision").into());
-      }
-      return Ok(());
-    }
-    let delta = if self.depth > 0 && (64..=MAX_BODY_BYTES).contains(&bytes.len()) {
-      self.choose_delta(id, slot, turn, bytes)?
+  pub(super) fn prepare<'b>(&self, id: &str, slot: u8, headers: Option<&[u8]>, wire: &'b [u8]) -> Result<Prepared<'b>> {
+    let decoded = headers.and_then(|headers| decode_body(headers, wire));
+    let flags = if decoded.is_some() { BODY_IS_DECODED } else { 0 };
+    let bytes = decoded.map_or(Cow::Borrowed(wire), Cow::Owned);
+    let hash: Hash = Sha256::digest(&bytes).into();
+    let turn = self.turn(id)?;
+    let verified = self.verify_existing(turn.as_ref(), &hash, &bytes)?;
+    let delta = if verified {
+      None
+    } else if self.depth > 0 && (64..=MAX_BODY_BYTES).contains(&bytes.len()) {
+      self.choose_delta(id, slot, turn.as_ref(), &bytes)?
     } else {
       None
     };
-    let (base, depth, payload) = match &delta {
-      Some(delta) => (Some(delta.base), delta.depth, delta.payload.as_slice()),
-      None => (None, 0, bytes),
+    Ok(Prepared {
+      bytes,
+      hash,
+      flags,
+      delta,
+      verified,
+    })
+  }
+
+  fn object(&self, turn: Option<&Turn>, hash: &Hash) -> Result<Option<Cow<'_, [u8]>>> {
+    // As in read(), pin one SQLite snapshot across the base chain. A writer
+    // may have removed this candidate since the initial lookup. Release the
+    // cursor before comparing bytes or computing a delta.
+    let mut statement = self.db.prepare_cached("SELECT 1 FROM body_objects WHERE hash=?1")?;
+    let mut rows = statement.query([hash])?;
+    if rows.next()?.is_none() {
+      return Ok(None);
+    }
+    if let (Some(cache), Some(turn)) = (&self.cache, turn) {
+      if let Some(bytes) = cache.get(turn, hash) {
+        return Ok(Some(Cow::Borrowed(bytes)));
+      }
+    }
+    Ok(Some(Cow::Owned(read_object(self.db, hash)?)))
+  }
+
+  fn verify_existing(&self, turn: Option<&Turn>, hash: &Hash, bytes: &[u8]) -> Result<bool> {
+    let Some(existing) = self.object(turn, hash)? else {
+      return Ok(false);
+    };
+    if existing.as_ref() != bytes {
+      return Err(io::Error::new(io::ErrorKind::InvalidData, "live body hash collision").into());
+    }
+    Ok(true)
+  }
+
+  fn store_object(&self, turn: Option<&Turn>, body: &Prepared<'_>) -> Result<()> {
+    let exists = if body.verified {
+      self
+        .db
+        .prepare_cached("SELECT 1 FROM body_objects WHERE hash=?1")?
+        .exists([body.hash])?
+    } else {
+      self.verify_existing(turn, &body.hash, &body.bytes)?
+    };
+    if exists {
+      return Ok(());
+    }
+    // A concurrent replacement may have removed or re-encoded our base
+    // while we were computing the patch. Keep the full bytes in that case.
+    let (base, depth, payload) = match &body.delta {
+      Some(delta)
+        if self
+          .db
+          .prepare_cached("SELECT 1 FROM body_objects WHERE hash=?1 AND depth=?2")?
+          .exists((delta.base, delta.depth - 1))? =>
+      {
+        (Some(delta.base), delta.depth, delta.payload.as_slice())
+      }
+      _ => (None, 0, body.bytes.as_ref()),
     };
     self
-      .tx
+      .db
       .prepare_cached("INSERT INTO body_objects (hash, base, depth, size, payload) VALUES (?1,?2,?3,?4,?5)")?
-      .execute(params![hash, base, depth, bytes.len() as i64, payload])?;
+      .execute(params![body.hash, base, depth, body.bytes.len() as i64, payload])?;
     Ok(())
   }
 
   fn choose_delta(&self, id: &str, slot: u8, turn: Option<&Turn>, target: &[u8]) -> Result<Option<Delta>> {
     // Select recorded turns before joining body slots. Completion order can
     // differ from recording order, and some turns never capture this slot.
-    let mut statement = self.tx.prepare_cached(
+    let mut statement = self.db.prepare_cached(
       "WITH previous AS (
        SELECT request_id FROM request_metadata
        WHERE session_id=?6 AND rowid<?7 ORDER BY rowid DESC LIMIT ?8
@@ -290,21 +427,29 @@ impl<'conn, 'cache> Writer<'conn, 'cache> {
      SELECT obj.hash, obj.depth FROM candidates JOIN body_objects obj ON obj.hash=candidates.body_hash
      WHERE obj.depth<?4 AND obj.size BETWEEN 16 AND ?5",
     )?;
-    let mut candidates = statement.query(params![
-      id,
-      slot,
-      paired_base_slot(slot),
-      self.depth,
-      MAX_BODY_BYTES as i64,
-      turn.map(|turn| turn.session.as_str()),
-      turn.map(|turn| turn.rowid),
-      self.window
-    ])?;
+    // Close the cursor before expensive delta computation. The candidate
+    // count is bounded by the configured session window and one paired slot.
+    let candidates = statement
+      .query_map(
+        params![
+          id,
+          slot,
+          paired_base_slot(slot),
+          self.depth,
+          MAX_BODY_BYTES as i64,
+          turn.map(|turn| turn.session.as_str()),
+          turn.map(|turn| turn.rowid),
+          self.window
+        ],
+        |row| Ok((row.get::<_, Hash>(0)?, row.get::<_, u8>(1)? + 1)),
+      )?
+      .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut best: Option<Delta> = None;
-    while let Some(candidate) = candidates.next()? {
-      let base: Hash = candidate.get(0)?;
-      let depth = candidate.get::<_, u8>(1)? + 1;
-      if let Some(payload) = encode_body_delta(&self.object(turn, &base)?, target)? {
+    for (base, depth) in candidates {
+      let Some(bytes) = self.object(turn, &base)? else {
+        continue;
+      };
+      if let Some(payload) = encode_body_delta(&bytes, target)? {
         if best
           .as_ref()
           .is_none_or(|best| (payload.len(), depth) < (best.payload.len(), best.depth))
@@ -317,8 +462,8 @@ impl<'conn, 'cache> Writer<'conn, 'cache> {
   }
 }
 
-impl<'conn> Deref for Writer<'conn, '_> {
-  type Target = Transaction<'conn>;
+impl Deref for Writer<'_, '_> {
+  type Target = Connection;
 
   fn deref(&self) -> &Self::Target {
     &self.tx
@@ -392,6 +537,42 @@ mod tests {
     tx.write("A", 1, None, None)?;
     drop(tx);
     assert_eq!(read(&conn, "A", 0)?, Some((b"hello".to_vec(), BODY_IS_DECODED)));
+    Ok(())
+  }
+
+  #[test]
+  fn deferred_body_keeps_full_bytes_if_its_candidate_base_is_replaced() -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("2000-01-01.db");
+    let mut conn = Connection::open(&path)?;
+    conn.execute_batch(super::super::BOOTSTRAP)?;
+    let base: Vec<_> = (0..8192).map(|i| (i * 7 % 251) as u8).collect();
+    let mut target = base.clone();
+    target[903] ^= 0x7f;
+    let mut tx = Writer::new(conn.transaction()?, None, 4, 1);
+    add_request(&tx, "request", "session")?;
+    tx.write("request", INBOUND_REQUEST_SLOT, None, Some(&base))?;
+    tx.commit()?;
+
+    let prepared = Sources {
+      db: &conn,
+      cache: None,
+      depth: 4,
+      window: 1,
+    }
+    .prepare("request", OUTBOUND_REQUEST_SLOT, None, &target)?;
+    assert!(prepared.delta.is_some());
+    // The object reconstruction snapshot must already be released. A
+    // separate writer can commit immediately while the patch is pending.
+    let mut other = Connection::open(&path)?;
+    other.busy_timeout(std::time::Duration::ZERO)?;
+    let mut tx = Writer::new(other.transaction()?, None, 4, 1);
+    tx.write("request", INBOUND_REQUEST_SLOT, None, Some(b"new"))?;
+    tx.commit()?;
+    let mut tx = Writer::new(conn.transaction()?, None, 4, 1);
+    tx.write_prepared("request", OUTBOUND_REQUEST_SLOT, Some(prepared))?;
+    tx.commit()?;
+    assert_eq!(read(&conn, "request", OUTBOUND_REQUEST_SLOT)?, Some((target, 0)));
     Ok(())
   }
 

@@ -13,6 +13,7 @@ pub const PROTOCOL_VERSION: u32 = 1;
 pub(super) const CONTEXT_HEADER: &str = "x-tokn-ipc-context";
 pub(super) const READY_PATH: &str = "/_tokn/ready";
 pub(super) const PROGRESS_PATH: &str = "/_tokn/progress";
+pub(super) const PERSISTENCE_PATH: &str = "/_tokn/persistence";
 pub(super) const MAX_CONTEXT_BYTES: usize = 16 * 1024;
 pub(super) const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 

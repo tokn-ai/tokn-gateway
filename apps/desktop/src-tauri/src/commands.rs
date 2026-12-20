@@ -39,9 +39,9 @@ pub async fn reload_gateway() -> Result<String, String> {
     .await
     .map_err(|error| format!("{error:#}"))
 }
-#[tauri::command]
-pub async fn gateway_runtime_status() -> Result<Option<GatewayRuntime>, String> {
-  gateway::runtime_status(blocking(config::path).await?)
+#[tauri::command(rename_all = "snake_case")]
+pub async fn gateway_runtime_status(include_persistence: Option<bool>) -> Result<Option<GatewayRuntime>, String> {
+  gateway::runtime_status(&blocking(config::path).await?, include_persistence.unwrap_or(false))
     .await
     .map_err(|error| format!("{error:#}"))
 }

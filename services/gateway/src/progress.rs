@@ -10,6 +10,22 @@ pub(crate) use tracker::ProgressTracker;
 /// Include attempts started during the last five minutes, plus ongoing work.
 pub const RECENT_WINDOW_MS: i64 = 5 * 60 * 1000;
 
+/// This worker's persistence counters. Readers can use this wire type without
+/// linking the gateway runtime or opening any request databases.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct PersistenceStatus {
+  /// Outstanding events on the busiest writer, including the current batch.
+  pub queue_depth: u64,
+  /// Age of the oldest unfinished event, or zero when idle.
+  pub oldest_pending_ms: u64,
+  /// Elapsed time for the most recent write, absent until the first write.
+  pub last_write_ms: Option<u64>,
+  /// Cumulative write failures since the worker started.
+  pub write_failures: u64,
+  /// Captures saved inline and waiting for background compression.
+  pub pending_bodies: u64,
+}
+
 /// Only request identifiers, labels, flags and counters cross the socket.
 /// The request ID includes the attempt suffix used by request history.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -62,6 +78,51 @@ const MAX_RESPONSE_BYTES: usize = 512 * 1024;
 /// An older worker may reject the request. The caller can still use runtime status.
 #[cfg(unix)]
 pub async fn worker_progress(config_path: &std::path::Path, worker_id: &str) -> anyhow::Result<Vec<RequestProgress>> {
+  read_worker_snapshot(config_path, worker_id, "/_tokn/progress", MAX_RESPONSE_BYTES).await
+}
+
+/// A worker with recording disabled reports `None`. A legacy or unreachable
+/// worker returns an error so the caller can still show frontend information.
+#[cfg(unix)]
+pub async fn worker_persistence(
+  config_path: &std::path::Path,
+  worker_id: &str,
+) -> anyhow::Result<Option<PersistenceStatus>> {
+  read_worker_snapshot(config_path, worker_id, "/_tokn/persistence", 4096).await
+}
+
+/// Read workers concurrently so the timeout is independent of the worker
+/// count. Missing values do not imply a healthy or empty queue.
+#[cfg(unix)]
+pub async fn workers_persistence<'a>(
+  config_path: &std::path::Path,
+  worker_ids: impl IntoIterator<Item = &'a str>,
+) -> std::collections::HashMap<String, PersistenceStatus> {
+  let mut reads = tokio::task::JoinSet::new();
+  for worker_id in worker_ids {
+    let config_path = config_path.to_owned();
+    let worker_id = worker_id.to_owned();
+    reads.spawn(async move {
+      let status = worker_persistence(&config_path, &worker_id).await.ok()??;
+      Some((worker_id, status))
+    });
+  }
+  let mut statuses = std::collections::HashMap::new();
+  while let Some(result) = reads.join_next().await {
+    if let Ok(Some((worker_id, status))) = result {
+      statuses.insert(worker_id, status);
+    }
+  }
+  statuses
+}
+
+#[cfg(unix)]
+async fn read_worker_snapshot<T: serde::de::DeserializeOwned>(
+  config_path: &std::path::Path,
+  worker_id: &str,
+  endpoint: &'static str,
+  max_response_bytes: usize,
+) -> anyhow::Result<T> {
   use anyhow::Context;
   use http_body_util::{BodyExt, Empty, Limited};
   use hyper::body::Bytes;
@@ -82,15 +143,15 @@ pub async fn worker_progress(config_path: &std::path::Path, worker_id: &str) -> 
     // Dropping the set also stops the connection if a read times out or is cancelled.
     let mut tasks = tokio::task::JoinSet::new();
     tasks.spawn(connection);
-    let request = hyper::Request::get("/_tokn/progress")
+    let request = hyper::Request::get(endpoint)
       .header(hyper::header::HOST, "localhost")
       .body(Empty::<Bytes>::new())?;
     let response = sender.send_request(request).await?;
     anyhow::ensure!(
       response.status() == hyper::StatusCode::OK,
-      "worker progress unavailable"
+      "worker snapshot unavailable at {endpoint}"
     );
-    let body = Limited::new(response.into_body(), MAX_RESPONSE_BYTES)
+    let body = Limited::new(response.into_body(), max_response_bytes)
       .collect()
       .await
       .map_err(anyhow::Error::from_boxed)?
@@ -98,5 +159,5 @@ pub async fn worker_progress(config_path: &std::path::Path, worker_id: &str) -> 
     Ok(serde_json::from_slice(&body)?)
   })
   .await
-  .context("worker progress timed out")?
+  .with_context(|| format!("worker snapshot timed out at {endpoint}"))?
 }

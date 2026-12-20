@@ -12,7 +12,7 @@ mkdir -p router-state
 cp examples/docker/config.toml router-state/config.toml
 docker run --rm -v "$(pwd)/router-state:/root/.tokn/router" \
   tokn-gateway-cli:local api-key create local-client
-docker run --name tokn-gateway --stop-timeout 40 \
+docker run --name tokn-gateway --stop-timeout 160 \
   -p 127.0.0.1:4141:4141 \
   -v "$(pwd)/router-state:/root/.tokn/router" tokn-gateway-cli:local
 ```
@@ -46,15 +46,19 @@ decoded proxy requests up to 30 seconds to finish. Idle keep-alive connections
 and opaque CONNECT tunnels close immediately. On Windows, `serve` uses the standalone runtime
 and its bounded shutdown path.
 
-Request, usage, session, and archival handlers then get up to five seconds for
-cleanup. A drain or cleanup timeout is logged and returns a nonzero exit status;
-timed-out cleanup cannot guarantee that every queued record was written. The
-async runtime gets a final one-second bounded wait for blocking background
-tasks. Allow at least 40 seconds for bounded frontend shutdown. Worker shutdown can
-take longer if an upstream stream remains active:
+After the listeners stop, the gateway waits for pending requests, usage and
+session writes while shutting down archival work. Each completed writer batch
+renews a 30-second stall timer. Cleanup has a 120-second overall limit. If
+either timer expires, the gateway logs the reason and remaining queue depth
+and exits with a nonzero status. Queued records may be incomplete. The async
+runtime allows blocking background tasks one final second to finish.
+
+Allow at least 160 seconds for the HTTP drain, persistence cleanup and process
+exit. Increase the container stop timeout for streams that can stay active
+longer. Docker can force the worker to exit when its timeout expires.
 
 ```sh
-docker stop --time 40 tokn-gateway
+docker stop --time 160 tokn-gateway
 ```
 
 A listener startup/runtime failure stops and drains sibling listeners before

@@ -1,28 +1,35 @@
 use anyhow::Result;
 use tokn_config::v2::PersistencePlan;
-use tokn_core::event::EventHandler;
+use tokn_core::event::{EventBus, EventHandler, PersistenceMetrics};
 
 /// Record requests rejected here. A dispatched request is recorded only by its worker.
-pub(super) fn handlers(persistence: &PersistencePlan) -> Result<Vec<Box<dyn EventHandler>>> {
+pub(super) fn events(persistence: &PersistencePlan) -> Result<EventBus> {
+  let metrics = PersistenceMetrics::default();
   let mut handlers: Vec<Box<dyn EventHandler>> = Vec::new();
   if persistence.enabled() {
     let paths = persistence.resolve_paths()?;
-    handlers.push(Box::new(tokn_persistence::RequestEventHandler::with_options(
-      paths.requests_dir,
-      tokn_persistence::requests::RequestPersistenceOptions {
-        record_request_bodies: false,
-        body_max_bytes: 0,
-      },
-    )?));
+    handlers.push(Box::new(
+      tokn_persistence::RequestEventHandler::with_options(
+        paths.requests_dir,
+        tokn_persistence::requests::RequestPersistenceOptions {
+          record_request_bodies: false,
+          body_max_bytes: 0,
+        },
+      )?
+      .buffered(metrics.clone())?,
+    ));
   }
-  Ok(handlers)
+  Ok(EventBus::with_persistence(
+    persistence.write_queue_capacity().max(256),
+    handlers,
+    metrics,
+  ))
 }
 
 #[cfg(test)]
 mod tests {
   use super::*;
   use std::path::Path;
-  use tokn_core::event::EventBus;
 
   fn ingress_persistence(root: &Path, enabled: bool) -> tokn_config::v2::PersistencePlan {
     let config = format!(
@@ -58,11 +65,7 @@ requests_dir = {:?}
 
     let root = tempfile::tempdir().unwrap();
     let persistence = ingress_persistence(root.path(), true);
-    let handlers = handlers(&persistence).unwrap();
-    let events = EventBus::new(256);
-    let receiver = events.subscribe();
-    assert_eq!(handlers.len(), 1);
-    let worker = tokn_core::event::spawn_event_loop(receiver, handlers);
+    let events = events(&persistence).unwrap();
     let ts = tokn_core::util::now_unix_ms();
     let mut headers = tokn_headers::HeaderMap::new();
     headers.insert("authorization", "Bearer private-test-value");
@@ -89,7 +92,9 @@ requests_dir = {:?}
       })),
     }));
     crate::finish_events(&events, None).await.unwrap();
-    worker.join().unwrap();
+    let status = events.persistence_status().unwrap();
+    assert!(status.last_write_ms.is_some());
+    assert_eq!(status.write_failures, 0);
 
     assert!(!root.path().join("usage.db").exists());
     assert!(!root.path().join("sessions.db").exists());
@@ -117,13 +122,9 @@ requests_dir = {:?}
   async fn disabled_ingress_persistence_does_not_open_databases() {
     let root = tempfile::tempdir().unwrap();
     let persistence = ingress_persistence(root.path(), false);
-    let handlers = handlers(&persistence).unwrap();
-    let events = EventBus::new(256);
-    let receiver = events.subscribe();
-    assert!(handlers.is_empty());
-    let worker = tokn_core::event::spawn_event_loop(receiver, handlers);
+    let events = events(&persistence).unwrap();
+    assert!(events.persistence_status().is_none());
     crate::finish_events(&events, None).await.unwrap();
-    worker.join().unwrap();
     assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
   }
 }
