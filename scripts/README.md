@@ -1,10 +1,15 @@
 # Scripts
 
-This directory contains repo-local helper tooling that should not make the Rust
-workspace root a JavaScript package.
+This directory and `apps/tokn-agent` share the root Bun workspace.
+Run `bun install --frozen-lockfile` from the repository root. Use
+`bun run check` and `bun run test` for both packages, or
+`bun --cwd scripts test` for the Docker harness alone.
 
 For repeatable agent/model tests with read-only host config, private databases,
 and a native history import, use the [container agent-test harness](docker/agent-tests/README.md).
+
+For interactive Codex and OpenCode sessions, use the standalone
+[`tokn-agent` CLI](../apps/tokn-agent/README.md).
 
 ## Docker PR harness
 

@@ -2,6 +2,7 @@
 .github
 **/target
 apps/desktop
+apps/tokn-agent
 nohup.out
 tmp
 artifacts/agent-validation

@@ -74,8 +74,9 @@ pub enum Cmd {
   #[cfg(unix)]
   #[command(subcommand)]
   Worker(lifecycle::WorkerCmd),
-  /// Run the local MITM forward proxy or print proxy env exports
-  Proxy(proxy::ProxyArgs),
+  /// Configure proxy environment variables, run commands, or manage the proxy CA
+  #[command(subcommand)]
+  Proxy(proxy::ProxyCmd),
   /// Query usage statistics from the local SQLite log
   Usage(usage::UsageArgs),
   /// Inspect routing history and manage archived request databases.
@@ -134,7 +135,7 @@ impl Cli {
 
     let r: anyhow::Result<()> = match self.cmd {
       Cmd::Account(c) => account::run(cfg_path, c).await,
-      Cmd::Agent(c) => agent::run(cfg_path, c).await,
+      Cmd::Agent(c) => agent::run(cfg_path, c),
       Cmd::ApiKey(c) => api_key::run(c).await,
       Cmd::Headers(a) => headers::run(cfg_path, a).await,
       Cmd::Serve(args) => serve_gateway(cfg_path, args).await,
@@ -148,7 +149,7 @@ impl Cli {
       },
       #[cfg(unix)]
       Cmd::Worker(c) => lifecycle::worker(cfg_path, c).await,
-      Cmd::Proxy(a) => proxy::run(cfg_path, a).await,
+      Cmd::Proxy(a) => proxy::run(cfg_path.as_deref(), a),
       Cmd::Usage(a) => usage::run(cfg_path, a).await,
       Cmd::Requests(c) => requests::run(cfg_path, c).await,
       Cmd::History(_) => unreachable!("history commands are dispatched before configuration startup"),

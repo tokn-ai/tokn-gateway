@@ -30,7 +30,7 @@ jobs:
       - name: Check package version consistency
         run: node --experimental-strip-types scripts/release/check-version.ts
 
-  docker-agent-tests:
+  bun-tools:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -40,12 +40,12 @@ jobs:
         uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.3.13
-      - name: Install script dependencies
-        run: bun install --cwd scripts --frozen-lockfile
-      - name: Check container agent-test TypeScript
-        run: bun --cwd scripts check
-      - name: Test container agent-test harness without credentials
-        run: bun --cwd scripts test
+      - run: bun install --frozen-lockfile
+      - run: bun run check
+      - name: Test agent launcher and Docker harness without credentials
+        run: bun run test
+      - run: bun run build:agent
+      - run: ./apps/tokn-agent/dist/tokn-agent --help
 
   format:
     runs-on: ubuntu-latest

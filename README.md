@@ -442,8 +442,6 @@ tokn-gateway headers [--account ID]
 tokn-gateway serve [--host HOST] [--port PORT] [--insecure-allow-remote] [--no-proxy]
 tokn-gateway proxy env [--shell sh|bash|zsh|fish|pwsh]
 tokn-gateway proxy shell [--shell /path/to/shell]
-tokn-gateway proxy codex|opencode|pi [--npx] [ARGS...]
-tokn-gateway proxy run [--npx] codex|opencode|pi [ARGS...]
 tokn-gateway proxy exec COMMAND [ARGS...]
 tokn-gateway proxy ca path|show|regenerate
 tokn-gateway usage [--since 24h] [--account ID] [--provider PROVIDER]
@@ -725,6 +723,20 @@ for their server lifetime and call `shutdown` when serving ends.
 
 ## Agent integration
 
+### Launch a session
+
+Use [`tokn-agent`](apps/tokn-agent/README.md) to run Codex or OpenCode through
+an existing API profile or forward proxy. The standalone Bun CLI applies
+settings to the launched process. It requires no account import or agent link.
+
+```sh
+tokn-agent codex --via proxy
+tokn-agent opencode --via api --profile work
+tokn-agent models --profile work
+```
+
+### Persistent gateway bindings
+
 `agent link` writes the desired binding to `agent.yaml` and generates native
 v2 profiles and routes in the selected `config.toml`. An explicit `work.toml`
 uses `work.agent.yaml`. Only agent commands read this sidecar.
@@ -826,13 +838,31 @@ The environment includes these variables.
   at the gateway CA certificate.
 - `NO_PROXY` for local loopback addresses.
 
-Useful wrappers:
+Use `proxy shell` for an interactive shell or `proxy exec` to run any
+executable with the gateway's proxy and CA settings.
 
 ```sh
 tokn-gateway proxy shell
-tokn-gateway proxy codex --help
 tokn-gateway proxy exec curl https://api.openai.com/v1/models
 ```
+
+### Migrating agent shortcuts
+
+The gateway no longer includes the `proxy codex`, `proxy opencode`,
+`proxy pi` or `proxy run` presets. Existing `tokn-gateway agent` bindings
+and recovery commands are unchanged.
+
+| Intent | Command |
+| --- | --- |
+| Run an isolated Codex session | `tokn-agent codex -- --model gpt-5` |
+| Run an isolated OpenCode session | `tokn-agent opencode -- run "Explain this project"` |
+| Keep a native client's default behavior | `tokn-gateway proxy exec codex` or `tokn-gateway proxy exec opencode` |
+| Run Pi | `tokn-gateway proxy exec pi --mode json` |
+| Run an npm package | `tokn-gateway proxy exec npx -y @earendil-works/pi-coding-agent --help` |
+
+See [`tokn-agent` proxy mode](apps/tokn-agent/README.md#proxy-mode) for
+isolated sessions, shared services and an example that keeps Codex Remote
+Control on an encrypted tunnel.
 
 ## Version switching and A/B tests
 
@@ -882,10 +912,23 @@ validated routing configuration. Run `pnpm desktop` from that directory.
 | `providers/` | Upstream drivers for Copilot, DeepSeek, llama.cpp, OpenAI, OpenCode, and Z.AI. |
 | `endpoints/` | Chat Completions, Responses, and Messages schemas, shared endpoint types and macros, and cross-endpoint conversion. |
 | `services/` | Account management, request execution, gateway routing and proxying, and SQLite persistence. |
-| `apps/` | The gateway CLI entry point (`gateway-cli`), desktop app (`desktop`), Rust SDK (`sdk`), and Rust re-export crate (`tokn`). |
+| `apps/` | The gateway CLI (`gateway-cli`), Bun agent launcher (`tokn-agent`), desktop app (`desktop`), Rust SDK (`sdk`), and Rust re-export crate (`tokn`). |
 
 The Python and TypeScript SDK bindings live in `bindings/`. The desktop app
 has its own Cargo workspace under `apps/desktop/src-tauri`.
+
+The root Bun workspace covers `apps/tokn-agent` and `scripts`. Desktop
+and the TypeScript SDK keep their own pnpm installs. Run these commands
+from the repository root to check both Bun packages and build the launcher.
+
+```sh
+bun install --frozen-lockfile
+bun run check
+bun run test
+bun run build:agent
+```
+
+To check the Rust workspace, run the following commands.
 
 ```sh
 cargo fmt --all

@@ -1,0 +1,54 @@
+# Append this fragment to a v2 Tokn config with a managed default profile.
+# Any local process can use this loopback listener and spend account quota.
+# Use 'tokn-agent codex --split-host' or set this top-level Codex config.toml field
+# openai_base_url = "https://codex.tokn.invalid"
+
+[listeners.codex_proxy]
+kind = "forward_proxy"
+bind = "127.0.0.1:4142"
+client_auth = "none"
+default_http_action = { kind = "reject" }
+default_connect = "tunnel"
+ca_dir = "ca"
+
+[[connect_rules]]
+id = "codex_models"
+listener = "codex_proxy"
+hosts = ["codex.tokn.invalid"]
+ports = [443]
+action = "intercept"
+
+[[bindings]]
+id = "codex_responses"
+listener = "codex_proxy"
+hosts = ["codex.tokn.invalid"]
+methods = ["POST"]
+path_prefixes = ["/responses"]
+operations = ["responses"]
+action = { kind = "route", profile = "default" }
+
+# Keep the built-in Codex provider's base URL and use the client's login for
+# model discovery and compaction. Other unmatched HTTP requests are rejected.
+[[bindings]]
+id = "codex_models_list"
+listener = "codex_proxy"
+hosts = ["codex.tokn.invalid"]
+methods = ["GET"]
+path_prefixes = ["/models"]
+action = { kind = "route", profile = "codex_relay" }
+
+[[bindings]]
+id = "codex_compact"
+listener = "codex_proxy"
+hosts = ["codex.tokn.invalid"]
+methods = ["POST"]
+path_prefixes = ["/responses/compact"]
+action = { kind = "route", profile = "codex_relay" }
+
+[profiles.codex_relay]
+route = "codex_relay"
+
+[routes.codex_relay]
+kind = "relay"
+destination = { kind = "fixed_provider", provider = "codex" }
+credentials = { kind = "client" }
