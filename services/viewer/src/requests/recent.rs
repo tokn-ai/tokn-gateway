@@ -1,3 +1,4 @@
+use super::images::is_image_understanding;
 use crate::{
   days::request_day_files,
   schema::RequestSchema,
@@ -8,7 +9,6 @@ use rusqlite::{params_from_iter, types::Value, Connection};
 use serde::Serialize;
 use std::{collections::BTreeMap, path::Path, time::Duration};
 use tokn_core::endpoint::llm_operation;
-use tokn_core::request_classification::has_image_input_usage;
 use tokn_persistence::request_archive::{INBOUND_RESPONSE_SLOT, OUTBOUND_REQUEST_SLOT};
 use tokn_persistence::requests::day_key;
 
@@ -214,8 +214,6 @@ fn read_recent(conn: &Connection, day: &str, selection: Selection) -> Result<Vec
     // operation label can leave the viewer in a Live summary.
     let endpoint = llm_operation(text(3), usage["kind"].as_str(), has_route_identity, text(13), text(14));
     let purpose = &params["request_classification"]["purpose"];
-    let image_understanding = purpose == "image_understanding"
-      || (purpose.is_null() && has_image_input_usage(endpoint, usage["input_image_tokens"].as_u64()));
     Ok(RecentRequest {
       day: day.to_owned(),
       row_id: row.get(0)?,
@@ -226,7 +224,7 @@ fn read_recent(conn: &Connection, day: &str, selection: Selection) -> Result<Vec
       provider_id,
       model,
       compaction: (purpose == "compaction").then_some(true),
-      image_understanding: image_understanding.then_some(true),
+      image_understanding: is_image_understanding(endpoint, &params, &usage).then_some(true),
       priority: params["priority"].as_bool(),
       status: sqlite_status(row.get(7)?),
       failed: row.get::<_, Option<bool>>(8)?.unwrap_or_default(),

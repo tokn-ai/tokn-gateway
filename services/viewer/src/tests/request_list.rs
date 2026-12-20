@@ -128,6 +128,9 @@ fn image_filter_uses_recorded_operations_and_metadata_before_pagination() {
         ('output', 7, 'responses', 200),
         ('input', 7, 'chat_completions', 200),
         ('zero', 8, 'responses', 200),
+        ('legacy-vision', 8, 'responses', 200),
+        ('purpose-only', 8, 'messages', 200),
+        ('replayed', 8, 'responses', 200),
         ('compact', 9, 'responses', 200),
         ('malformed', 10, 'responses', 200),
         ('unrouted', 11, '/v1/images/edits', 200);
@@ -135,9 +138,12 @@ fn image_filter_uses_recorded_operations_and_metadata_before_pagination() {
         ('generate', 'model', NULL, NULL),
         ('variation', 'model', NULL, NULL),
         ('query-hint', 'model', NULL, NULL),
-        ('vision', 'model', '{"request_classification":{"purpose":"image_understanding"}}', NULL),
+        ('vision', 'model', '{"active_image_input":true,"request_classification":{"purpose":"image_understanding","source":"request_field"}}', NULL),
+        ('legacy-vision', 'model', '{"request_classification":{"purpose":"image_understanding","source":"request_field"}}', NULL),
+        ('purpose-only', 'model', '{"request_classification":{"purpose":"image_understanding"}}', NULL),
+        ('replayed', 'model', '{"active_image_input":false}', '{"input_image_tokens":4}'),
         ('text', 'gpt-image-2', '{"tools":["image_generation"]}', '{"input":100}'),
-        ('output', 'model', NULL, '{"output_image_tokens":5}'),
+        ('output', 'model', '{"active_image_input":false}', '{"output_image_tokens":5}'),
         ('input', 'model', NULL, '{"input_image_tokens":3}'),
         ('zero', 'model', NULL, '{"input_image_tokens":0,"output_image_tokens":0}'),
         ('compact', 'model', '{"request_classification":{"purpose":"compaction"}}', '{"input_image_tokens":2,"output_image_tokens":1}'),
@@ -154,7 +160,12 @@ fn image_filter_uses_recorded_operations_and_metadata_before_pagination() {
     images_only: true,
     ..Default::default()
   };
-  for expected in [["input", "output"], ["vision", "variation"], ["generate", "edit"]] {
+  for expected in [
+    ["purpose-only", "legacy-vision"],
+    ["input", "output"],
+    ["vision", "variation"],
+    ["generate", "edit"],
+  ] {
     let page = list_requests(dir.path(), &options).unwrap();
     assert_eq!(request_ids(&page.requests), expected);
     options.cursor = page

@@ -242,15 +242,32 @@ fn recovers_only_the_matching_image_model_on_the_first_day_of_a_year() {
 }
 
 #[test]
-fn counts_image_context_once_and_keeps_direct_operations_separate() {
+fn counts_active_and_legacy_image_inputs_and_keeps_direct_operations_separate() {
   let history = History::new();
   let params = json!({"request_classification":{"purpose":"image_understanding","source":"request_field"}});
+  history.record(
+    "active",
+    "responses",
+    200,
+    Some(json!({
+      "active_image_input":true,
+      "request_classification":{"purpose":"image_understanding","source":"request_field"}
+    })),
+    Some(json!({"input":11})),
+  );
   history.record(
     "classified",
     "responses",
     200,
     Some(params.clone()),
     Some(json!({"input":10})),
+  );
+  history.record(
+    "replayed",
+    "responses",
+    200,
+    Some(json!({"active_image_input":false})),
+    Some(json!({"input":9,"input_image_tokens":3})),
   );
   history.record(
     "reported",
@@ -277,7 +294,7 @@ fn counts_image_context_once_and_keeps_direct_operations_separate() {
     "hosted",
     "responses",
     200,
-    None,
+    Some(json!({"active_image_input":false})),
     Some(json!({"input":4, "output":9, "input_image_tokens":2, "output_image_tokens":8})),
   );
   history.record(
@@ -288,10 +305,11 @@ fn counts_image_context_once_and_keeps_direct_operations_separate() {
     Some(json!({"input":6, "input_image_tokens":3})),
   );
   let day = history.activity();
-  assert_eq!(day.requests, 6);
-  assert_eq!(day.input_tokens, Some(36));
+  assert_eq!(day.requests, 8);
+  assert_eq!(day.input_tokens, Some(56));
   let images = day.image_usage.unwrap();
-  assert_eq!((images.understanding, images.edits, images.generations), (2, 1, 1));
+  assert_eq!((images.understanding, images.edits, images.generations), (3, 1, 1));
+  assert_eq!(images.total_tokens, Some(47));
   assert_eq!((images.input_image_tokens, images.input_text_tokens), (Some(11), None));
   assert_eq!(images.output_image_tokens, Some(8));
   assert_eq!((images.breakdown_reports, images.recovered), (3, 0));

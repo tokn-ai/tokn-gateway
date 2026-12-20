@@ -58,58 +58,103 @@ pub fn classify_request(endpoint: &RequestEndpoint, body: &Value) -> Option<Requ
   if let Some(source) = compaction_source(operation, body) {
     return Some(compaction(source));
   }
-  has_image_input(operation, body).then_some(RequestClassification {
+  has_active_image_input(operation, body).then_some(RequestClassification {
     purpose: RequestPurpose::ImageUnderstanding,
     source: RequestClassificationSource::RequestField,
   })
 }
 
-/// Fallback for conversations without a classified purpose. Direct image edits
-/// can also use image tokens, so check the operation before using the counts.
+/// Fallback for older recordings without an active input flag. Direct image
+/// operations can also report image tokens, so only apply this to conversations.
 pub fn has_image_input_usage(operation: Option<&str>, input_image_tokens: Option<u64>) -> bool {
   matches!(operation, Some("responses" | "chat_completions" | "messages"))
     && input_image_tokens.is_some_and(|count| count > 0)
 }
 
-/// A replayed input still sends an image to the model. Inspect only input
-/// blocks, excluding assistant output, tool declarations and arbitrary text.
-fn has_image_input(operation: Endpoint, body: &Value) -> bool {
-  let items = match operation {
-    Endpoint::Responses => &body["input"],
-    Endpoint::ChatCompletions | Endpoint::Messages => &body["messages"],
-  };
-  let present = |field: &Value| field.as_str().is_some_and(|value| !value.trim().is_empty());
-  let image = |part: &Value| match (operation, part["type"].as_str()) {
-    (Endpoint::Responses, Some("input_image")) => present(&part["image_url"]) || present(&part["file_id"]),
+fn present(field: &Value) -> bool {
+  field.as_str().is_some_and(|value| !value.trim().is_empty())
+}
+
+fn has_image_reference(part: &Value) -> bool {
+  present(&part["image_url"]) || present(&part["file_id"])
+}
+
+fn is_image_part(operation: Endpoint, part: &Value) -> bool {
+  match (operation, part["type"].as_str()) {
+    (Endpoint::Responses, Some("input_image")) => has_image_reference(part),
     (Endpoint::ChatCompletions, Some("image_url")) => present(&part["image_url"]["url"]) || present(&part["image_url"]),
     (Endpoint::Messages, Some("image")) => {
       let source = &part["source"];
       present(&source["data"]) || present(&source["url"]) || present(&source["file_id"])
     }
     _ => false,
-  };
-  let image_parts = |parts: &Value| parts.as_array().is_some_and(|parts| parts.iter().any(image));
-  let has_image = |item: &Value| {
-    if item["role"] == "assistant" {
-      return false;
-    }
-    match (operation, item["type"].as_str()) {
-      (Endpoint::Responses, Some("function_call_output" | "custom_tool_call_output")) => image_parts(&item["output"]),
-      (Endpoint::Responses, Some("input_image")) => image(item),
-      (_, Some("message") | None) => item["content"].as_array().is_some_and(|parts| {
-        parts.iter().any(|part| {
-          image(part)
-            || (operation == Endpoint::Messages && part["type"] == "tool_result" && image_parts(&part["content"]))
-        })
-      }),
-      _ => false,
-    }
-  };
-  match items {
-    Value::Array(items) => items.iter().any(has_image),
-    Value::Object(_) => has_image(items),
-    _ => false,
   }
+}
+
+fn has_image_parts(operation: Endpoint, content: &Value) -> bool {
+  content
+    .as_array()
+    .is_some_and(|parts| parts.iter().any(|part| is_image_part(operation, part)))
+}
+
+/// None ends the result batch. A text-only tool can run alongside an image tool.
+fn tool_result_has_image(operation: Endpoint, item: &Value) -> Option<bool> {
+  match operation {
+    Endpoint::ChatCompletions if item["role"] == "tool" => Some(has_image_parts(operation, &item["content"])),
+    Endpoint::Responses if item.get("role").is_none() || item["role"] == "tool" => {
+      let output = &item["output"];
+      match item["type"].as_str()? {
+        "function_call_output" | "custom_tool_call_output" => Some(has_image_parts(operation, output)),
+        "computer_call_output" => Some(output["type"] == "computer_screenshot" && has_image_reference(output)),
+        "shell_call_output" | "local_shell_call_output" | "apply_patch_call_output" | "tool_search_output" => {
+          Some(false)
+        }
+        _ => None,
+      }
+    }
+    _ => None,
+  }
+}
+
+/// Image tokens can include conversation history. Determine purpose from
+/// the final message or the group of tool results being returned together.
+fn has_active_image_input(operation: Endpoint, body: &Value) -> bool {
+  let items = match operation {
+    Endpoint::Responses => &body["input"],
+    Endpoint::ChatCompletions | Endpoint::Messages => &body["messages"],
+  };
+  let items = match items {
+    Value::Array(items) => items.as_slice(),
+    Value::Object(_) => core::slice::from_ref(items),
+    _ => return false,
+  };
+  let Some(last) = items.last() else { return false };
+  if last["role"] == "user" && matches!(last["type"].as_str(), Some("message") | None) {
+    return last["content"].as_array().is_some_and(|parts| {
+      parts.iter().any(|part| {
+        is_image_part(operation, part)
+          || (operation == Endpoint::Messages
+            && part["type"] == "tool_result"
+            && has_image_parts(operation, &part["content"]))
+      })
+    });
+  }
+  // Some Responses clients send the content blocks directly in input.
+  let direct_part = |item: &Value| {
+    item.get("role").is_none() && matches!(item["type"].as_str(), Some("input_image" | "input_text" | "input_file"))
+  };
+  if operation == Endpoint::Responses && direct_part(last) {
+    return items
+      .iter()
+      .rev()
+      .take_while(|item| direct_part(item))
+      .any(|item| is_image_part(operation, item));
+  }
+  items
+    .iter()
+    .rev()
+    .map_while(|item| tool_result_has_image(operation, item))
+    .any(|has_image| has_image)
 }
 
 /// Only the active input item or user block can signal prompt-based compaction.
@@ -284,16 +329,24 @@ mod tests {
   }
 
   #[test]
-  fn input_images_include_replayed_messages_and_tool_results() {
+  fn image_inputs_are_scoped_to_the_current_message_or_tool_results() {
     let input = json!({"type": "input_image", "image_url": "data:image/png;base64,aW1n"});
     let image = json!({"type": "image", "source": {"type":"base64", "data":"aW1n"}});
     for (endpoint, body) in [
       (Endpoint::Responses.into(), json!({"input": [input]})),
       (
+        Endpoint::Responses.into(),
+        json!({"input": [input, {"type":"input_text","text":"describe"}]}),
+      ),
+      (
+        Endpoint::Responses.into(),
+        json!({"input":{"role":"user","content":[input]}}),
+      ),
+      (
         RequestEndpoint::custom("/backend-api/codex/responses?client_version=test"),
         json!({"input": [
-          {"type": "message", "role": "user", "content": [input, input]},
-          {"role": "user", "content": "continue"}
+          {"role": "assistant", "content": "send it"},
+          {"type": "message", "role": "user", "content": [input, {"type":"input_text","text":"describe"}]}
         ]}),
       ),
       (
@@ -305,8 +358,23 @@ mod tests {
         json!({"input": [{"type": "function_call_output", "output": [{"type":"input_image","file_id":"file"}]}]}),
       ),
       (
+        Endpoint::Responses.into(),
+        json!({"input": [
+          {"type":"function_call_output","output":[input]},
+          {"type":"custom_tool_call_output","output":"parallel result"},
+          {"type":"shell_call_output","output":[]}
+        ]}),
+      ),
+      (
         Endpoint::ChatCompletions.into(),
         json!({"messages": [{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.test/image"}}]}]}),
+      ),
+      (
+        Endpoint::ChatCompletions.into(),
+        json!({"messages":[
+          {"role":"tool","content":[{"type":"image_url","image_url":"image"}]},
+          {"role":"tool","content":"parallel result"}
+        ]}),
       ),
       (
         Endpoint::Messages.into(),
@@ -327,12 +395,77 @@ mod tests {
   }
 
   #[test]
+  fn only_current_computer_screenshots_count_as_image_input() {
+    let endpoint = Endpoint::Responses.into();
+    for output in [
+      json!({"type":"computer_screenshot","file_id":"file"}),
+      json!({"type":"computer_screenshot","image_url":"data:image/png;base64,aW1n"}),
+    ] {
+      let screenshot = json!({"type":"computer_call_output","output":output});
+      let current = json!({"input":[screenshot, {"type":"function_call_output","output":"text"}]});
+      assert_eq!(
+        classify_request(&endpoint, &current).unwrap().purpose,
+        RequestPurpose::ImageUnderstanding
+      );
+      let replay = json!({"input":[screenshot, {"role":"user","content":"continue"}]});
+      assert_eq!(classify_request(&endpoint, &replay), None);
+    }
+    for output in [
+      json!({"type":"computer_screenshot","file_id":" "}),
+      json!({"type":"other","image_url":"image"}),
+    ] {
+      let body = json!({"input":[{"type":"computer_call_output","output":output}]});
+      assert_eq!(classify_request(&endpoint, &body), None);
+    }
+  }
+
+  #[test]
+  fn replayed_images_do_not_classify_follow_up_requests() {
+    let image = json!({"type":"input_image","file_id":"f"});
+    let user = json!({"role":"user","content":[image]});
+    let tool = json!({"type":"function_call_output","output":[image]});
+    for last in [
+      json!({"role":"user","content":"continue"}),
+      json!({"type":"message","role":"user","content":[{"type":"input_text","text":"continue"}]}),
+      json!({"type":"message","role":"developer","content":[image]}),
+      json!({"role":"assistant","content":"answer"}),
+      json!({"type":"reasoning","summary":[]}),
+      json!({"type":"function_call_output","output":"text"}),
+    ] {
+      let body = json!({"input":[user, tool, {"type":"function_call","name":"read"}, last]});
+      assert_eq!(classify_request(&Endpoint::Responses.into(), &body), None);
+    }
+    let follow_up = json!({"role":"user","content":"continue"});
+    let chat_image = json!({"role":"user","content":[{"type":"image_url","image_url":{"url":"image"}}]});
+    let messages_image = json!({"type":"image","source":{"type":"base64","data":"aW1n"}});
+    for (endpoint, body) in [
+      (Endpoint::Responses, json!({"input":[user, follow_up]})),
+      (Endpoint::Responses, json!({"input":[tool, follow_up]})),
+      (Endpoint::ChatCompletions, json!({"messages":[chat_image, follow_up]})),
+      (
+        Endpoint::ChatCompletions,
+        json!({"messages":[chat_image, {"role":"tool","content":"text"}]}),
+      ),
+      (
+        Endpoint::Messages,
+        json!({"messages":[
+          {"role":"user","content":[{"type":"tool_result","content":[messages_image]}]},
+          {"role":"assistant","content":"answer"}, follow_up
+        ]}),
+      ),
+    ] {
+      assert_eq!(classify_request(&endpoint.into(), &body), None);
+    }
+  }
+
+  #[test]
   fn output_declarations_text_and_empty_references_are_not_image_inputs() {
     let input = json!({"type": "input_image", "file_id": "f"});
     for body in [
       json!({"tools":[{"type":"image_generation"}], "input":"draw a tree"}),
       json!({"input":[{"type":"image_generation_call","result":"aW1n"}]}),
       json!({"input":[{"role":"assistant","content":[input]}]}),
+      json!({"input":[{"role":"assistant","type":"function_call_output","output":[input]}]}),
       json!({"input":[{"type":"function_call_output","output":serde_json::to_string(&input).unwrap()}]}),
       json!({"input":[{"type":"input_image","image_url":" "}]}),
       json!({"input":[{"type":"input_file","file_id":"f"}]}),

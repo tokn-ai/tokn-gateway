@@ -128,6 +128,14 @@ const vision = requestFeed(
   now,
 );
 assert.equal(liveImageLabel(vision.rows[0]), "Image understanding");
+assert.equal(
+  liveImageLabel({
+    ...vision.rows[0],
+    image_understanding: false,
+    input_image_tokens: 5,
+  }),
+  undefined,
+);
 assert.equal(requestView(vision, "all", "understanding").rows.length, 1);
 assert.equal(
   liveImageLabel({ ...vision.rows[0], endpoint: "images_edits" }),
