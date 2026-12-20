@@ -6,7 +6,7 @@ use rusqlite::{params_from_iter, Row};
 use serde_json::Value;
 use std::io::Read;
 use std::path::Path;
-use tokn_core::endpoint::{is_transcription, llm_operation};
+use tokn_core::endpoint::llm_operation;
 use tokn_persistence::request_archive::{
   BODY_IS_DECODED, INBOUND_REQUEST_SLOT, INBOUND_RESPONSE_SLOT, OUTBOUND_REQUEST_SLOT, OUTBOUND_RESPONSE_SLOT,
 };
@@ -14,6 +14,7 @@ use tokn_persistence::request_archive::{
 use crate::database::DayConnection;
 use crate::days::request_day_files;
 use crate::requests::detail::request_lookup_condition;
+use crate::requests::RequestOperation;
 use crate::schema::RequestSchema;
 use crate::Result;
 
@@ -29,6 +30,7 @@ pub(super) enum Selection {
 
 pub(super) struct Capture {
   pub image_request: bool,
+  pub approval_request: bool,
   pub request: Option<CapturedBody>,
   pub response: Option<CapturedBody>,
 }
@@ -86,10 +88,9 @@ pub(super) fn read(
   let Some(row) = rows.next()? else {
     return Ok(None);
   };
-  let transcription = ["endpoint", "inbound_req_url"]
-    .into_iter()
-    .filter_map(|column| row.get_ref(column).ok()?.as_str().ok())
-    .any(is_transcription);
+  let text = |column: &str| row.get_ref(column).ok()?.as_str().ok();
+  let operation = RequestOperation::from_metadata(text("endpoint"), text("model"), text("inbound_req_url"));
+  let transcription = operation == Some(RequestOperation::Transcription);
   if transcription != matches!(selection, Selection::Transcript | Selection::Recording) {
     return Ok(None);
   }
@@ -105,6 +106,7 @@ pub(super) fn read(
   };
   Ok(Some(Capture {
     image_request: selection == Selection::Llm && is_image_request(row),
+    approval_request: operation == Some(RequestOperation::Approval),
     request,
     response,
   }))

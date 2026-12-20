@@ -21,7 +21,7 @@ const filters = {
   url_path: "/images/edits",
   status: "429",
   errors_only: true,
-  images_only: true,
+  operation: "images" as const,
 };
 const params = new URLSearchParams({ day: "2026-01-02", limit: "100" });
 appendRequestFilters(params, filters);
@@ -33,6 +33,8 @@ assert.deepEqual(inspectQuery(`/api/requests?${params}`), {
   session_id: undefined,
   cursor: "next+page",
   ...filters,
+  operation: undefined,
+  images_only: true,
   status: 429,
 });
 const unfiltered = new URLSearchParams();
@@ -42,13 +44,28 @@ appendRequestFilters(unfiltered, {
   url_path: "",
   status: "",
   errors_only: false,
-  images_only: false,
 });
+const legacy_images = inspectQuery("/api/requests?images_only=true");
+assert.equal(legacy_images.kind, "requests");
+assert.equal(legacy_images.images_only, true);
 assert.equal(unfiltered.toString(), "");
 const default_query = inspectQuery("/api/requests");
 assert.equal(default_query.kind, "requests");
 assert.equal(default_query.images_only, false);
 assert.equal(default_query.errors_only, false);
+for (const operation of ["approval", "web", "transcription"] as const) {
+  const params = new URLSearchParams({ day: "2026-01-02" });
+  appendRequestFilters(params, { operation, errors_only: true });
+  params.set("cursor", "page+two");
+  const page = inspectQuery(`/api/requests?${params}`);
+  assert.equal(page.kind, "requests");
+  assert.equal(page.operation, operation);
+  assert.equal(page.day, "2026-01-02");
+  assert.equal(page.images_only, false);
+  assert.equal(page.errors_only, true);
+  assert.equal(page.cursor, "page+two");
+}
+assert.throws(() => inspectQuery("/api/requests?operation=other"));
 for (const [route, kind] of [
   ["request-transcription", "request_transcription"],
   ["request-transcription-audio", "request_transcription_audio"],

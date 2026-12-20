@@ -1,8 +1,10 @@
 import {
   imageOperation,
   imageOperationLabel,
+  isApprovalRequest,
   isLlmEndpoint,
   TRANSCRIPTION_PATH,
+  WEB_PATH,
 } from "../../lib/llm-endpoint";
 import type {
   LiveSnapshot,
@@ -33,7 +35,21 @@ export function liveImageLabel(row: FeedRow) {
     : undefined;
 }
 
-export function liveModelLabels(row: FeedRow) {
+export function liveModelLabels(row: FeedRow): {
+  title: string;
+  subtitle: string;
+  icon?: "approval" | "web" | "mic" | "image";
+} {
+  if (row.endpoint === "web") {
+    const model = row.model?.trim();
+    return {
+      title: "Web",
+      subtitle: model && model !== "unknown" ? model : "Query & fetch",
+      icon: "web",
+    };
+  }
+  if (row.model && isApprovalRequest(row.endpoint, row.model))
+    return { title: "Approval", subtitle: row.model, icon: "approval" };
   if (row.endpoint === "transcription") {
     const model = row.model?.trim();
     const has_model = model && model !== "unknown";
@@ -152,10 +168,12 @@ export function requestFeed(
     const match = unmatched.get(attemptKey(r))?.pop();
     if (match) {
       match.recorded = r;
+      match.model ??= r.model;
       // An older worker can omit the operation for a passthrough request.
       // Join before filtering so the saved label can identify that attempt.
       if (
         (!isLlmEndpoint(match.endpoint) && isLlmEndpoint(r.endpoint)) ||
+        r.endpoint === "web" ||
         (!imageOperation(match.endpoint) && imageOperation(r.endpoint))
       )
         match.endpoint = r.endpoint;
@@ -222,20 +240,22 @@ export function requestView(
 ) {
   const text = query.trim().toLowerCase();
   const all = text
-    ? feed.rows.filter((row) =>
-        [
+    ? feed.rows.filter((row) => {
+        const { title, subtitle } = liveModelLabels(row);
+        return [
           row.request_id,
           row.model,
           row.endpoint,
-          row.endpoint === "transcription"
-            ? TRANSCRIPTION_PATH
-            : liveImageLabel(row),
+          title,
+          subtitle,
+          row.endpoint === "transcription" ? TRANSCRIPTION_PATH : undefined,
+          row.endpoint === "web" ? `${WEB_PATH} query fetch` : undefined,
           row.account_id,
           row.provider_id,
           row.status,
           row.status_label,
-        ].some((value) => value?.toString().toLowerCase().includes(text)),
-      )
+        ].some((value) => value?.toString().toLowerCase().includes(text));
+      })
     : feed.rows;
   const groups = {
     all,

@@ -1,6 +1,9 @@
 import { html } from "lit";
 
 const paths = {
+  shield: "M12 2 4 5v6c0 5 3.5 8.5 8 11 4.5-2.5 8-6 8-11V5Z",
+  globe:
+    "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM2 12h20M12 2c-5 5-5 15 0 20 5-5 5-15 0-20Z",
   microphone:
     "M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0ZM5 10v2a7 7 0 0 0 14 0v-2M12 19v3",
   waveform: "M2 10v4m4-8v12m4-16v20m4-14v8m4-11v14m4-9v4",

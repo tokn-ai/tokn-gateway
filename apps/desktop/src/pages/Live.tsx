@@ -7,12 +7,14 @@ import {
   ChevronRight,
   CircleAlert,
   Clock3,
+  Globe,
   ImageIcon,
   Layers3,
   Mic,
   Pause,
   Play,
   Search,
+  Shield,
   Timer,
   Zap,
 } from "lucide-react";
@@ -69,6 +71,12 @@ function tokenLabel(
 }
 
 const traffic_preference = "tokn.live.llm_only";
+const operationIcons = {
+  approval: Shield,
+  web: Globe,
+  mic: Mic,
+  image: ImageIcon,
+};
 
 function readLlmOnly() {
   try {
@@ -439,6 +447,7 @@ function TrafficRow({
   const { recorded, tone, speed } = row;
   const { compaction, fast } = modelIndicators(row);
   const { title, subtitle, icon } = liveModelLabels(row);
+  const OperationIcon = icon && operationIcons[icon];
   const date = new Date(row.started_at_ms);
   const valid_date = Number.isFinite(date.getTime());
   const today = new Date().toDateString() === date.toDateString();
@@ -459,13 +468,19 @@ function TrafficRow({
       <span title={title}>
         <span className="live-model">
           <strong>{title}</strong>
-          {icon && (
+          {OperationIcon && (
             <span
               className="live-media"
-              title={icon === "mic" ? "Transcription" : subtitle}
+              title={
+                icon === "image"
+                  ? subtitle
+                  : icon === "mic"
+                    ? "Transcription"
+                    : title
+              }
               aria-hidden="true"
             >
-              {icon === "mic" ? <Mic size={15} /> : <ImageIcon size={15} />}
+              <OperationIcon size={15} />
             </span>
           )}
           {compaction && (

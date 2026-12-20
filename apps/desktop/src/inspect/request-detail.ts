@@ -1,6 +1,6 @@
 import { LitElement, html, nothing, type PropertyValues } from "lit";
 import { keyed } from "lit/directives/keyed.js";
-import { detailTabs } from "./detail-tabs";
+import { detailTabs, requestIdentity } from "./detail-tabs";
 import { payloadUrl, renderMetadata, renderPayloads } from "./request-sections";
 import "./llm-request-overview";
 import "./transcription-detail";
@@ -22,7 +22,6 @@ import type {
   RequestSummary,
   TimezoneMode,
 } from "./types";
-import { isCodexWebSearchEndpoint } from "./web-search";
 import { icon, type IconName } from "./icons";
 import { requestKind, tokenSummary, type RequestKind } from "./llm-request";
 
@@ -209,21 +208,6 @@ export class RequestDetailView extends LitElement {
     const inbound_status = numberField(request, "inbound_resp_status");
     const outbound_status = numberField(request, "outbound_resp_status");
     const final_status = numberField(request, "status");
-    const request_id =
-      stringField(request, "request_id") ?? this.summary?.request_id;
-    const row_id = this.detail?.row_id;
-    const endpoint =
-      stringField(request, "inbound_req_url") ??
-      stringField(request, "endpoint");
-    const search_detail =
-      this.detail && request_id && row_id && isCodexWebSearchEndpoint(endpoint)
-        ? html`
-            <web-search-detail
-              .request_url=${payloadUrl(this.detail.day, request_id, row_id, "inbound_req_body")}
-              .response_url=${payloadUrl(this.detail.day, request_id, row_id, "inbound_resp_body")}
-            ></web-search-detail>
-          `
-        : nothing;
     return html`
       <section class="flow-grid" aria-label="Request flow">
         <div>
@@ -257,7 +241,6 @@ export class RequestDetailView extends LitElement {
           `,
         )}
       </dl>
-      ${search_detail}
     `;
   }
 
@@ -273,6 +256,16 @@ export class RequestDetailView extends LitElement {
       case "metadata":
         return renderMetadata(detail, this.timezone);
       default:
+        if (kind === "web") {
+          const { day, row_id } = detail;
+          return keyed(
+            detail,
+            html`<web-search-detail
+              .request_url=${payloadUrl(day, request_id, row_id, "inbound_req_body")}
+              .response_url=${payloadUrl(day, request_id, row_id, "inbound_resp_body")}
+            ></web-search-detail>`,
+          );
+        }
         if (kind === "transcription") {
           const params = new URLSearchParams({
             day: detail.day,
@@ -290,7 +283,7 @@ export class RequestDetailView extends LitElement {
         }
         return kind !== "http"
           ? html` <llm-request-overview
-              .image_operation=${kind === "conversation" ? undefined : kind}
+              .kind=${kind}
               .request_detail=${detail}
               .tab=${this.active_tab}
               .request_id=${request_id}
@@ -430,10 +423,8 @@ export class RequestDetailView extends LitElement {
       this.summary?.outbound_resp_status;
     const failed = outcome.tone === "error";
     const provider_failed = provider_status != null && provider_status >= 400;
-    const title =
-      kind === "transcription"
-        ? "Transcription"
-        : model || `${method} ${endpoint}`;
+    const identity = requestIdentity(kind);
+    const title = identity?.label ?? model ?? `${method} ${endpoint}`;
     const failure_title = reason[outcome.label] ?? "Request failed";
     const failure_message =
       error ||
@@ -493,7 +484,8 @@ export class RequestDetailView extends LitElement {
           </div>
           <div class="exchange-meta">
             ${route ? html`<strong title=${route}>${route}</strong>` : nothing}
-            ${model || kind === "transcription" ? html`<code title=${`${method} ${endpoint}`}>${method} ${endpoint}</code>` : nothing}
+            ${identity && model ? html`<code>${model}</code>` : nothing}
+            ${model || identity ? html`<code title=${`${method} ${endpoint}`}>${method} ${endpoint}</code>` : nothing}
             ${timestamp !== undefined ? html`<time>${formatTimestamp(timestamp, this.timezone)}${this.timezone === "utc" ? " UTC" : ""}</time>` : nothing}
             <span class="exchange-id" title=${request_id}>${request_id}</span>
           </div>

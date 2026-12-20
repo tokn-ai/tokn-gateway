@@ -51,7 +51,7 @@ export function ImageSummary({
           {status || "No image requests in this period."}
         </p>
       )}
-      <div className="trend-media-actions">
+      <div className="trend-operation-actions">
         <span title="All reported tokens for image requests, including conversation context">
           {images && `${images.total_tokens?.toLocaleString() ?? "—"} tokens`}
         </span>
@@ -72,7 +72,7 @@ export function ImageSummary({
               .filter(Boolean)
               .join(" · "),
           })}
-          onOpen={(day) => onOpenDay(day, { images_only: true })}
+          onOpen={(day) => onOpenDay(day, { operation: "images" })}
         />
       </div>
     </section>

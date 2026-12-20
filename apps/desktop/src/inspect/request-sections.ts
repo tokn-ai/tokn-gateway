@@ -15,7 +15,8 @@ import {
   requestKind,
   type LlmUsage,
 } from "./llm-request";
-import { imageOperationLabel } from "../lib/llm-endpoint";
+import { imageOperation, imageOperationLabel } from "../lib/llm-endpoint";
+import { requestIdentity } from "./detail-tabs";
 import {
   classificationLabel,
   classificationSourceLabel,
@@ -154,10 +155,12 @@ export function renderMetadata(
       .filter(Boolean)
       .join(" · ");
     if (pipeline) fields.push(["Pipeline", pipeline]);
-    if (kind === "transcription") {
-      fields.push(["Operation", "Transcription"]);
-    } else if (kind !== "http" && kind !== "conversation") {
-      fields.push(["Operation", imageOperationLabel(kind)]);
+    const identity = requestIdentity(kind);
+    const image = imageOperation(kind);
+    if (identity) {
+      fields.push(["Operation", identity.label]);
+    } else if (image) {
+      fields.push(["Operation", imageOperationLabel(image)]);
     } else if (overview.usage.kind) {
       fields.push(["Usage type", overview.usage.kind]);
     }
@@ -212,7 +215,7 @@ export function renderMetadata(
         )}
       </dl>
     </section>
-    ${overview && (kind !== "transcription" || request.usage_json) ? renderUsage(overview.usage) : nothing}
+    ${overview && ((kind !== "transcription" && kind !== "web") || request.usage_json) ? renderUsage(overview.usage) : nothing}
     <section aria-label="Raw data">
       <header class="section-heading"><h3>Raw data</h3></header>
       <div class="payload-stack">

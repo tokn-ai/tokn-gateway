@@ -5,7 +5,8 @@ use tokn_viewer::{
   get_request, get_request_llm_message, get_request_llm_summary, get_request_llm_tool_definition, get_request_payload,
   get_request_transcription, get_request_transcription_audio, get_session_from_db, get_session_node_from_db,
   get_session_usage, is_valid_request_day, list_latest_requests, list_request_days, list_request_url_paths,
-  list_requests, list_sessions_from_db, DbPaths, RequestCursor, RequestListOptions, RequestPayloadField,
+  list_requests, list_sessions_from_db, DbPaths, RequestCursor, RequestListOptions, RequestOperation,
+  RequestPayloadField,
 };
 
 fn deserialize_row_id<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<i64>, D::Error> {
@@ -28,6 +29,7 @@ pub struct RequestsQuery {
   errors_only: bool,
   #[serde(default)]
   images_only: bool,
+  operation: Option<RequestOperation>,
   query: Option<String>,
 }
 
@@ -43,6 +45,7 @@ impl From<RequestsQuery> for RequestListOptions {
       status: query.status,
       errors_only: query.errors_only,
       images_only: query.images_only,
+      operation: query.operation,
       query: query.query,
     }
   }

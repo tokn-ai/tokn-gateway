@@ -167,6 +167,27 @@ fn path_labels_require_route_identity_and_never_expose_urls_or_bodies() {
 }
 
 #[test]
+fn web_progress_keeps_a_safe_label_before_routing_and_after_completion() {
+  let url = "https://example.test/backend-api/codex/alpha/search?key=private";
+  let mut tracker = ProgressTracker::default();
+  tracker.handle(&event("web", 0, 1, inbound_connection(url)));
+  tracker.handle(&event("web", 0, 2, passthrough("/private")));
+  let active = tracker.snapshot_at(3);
+  assert!(active[0].active);
+  assert_eq!(active[0].endpoint.as_deref(), Some("web"));
+  assert_eq!(active[0].model, None);
+  tracker.handle(&event("web", 0, 4, completed(false)));
+  let rows = tracker.snapshot_at(5);
+  assert!(!rows[0].active);
+  assert!(rows[0].failed);
+  assert_eq!(rows[0].endpoint.as_deref(), Some("web"));
+  assert!(!serde_json::to_string(&rows).unwrap().contains("private"));
+
+  tracker.handle(&event("query", 0, 6, passthrough(url)));
+  assert_eq!(tracker.snapshot_at(7)[0].endpoint.as_deref(), Some("web"));
+}
+
+#[test]
 fn transcription_is_visible_before_routing_and_after_completion_without_exposing_the_upload() {
   let mut tracker = ProgressTracker::default();
   let url = "https://example.test/backend-api/transcribe?key=private";

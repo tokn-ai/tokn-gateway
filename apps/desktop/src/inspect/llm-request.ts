@@ -1,7 +1,9 @@
 import {
   imageOperation,
+  isApprovalRequest,
   isLlmEndpoint,
   isTranscription,
+  isWebRequest,
   type ImageOperation,
 } from "../lib/llm-endpoint.js";
 import { jsonRecord, numberField, stringField } from "./format.js";
@@ -125,25 +127,34 @@ function endpointPath(value: unknown): string | undefined {
   }
 }
 
-export type RequestKind =
-  "http" | "conversation" | "transcription" | ImageOperation;
+export type ContentRequestKind = "conversation" | "approval" | ImageOperation;
+export type RequestKind = "http" | "transcription" | "web" | ContentRequestKind;
+
+// Web and transcription are identified only by a client path or gateway label,
+// never by a usage format or a case-insensitive match.
+function contentKind(value: string | undefined) {
+  const label = value?.toLowerCase();
+  if (label === "web" || label === "transcription" || !isLlmEndpoint(label))
+    return;
+  return imageOperation(label) ?? "conversation";
+}
 
 // Mirror the monitor's trust boundary. A known label is enough, but an
 // arbitrary proxy path also needs a model or provider before we inspect it.
 export function requestKind(request: Record<string, unknown>): RequestKind {
   const endpoint = stringField(request, "endpoint");
-  // Codex voice uploads have a dedicated path but no recorded model.
-  if (
-    isTranscription(endpoint) ||
-    isTranscription(stringField(request, "inbound_req_url"))
-  )
+  const inbound = stringField(request, "inbound_req_url");
+  const model = stringField(request, "model");
+  // The inbound path identifies voice and Web even when the model is missing.
+  if (isTranscription(endpoint) || isTranscription(inbound))
     return "transcription";
-  if (isLlmEndpoint(endpoint))
-    return imageOperation(endpoint) ?? "conversation";
+  if (isWebRequest(endpoint) || isWebRequest(inbound)) return "web";
+  if (isApprovalRequest(endpoint || inbound, model)) return "approval";
+  const content = contentKind(endpoint);
+  if (content) return content;
 
   const has_route_identity =
-    stringField(request, "model")?.trim() ||
-    stringField(request, "provider_id")?.trim();
+    model?.trim() || stringField(request, "provider_id")?.trim();
   if (has_route_identity) {
     for (const value of [
       request.endpoint,
@@ -161,9 +172,7 @@ export function requestKind(request: Record<string, unknown>): RequestKind {
   // Image endpoints share the Responses token format. Use the recorded
   // operation before falling back to that generic format.
   const usage_kind = stringField(jsonRecord(request.usage_json) ?? {}, "kind");
-  return isLlmEndpoint(usage_kind) && !isTranscription(usage_kind)
-    ? (imageOperation(usage_kind) ?? "conversation")
-    : "http";
+  return contentKind(usage_kind) ?? "http";
 }
 
 export function isLlmRequest(request: Record<string, unknown>): boolean {

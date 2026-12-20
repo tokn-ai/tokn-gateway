@@ -48,6 +48,14 @@ export interface DailyActivity {
 }
 export interface TrendDay extends DailyActivity {
   models: TrendModel[];
+  approval?: OperationActivity | null;
+  web?: OperationActivity | null;
+}
+export interface OperationActivity {
+  requests: number;
+  failed: number;
+  latency_ms: number[];
+  total_tokens?: number | null;
 }
 export interface TrendModel {
   model: string;
@@ -294,9 +302,20 @@ export interface LlmToolDefinitionSummary {
   schema_bytes: number;
 }
 
+export interface ApprovalReview {
+  action?: string;
+  justification?: string;
+  outcome?: "allow" | "deny";
+  risk_level?: string;
+  user_authorization?: string;
+  rationale?: string;
+  truncated?: boolean;
+}
+
 export interface LlmRequestContentSummary {
   messages: LlmMessageSummary[];
   image_request?: ImageRequestSummary;
+  approval_review?: ApprovalReview;
   tool_definitions: LlmToolDefinitionSummary[];
   warning: string | null;
 }
@@ -451,13 +470,15 @@ export type LoadState = "idle" | "loading" | "ready" | "error";
 export type DetailTab = "overview" | "tools" | "payloads" | "metadata";
 export type TimezoneMode = "local" | "utc";
 
+export type RequestOperation = "approval" | "web" | "transcription";
+
 export interface RequestFilters {
   query: string;
   provider_id: string;
   url_path: string;
   status: string;
   errors_only: boolean;
-  images_only: boolean;
+  operation?: RequestOperation | "images";
 }
 
 export interface TranscriptionResult {
@@ -495,6 +516,7 @@ export type InspectQuery =
       status?: number;
       errors_only?: boolean;
       images_only?: boolean;
+      operation?: RequestOperation;
       query?: string;
     }
   | { kind: "latest_requests"; limit?: number; cursor?: string }

@@ -1,8 +1,22 @@
 import { strict as assert } from "node:assert";
-import { detailTabs, parseDetailTab } from "./detail-tabs";
+import { detailTabs, parseDetailTab, requestIdentity } from "./detail-tabs";
 
 const llm = detailTabs("conversation").map((item) => item.id);
 assert.deepEqual(llm, ["overview", "tools", "payloads", "metadata"]);
+assert.deepEqual(detailTabs("approval"), detailTabs("conversation"));
+assert.deepEqual(requestIdentity("approval"), {
+  label: "Approval",
+  icon: "shield",
+});
+assert.deepEqual(requestIdentity("web"), { label: "Web", icon: "globe" });
+assert.deepEqual(
+  detailTabs("web").map(({ id, label }) => [id, label]),
+  [
+    ["overview", "Web"],
+    ["payloads", "Payloads"],
+    ["metadata", "Metadata"],
+  ],
+);
 assert.deepEqual(
   detailTabs("http").map((item) => item.id),
   ["overview", "payloads", "metadata"],

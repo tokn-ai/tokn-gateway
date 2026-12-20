@@ -2,7 +2,7 @@ use tokn_persistence::requests::open_day_db;
 
 use super::super::{
   list_latest_requests, list_request_url_paths, list_requests, list_sessions, InvalidRequestCursor, RequestCursor,
-  RequestListOptions,
+  RequestListOptions, RequestOperation,
 };
 use super::support::{request_ids, tempdir, write_request};
 
@@ -107,6 +107,54 @@ fn request_summaries_read_classification_without_requiring_body_payloads() {
       _ => serde_json::Value::Null,
     };
     assert_eq!(serde_json::to_value(request.request_classification).unwrap(), expected);
+  }
+}
+
+#[test]
+fn operation_filters_combine_with_errors_and_paginate_only_matching_requests() {
+  let dir = tempfile::tempdir().unwrap();
+  let conn = open_day_db(&dir.path().join("2026-07-14.db")).unwrap();
+  conn
+    .execute_batch(
+      "INSERT INTO request_connection (request_id, ts, endpoint, status) VALUES
+       ('review', 1, 'responses', 200),
+       ('web', 2, '/backend-api/codex/alpha/search', 200),
+       ('review-error', 3, '/v1/responses', 500),
+       ('web-error', 4, NULL, 429),
+       ('audio', 5, 'transcription', 200),
+       ('other-model', 6, 'responses', 200),
+       ('compact', 7, 'responses_compact', 400),
+       ('query-only', 8, '/status?next=/backend-api/codex/alpha/search', 500);
+     INSERT INTO request_metadata (request_id, model) VALUES
+       ('review', 'codex-auto-review'), ('review-error', 'codex-auto-review'),
+       ('other-model', 'codex-auto-review-preview'), ('compact', 'codex-auto-review');
+     INSERT INTO request_downstream (request_id, inbound_req_url) VALUES
+       ('web-error', 'https://example.test/backend-api/codex/alpha/search?key=private');
+     INSERT INTO request_upstream (request_id, outbound_req_url) VALUES
+       ('other-model', '/backend-api/codex/alpha/search');",
+    )
+    .unwrap();
+  for (operation, failed, success) in [
+    (RequestOperation::Approval, "review-error", "review"),
+    (RequestOperation::Web, "web-error", "web"),
+  ] {
+    let mut options = RequestListOptions {
+      day: Some("2026-07-14".into()),
+      operation: Some(operation),
+      limit: Some(1),
+      ..Default::default()
+    };
+    let page = list_requests(dir.path(), &options).unwrap();
+    assert_eq!(request_ids(&page.requests), [failed]);
+    options.cursor = Some(RequestCursor::decode(&page.next_cursor.unwrap()).unwrap());
+    let page = list_requests(dir.path(), &options).unwrap();
+    assert_eq!(request_ids(&page.requests), [success]);
+    assert!(page.next_cursor.is_none());
+    options.cursor = None;
+    options.errors_only = true;
+    let page = list_requests(dir.path(), &options).unwrap();
+    assert_eq!(request_ids(&page.requests), [failed]);
+    assert!(page.next_cursor.is_none());
   }
 }
 

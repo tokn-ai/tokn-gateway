@@ -6,9 +6,11 @@ import {
   errorSample,
   imageActivity,
   modelUsage,
+  operationActivity,
   trendBatches,
   transcriptionTotals,
 } from "./trends";
+import { availableDates } from "./investigation-calendar";
 import type { RequestSummary, StorageSummary } from "../../lib/types";
 
 const today = "2024-03-02";
@@ -254,6 +256,66 @@ assert.equal(report_models[0].total_tokens, 50);
 assert.equal(report_models[0].days.get(rows[2].day)?.requests, 3);
 assert.deepEqual(model.providers, ["one"]);
 assert.equal(model.total_tokens, null);
+
+const most_recent = "2024-03-19";
+const approval = {
+  requests: 3,
+  failed: 1,
+  total_tokens: 80,
+  latency_ms: [30, 40, 10],
+};
+const web = { requests: 1, failed: 0, total_tokens: null, latency_ms: [] };
+const operation_rows = [
+  { ...history[0], day: most_recent, approval, web },
+  {
+    ...history[1],
+    day: "2024-03-13",
+    approval: { requests: 1, failed: 0, latency_ms: [1000], total_tokens: 20 },
+  },
+  { ...history[2], day: "2024-03-14", approval: null, web: null },
+];
+const calendar_only = [
+  {
+    ...history[0],
+    day: "2024-03-01",
+    approval,
+    web: { ...web, total_tokens: 0, latency_ms: [50] },
+  },
+];
+const reviews = operationActivity("approval", operation_rows, calendar_only);
+assert.equal(reviews.requests, 4);
+assert.equal(reviews.failed, 1);
+assert.equal(reviews.total_tokens, 100);
+assert.equal(reviews.active_days, 2);
+assert.equal(reviews.median_ms, 35);
+assert.equal(reviews.p95_ms, 1000);
+assert.deepEqual(reviews.days.get("2024-03-01"), {
+  requests: 3,
+  failed: 1,
+  total_tokens: 80,
+  median_ms: 30,
+});
+assert.deepEqual(approval.latency_ms, [30, 40, 10]);
+const searches = operationActivity("web", operation_rows, calendar_only);
+assert.equal(searches.requests, 1);
+assert.equal(searches.active_days, 1);
+assert.equal(searches.total_tokens, undefined);
+assert.equal(searches.median_ms, undefined);
+assert.equal(searches.days.get("2024-03-01")?.total_tokens, 0);
+assert.equal(operationActivity("web", calendar_only).total_tokens, 0);
+assert.equal(operationActivity("approval", history).days.size, 0);
+const picker = {
+  start: "2024-03-01",
+  end: most_recent,
+  selected: most_recent,
+  saved_days: new Set(["2024-03-01", "2024-03-13", "2024-03-14"]),
+  loaded_days: new Set([...reviews.days.keys(), "2024-03-14"]),
+};
+assert.deepEqual(availableDates(picker, reviews.days), [
+  "2024-03-01",
+  "2024-03-13",
+]);
+assert.deepEqual(availableDates(picker, searches.days), ["2024-03-01"]);
 
 const request: RequestSummary = {
   day: today,

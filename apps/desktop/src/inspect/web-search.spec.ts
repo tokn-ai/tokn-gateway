@@ -1,7 +1,7 @@
+import { requestKind } from "./llm-request.js";
 import {
   decodedBase64ByteLength,
   inspectWebSearch,
-  isCodexWebSearchEndpoint,
   safeHttpUrl,
   webSearchOperationSummary,
 } from "./web-search.js";
@@ -107,6 +107,32 @@ assertEqual(
   "No operations",
   "missing commands should not be described as zero queries",
 );
+const mixed = inspectWebSearch(
+  {
+    commands: {
+      search_query: [{ q: "release notes" }],
+      open: [{ ref_id: "turn1search0" }],
+      click: [{ ref_id: "turn1view0", id: 0 }],
+      find: [{ ref_id: "turn1view1", pattern: "Changes" }],
+    },
+  },
+  null,
+);
+assertEqual(
+  mixed.operations,
+  [
+    { kind: "search_query", value: "release notes", domains: [] },
+    { kind: "open", value: "turn1search0" },
+    { kind: "click", value: "turn1view0", link_id: 0 },
+    { kind: "find", value: "turn1view1", pattern: "Changes" },
+  ],
+  "the Web tab preserves every recorded query and fetch operation",
+);
+assertEqual(
+  webSearchOperationSummary(mixed.operations),
+  "4 operations",
+  "mixed web operations",
+);
 
 assertEqual(
   decodedBase64ByteLength("AQID"),
@@ -123,18 +149,31 @@ assertEqual(
   undefined,
   "invalid base64 should not have a decoded size",
 );
-assertEqual(
-  isCodexWebSearchEndpoint(
-    "https://chatgpt.com/backend-api/codex/alpha/search?feature=1",
-  ),
-  true,
-  "full search URLs should match",
-);
-assertEqual(
-  isCodexWebSearchEndpoint("/backend-api/codex/responses"),
-  false,
-  "other Codex URLs should not match",
-);
+const web_path = "/backend-api/codex/alpha/search";
+for (const web of [
+  { endpoint: "web" },
+  { endpoint: web_path },
+  { inbound_req_url: `https://example.test${web_path}?feature=1` },
+]) {
+  assertEqual(requestKind(web), "web", "web traffic needs no model or usage");
+}
+for (const other of [
+  { endpoint: "search" },
+  { endpoint: "WEB" },
+  { endpoint: "/backend-api/codex/responses" },
+  { endpoint: web_path + "/" },
+  { inbound_req_url: "/proxy" + web_path },
+  { inbound_req_url: "/other?next=" + web_path },
+  { outbound_req_url: web_path, provider_id: "test" },
+  { usage_json: { kind: "web" } },
+  { usage_json: { kind: "WEB" } },
+]) {
+  assertEqual(
+    requestKind(other),
+    "http",
+    "only an exact inbound Web request qualifies",
+  );
+}
 assertEqual(
   safeHttpUrl("https://example.com/result"),
   "https://example.com/result",

@@ -372,6 +372,7 @@ for (const endpoint of [
   "images_generations",
   "images_variations",
   "transcription",
+  "web",
 ]) {
   const matched = { ...stored, endpoint };
   const scoped = requestFeed(unknown, [matched], now, true);
@@ -380,6 +381,71 @@ for (const endpoint of [
   assert.equal(scoped.rows[0].endpoint, endpoint);
   assert.equal(scoped.in_flight, 1);
 }
+
+const approval = { ...base, model: "codex-auto-review", endpoint: "responses" };
+const web = {
+  ...base,
+  request_id: "search",
+  endpoint: "web",
+  model: null,
+  input_tokens: null,
+  output_tokens: null,
+};
+const operations = requestFeed(
+  { ...idle, requests: [approval, web], in_flight: 2 },
+  [other_error],
+  now,
+);
+assert.equal(operations.in_flight, 2);
+assert.equal(operations.rows.length, 2);
+assert.equal(operations.token_reports, 1);
+assert.equal(operations.tokens, 112);
+assert.deepEqual(
+  liveModelLabels(requestView(operations, "active", "approval").rows[0]),
+  {
+    title: "Approval",
+    subtitle: "codex-auto-review",
+    icon: "approval",
+  },
+);
+for (const term of [
+  "web",
+  "query",
+  "fetch",
+  "/backend-api/codex/alpha/search",
+]) {
+  const { rows } = requestView(operations, "all", term);
+  assert.equal(rows.length, 1);
+  assert.deepEqual(liveModelLabels(rows[0]), {
+    title: "Web",
+    subtitle: "Query & fetch",
+    icon: "web",
+  });
+}
+const saved_web = { ...stored, endpoint: "web" };
+const joined = requestFeed(unknown, [saved_web], now);
+assert.deepEqual(liveModelLabels(joined.rows[0]), {
+  title: "Web",
+  subtitle: "test-model",
+  icon: "web",
+});
+assert.equal(joined.rows.length, 1);
+const saved_review = {
+  ...stored,
+  endpoint: "responses",
+  model: approval.model,
+};
+const saved_approvals = requestFeed(
+  null,
+  [
+    saved_review,
+    { ...saved_review, model: "codex-auto-review-preview" },
+    { ...saved_review, endpoint: "messages" },
+    { ...saved_review, endpoint: "responses_compact" },
+  ],
+  now,
+);
+assert.equal(requestView(saved_approvals, "all", "approval").rows.length, 1);
 
 // The worker and the local history reader emit the safe label. Only
 // Investigate examines the full path, even if no model was recorded.

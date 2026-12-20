@@ -240,6 +240,64 @@
 .llm-content-panel {
   min-width: 0;
 }
+.approval-review {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 9px;
+  margin-bottom: 16px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  color: var(--muted);
+  font-size: var(--font-label);
+  overflow-wrap: anywhere;
+}
+.approval-review header,
+.approval-review h3 {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+.approval-review h3 {
+  gap: 6px;
+  color: var(--text);
+}
+.approval-review svg {
+  color: var(--accent);
+}
+.approval-review .status {
+  margin-right: auto;
+  font-family: inherit;
+  font-size: var(--font-label);
+  font-weight: 620;
+}
+.approval-review strong {
+  color: var(--text);
+  font-weight: 620;
+}
+.approval-review pre,
+.approval-review p {
+  overflow: auto;
+  max-height: 10em;
+  white-space: pre-wrap;
+  font-size: var(--font-body);
+  line-height: 1.55;
+}
+.approval-review pre {
+  margin: 0;
+  padding: 9px 12px;
+  border-radius: 7px;
+  background: var(--panel-raised);
+  color: var(--text);
+  font-family: var(--mono);
+}
+.approval-review p strong {
+  margin-right: 4px;
+}
+.approval-review small {
+  font-size: var(--font-caption);
+}
 .earlier-messages > summary {
   cursor: pointer;
   list-style: none;

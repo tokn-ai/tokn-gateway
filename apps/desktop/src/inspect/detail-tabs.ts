@@ -16,14 +16,22 @@ const httpTabs = [
   ...sharedTabs,
 ] as const;
 
+const operations = {
+  approval: { label: "Approval", icon: "shield" },
+  web: { label: "Web", icon: "globe" },
+  transcription: { label: "Transcription", icon: "microphone" },
+} as const;
+
+export function requestIdentity(kind: RequestKind) {
+  if (kind === "approval" || kind === "web" || kind === "transcription")
+    return operations[kind];
+}
+
 export function detailTabs(kind: RequestKind) {
-  if (kind === "conversation") return llmTabs;
+  if (kind === "conversation" || kind === "approval") return llmTabs;
   if (kind === "http") return httpTabs;
-  if (kind === "transcription")
-    return [
-      { id: "overview", label: "Transcription", icon: "microphone" },
-      ...sharedTabs,
-    ] as const;
+  if (kind === "transcription" || kind === "web")
+    return [{ id: "overview", ...operations[kind] }, ...sharedTabs] as const;
   return [
     { id: "overview", label: imageOperationLabel(kind), icon: "image" },
     ...sharedTabs,

@@ -1,20 +1,36 @@
 use std::{collections::BTreeMap, io};
 
-use rusqlite::Connection;
+use rusqlite::{params, Connection};
 use serde::Serialize;
 use time::{macros::format_description, Date, Duration};
+use tokn_core::endpoint::{APPROVAL_MODEL, WEB_PATH};
 
 use super::{
-  add, images, nonnegative, open_readonly, optional_nonnegative, read_schema_version, token_sums, DailyActivity,
-  ACTIVITY_DAYS, MILLIS_PER_DAY, USAGE_JSON_SCHEMA_VERSION,
+  add, images, nonnegative, open_readonly, optional_nonnegative, read_schema_version, token_sums, total_tokens,
+  DailyActivity, ACTIVITY_DAYS, MILLIS_PER_DAY, USAGE_JSON_SCHEMA_VERSION,
 };
-use crate::{DbPaths, Result};
+use crate::{DbPaths, RequestOperation, Result};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TrendDay {
   #[serde(flatten)]
   pub activity: DailyActivity,
   pub models: Vec<TrendModel>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub approval: Option<OperationActivity>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub web: Option<OperationActivity>,
+}
+
+/// A subset of the day's requests, already counted in daily and model totals.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct OperationActivity {
+  pub requests: u64,
+  /// Transport or HTTP failures, independent of any review decision.
+  pub failed: u64,
+  /// Retain individual measurements for exact percentiles across UTC days.
+  pub latency_ms: Vec<u64>,
+  pub total_tokens: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -49,17 +65,20 @@ pub fn trends_period(paths: &DbPaths, end_day: &str, days: u16) -> Result<Vec<Tr
     return Ok(Vec::new());
   };
   let version = read_schema_version(&conn)?;
-  let sql = model_query(&conn, version)?;
+  let (models_sql, operations_sql) = period_queries(&conn, version)?;
   let mut period = Vec::with_capacity(days as usize);
   for offset in 0..days {
     let date = first + Duration::days(offset);
     let start = date.midnight().assume_utc().unix_timestamp() * 1_000;
     let stop = start + MILLIS_PER_DAY;
-    // The model totals and image candidates must see the same requests.
+    // Model totals, operation subsets and image candidates must see the same requests.
     // Hold the read lock for one indexed day, never across response recovery.
     let snapshot = conn.transaction()?;
-    let models = read_models(&snapshot, &sql, start, stop)?;
+    let models = read_models(&snapshot, &models_sql, start, stop)?;
     let mut day = summarize(date, models);
+    if let Some(sql) = operations_sql.as_deref().filter(|_| day.activity.requests > 0) {
+      read_operations(&snapshot, sql, start, stop, &mut day)?;
+    }
     if version >= USAGE_JSON_SCHEMA_VERSION && day.activity.requests > 0 {
       let reports = images::read(&snapshot, start, stop)?;
       drop(snapshot);
@@ -70,7 +89,7 @@ pub fn trends_period(paths: &DbPaths, end_day: &str, days: u16) -> Result<Vec<Tr
   Ok(period)
 }
 
-fn model_query(conn: &Connection, version: u32) -> Result<String> {
+fn period_queries(conn: &Connection, version: u32) -> Result<(String, Option<String>)> {
   let table = conn.prepare("SELECT * FROM requests LIMIT 0")?;
   let columns = table.column_names();
   let model = if columns.contains(&"model") {
@@ -83,12 +102,61 @@ fn model_query(conn: &Connection, version: u32) -> Result<String> {
   } else {
     "NULL"
   };
-  Ok(format!(
+  let models = format!(
     "SELECT {model}, {provider}, COUNT(*), {}
      FROM requests WHERE ts >= ?1 AND ts < ?2
      GROUP BY 1, 2 ORDER BY 1, 2",
     token_sums(version)
-  ))
+  );
+  // Older stores may have model totals but no recorded operation.
+  if !columns.contains(&"endpoint") {
+    return Ok((models, None));
+  }
+  let latency = if columns.contains(&"ctx_json") {
+    "CASE WHEN json_valid(ctx_json) THEN json_extract(ctx_json, '$.latency_ms') END"
+  } else if columns.contains(&"latency_ms") {
+    "latency_ms"
+  } else {
+    "NULL"
+  };
+  let status = if columns.contains(&"status") { "status" } else { "NULL" };
+  let error = if columns.contains(&"request_error") {
+    "request_error IS NOT NULL"
+  } else {
+    "0"
+  };
+  let operations = format!(
+    "SELECT endpoint, {model}, {status}, {error}, {latency}, {}
+     FROM requests WHERE ts >= ?1 AND ts < ?2
+       AND ({model} = ?3 OR endpoint = 'web' OR instr(endpoint, ?4) > 0)",
+    total_tokens(version)
+  );
+  Ok((models, Some(operations)))
+}
+
+fn read_operations(conn: &Connection, sql: &str, start: i64, stop: i64, day: &mut TrendDay) -> Result<()> {
+  let mut stmt = conn.prepare_cached(sql)?;
+  let mut rows = stmt.query(params![start, stop, APPROVAL_MODEL, WEB_PATH])?;
+  while let Some(row) = rows.next()? {
+    // SQL only narrows the candidates. Validate the actual inbound endpoint,
+    // counting a batch of web commands as one request.
+    let endpoint = row.get_ref(0)?.as_str().ok();
+    let model = row.get_ref(1)?.as_str().ok();
+    let activity = match RequestOperation::from_metadata(endpoint, model, None) {
+      Some(RequestOperation::Web) => day.web.get_or_insert_default(),
+      Some(RequestOperation::Approval) => day.approval.get_or_insert_default(),
+      _ => continue,
+    };
+    activity.requests += 1;
+    if row.get::<_, bool>(3)? || row.get::<_, Option<i64>>(2)?.is_some_and(|s| !(200..300).contains(&s)) {
+      activity.failed += 1;
+    }
+    if let Some(ms) = row.get_ref(4)?.as_i64().ok().and_then(|ms| u64::try_from(ms).ok()) {
+      activity.latency_ms.push(ms);
+    }
+    add(&mut activity.total_tokens, optional_nonnegative(row.get(5)?));
+  }
+  Ok(())
 }
 
 fn read_models(conn: &Connection, sql: &str, start: i64, stop: i64) -> Result<Vec<TrendModel>> {
@@ -131,5 +199,10 @@ fn summarize(date: Date, models: Vec<TrendModel>) -> TrendDay {
     total_tokens: sum(|m| m.total_tokens),
     image_usage: None,
   };
-  TrendDay { activity, models }
+  TrendDay {
+    activity,
+    models,
+    approval: None,
+    web: None,
+  }
 }

@@ -51,6 +51,8 @@ fn request_window_only_exposes_recognized_llm_operations() {
         ('generate', 946684800000, NULL, 400),
         ('audio', 946684800000, '/backend-api/transcribe', 200),
         ('audio-url', 946684800000, NULL, 200),
+        ('web-url', 946684800000, NULL, 200),
+        ('review', 946684800000, 'responses', 200),
         ('other-audio', 946684800000, '/private/backend-api/transcribe', 200),
         ('unrouted-image', 946684800000, '/private/images/edits', 200),
         ('count', 946684800000, '/private/messages/count_tokens', 200),
@@ -64,6 +66,7 @@ fn request_window_only_exposes_recognized_llm_operations() {
         ('edit', NULL, 'gpt-image-2', '{"kind":"responses","total":36,"input_image_tokens":6}'),
         ('generate', 'test', NULL, NULL),
         ('audio', 'test', 'unknown', NULL),
+        ('review', 'test', 'codex-auto-review', NULL),
         ('other-audio', 'test', 'unknown', NULL),
         ('count', 'test', 'test', '{"kind":"unknown","input":8}'),
         ('no-route', NULL, ' ', NULL),
@@ -72,6 +75,7 @@ fn request_window_only_exposes_recognized_llm_operations() {
         ('inbound', '/private/V1/RESPONSES/?key=secret'),
         ('generate', '/private/images/generations?key=secret'),
         ('audio-url', 'https://example.test/backend-api/transcribe?key=secret'),
+        ('web-url', 'https://example.test/backend-api/codex/alpha/search?key=secret'),
         ('count', '/private/messages/count_tokens?path=/messages'),
         ('no-route', '/private/messages');
       INSERT INTO request_upstream (request_id, outbound_req_url) VALUES
@@ -97,6 +101,9 @@ fn request_window_only_exposes_recognized_llm_operations() {
   assert_eq!(row("edit").image_understanding, None);
   assert_eq!(row("generate").endpoint.as_deref(), Some("images_generations"));
   assert!(row("generate").failed);
+  assert_eq!(row("web-url").endpoint.as_deref(), Some("web"));
+  assert_eq!(row("review").endpoint.as_deref(), Some("responses"));
+  assert_eq!(row("review").model.as_deref(), Some("codex-auto-review"));
   for id in ["audio", "audio-url"] {
     assert_eq!(row(id).endpoint.as_deref(), Some("transcription"));
     assert_eq!(row(id).total_tokens, None);

@@ -14,6 +14,53 @@ import {
 } from "./request-classification.js";
 
 import { routingSummary } from "./routing-summary.js";
+import { approvalDecision } from "./approval-review.js";
+
+const approval = { endpoint: "responses", model: "codex-auto-review" };
+for (const endpoint of [
+  "responses",
+  "/backend-api/codex/responses",
+  "https://example.test/v1/responses?stream=true",
+]) {
+  assertEqual(
+    requestKind({ ...approval, endpoint }),
+    "approval",
+    "the review model on Responses identifies an approval",
+  );
+}
+assertEqual(
+  requestKind({ model: approval.model, inbound_req_url: "/v1/responses" }),
+  "approval",
+  "the inbound URL identifies a review when its endpoint is missing",
+);
+for (const ordinary of [
+  { ...approval, model: "codex-auto-review-preview" },
+  { ...approval, endpoint: "responses_compact" },
+  { ...approval, endpoint: "messages" },
+  { ...approval, endpoint: "messages", inbound_req_url: "/v1/responses" },
+  { model: approval.model, usage_json: { kind: "responses" } },
+]) {
+  assertEqual(
+    requestKind(ordinary),
+    "conversation",
+    "other models, other endpoints and usage alone stay conversations",
+  );
+}
+assertEqual(
+  approvalDecision("allow"),
+  { label: "Allowed", tone: "success" },
+  "recorded allow decision",
+);
+assertEqual(
+  approvalDecision("deny"),
+  { label: "Denied", tone: "error" },
+  "recorded deny decision",
+);
+assertEqual(
+  approvalDecision(undefined),
+  { label: "Decision unknown", tone: "neutral" },
+  "an absent decision has no implied outcome",
+);
 
 assertEqual(
   routingSummary(

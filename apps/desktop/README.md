@@ -51,6 +51,11 @@ qualify even when they fail. A model name alone does not qualify a request.
 Codex calls to `/backend-api/transcribe` also appear with **LLM only**
 enabled. Look for the microphone or search for **Transcription**. The
 operation is identifiable even when the gateway has no model or token data.
+**Approval** identifies Responses requests for the `codex-auto-review` model.
+**Web** groups queries, page opens, link clicks and finds sent to the Codex
+`/backend-api/codex/alpha/search` endpoint. Both appear with **LLM only**
+enabled. Live shows a shield for Approval and a globe for Web. Older workers
+can show Web once the matching request is saved.
 When workers report only an aggregate count, Live shows a dash for the
 unknown LLM count. Turn off **LLM only** to see the gateway total.
 
@@ -80,9 +85,10 @@ display as a dash. No archives are unpacked for Live.
 **Investigate** opens the latest failure among the loaded requests, or the
 newest request if none failed. An explicit request or session link takes
 precedence. Pick a UTC day, search, or jump to a time on the request timeline.
-The timeline and summary cover the entries loaded so far. **Images only**
-filters the request history to image edits, generations, variations and
-image understanding. Combine it with **Errors only** to find failed requests.
+The timeline and summary cover the entries loaded so far. Use **All types**
+to narrow the history to Approval, Web, Images or Transcriptions. **Images**
+includes edits, generations, variations and image understanding. Combine
+any type with **Errors only** to find failed requests.
 
 The request header shows the outcome, timing and available token counts.
 A dash indicates a missing measurement. **Open session** jumps to the
@@ -92,6 +98,12 @@ request in the session tree when available.
   to see older inputs. Select a message for its full text and raw data.
   Expand a message containing images or an **Image generation** call to see
   its recorded images. Declaring a tool alone does not count as a generation.
+- **Approval** shows the reviewed command and its justification above the
+  conversation. The recorded reply supplies the decision, risk, user
+  authorization and rationale when available. A successful HTTP response
+  can still contain a denial. Missing decisions stay unknown.
+- **Web** lists each action in the selected request along with recorded
+  results. A request that searches and opens several pages counts once.
 - Direct image requests open on the **Image edit**, **Image generation**
   or **Image variation** tab. Compare the source and result side by side.
   Use the arrows on each preview to browse that side independently, or
@@ -144,8 +156,9 @@ To investigate a routing decision or a failure, use the request context.
   copy its API address or jump to its source. Inspect model scores or edit
   section-level TOML for defaults, profiles, routes, scores, retries and proxy
   routing rules.
-- **Trends** uses one period for daily activity, model usage, image requests
-  and transcriptions. Choose 7, 30 (default) or 365 UTC dates including today.
+- **Trends** uses one period for daily activity, model usage, images,
+  transcriptions, approvals and Web requests. Choose 7, 30 (default) or 365
+  UTC dates including today.
   Pick model requests, reported tokens or request database size to chart it.
   The year view displays a calendar. Older days load progressively. Switching
   periods reuses loaded days, and **Refresh** reads the latest data.
@@ -154,7 +167,7 @@ To investigate a routing decision or a failure, use the request context.
   checks the newest 100 log entries for that date. **Open errors** opens
   the day's failures in Investigate.
 
-  Choose **Investigate** on Image requests, Transcriptions or a model row
+  Choose **Investigate** on a request type or a model row
   to open the current UTC month. The calendar includes all matching dates
   this month, even before the reporting period, plus earlier dates in that
   period. Dates without matching activity or a saved request log are disabled.
@@ -183,6 +196,12 @@ To investigate a routing decision or a failure, use the request context.
   and distinguishes returned text, empty text, missing results and failures.
   It leaves model usage and token totals unchanged. Use **Refresh** to
   include newly completed requests.
+
+  **Approval requests** and **Web requests** show counts, failures, median
+  and P95 latency, and tokens when reported. These requests already count
+  toward daily and model totals. Failures reflect request errors and non-2xx
+  responses. Trends reads usage metadata only for these two groups. Open a
+  request in Investigate to see the decision or Web actions.
 
 ## Manage the gateway
 

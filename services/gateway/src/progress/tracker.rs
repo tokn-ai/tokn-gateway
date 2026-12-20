@@ -3,7 +3,7 @@
 use super::{RequestProgress, MAX_RESPONSE_BYTES, RECENT_WINDOW_MS};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
-use tokn_core::endpoint::{is_transcription, llm_operation, llm_path_hint};
+use tokn_core::endpoint::{llm_operation, llm_path_hint};
 use tokn_core::event::{Event, EventHandler};
 use tokn_core::request_classification::{has_image_input_usage, RequestPurpose};
 use tokn_core::request_event::{RecordEvent, RequestEndpoint, RequestEvent, RequestEventPayload, StageEvent};
@@ -39,7 +39,9 @@ impl Attempt {
       .flatten()
       .any(|value| !value.trim().is_empty());
     if row.endpoint.is_none() {
-      let operation = self.path_hint.filter(|&hint| routed || hint == "transcription");
+      let operation = self
+        .path_hint
+        .filter(|&hint| routed || matches!(hint, "transcription" | "web"));
       row.endpoint =
         llm_operation(operation, self.usage_kind.map(UsageType::as_str), false, None, None).map(str::to_owned);
     }
@@ -162,13 +164,7 @@ impl Requests {
     };
     match &event.payload {
       Record(RecordEvent::InboundConnection { url, .. }) => {
-        let path_hint = url.as_deref().and_then(|url| {
-          if is_transcription(url) {
-            Some("transcription")
-          } else {
-            llm_path_hint(url)
-          }
-        });
+        let path_hint = llm_operation(None, None, true, url.as_deref(), None);
         if let Some(attempt) = self.active.get_mut(raw_id) {
           if attempt.row.request_id == id {
             attempt.path_hint = attempt.path_hint.or(path_hint);

@@ -2,6 +2,7 @@ import { requestOutcome } from "../../inspect/format";
 import type {
   DailyActivity,
   ImageActivity,
+  OperationActivity,
   RequestFilters,
   RequestPage,
   StorageSummary,
@@ -12,6 +13,7 @@ import type {
 
 export type TrendRange = 7 | 30 | 365;
 export type TrendMetric = "requests" | "total_tokens" | "db_size";
+export type TrendOperation = "approval" | "web";
 export type OpenDay = (day: string, filters?: Partial<RequestFilters>) => void;
 
 export function earlierDay(day: string, count: number) {
@@ -191,27 +193,71 @@ export function errorSample({ requests, next_cursor }: RequestPage) {
   };
 }
 
-export function transcriptionTotals(rows: TranscriptionActivity[]) {
+function latencyPercentiles(rows: { latency_ms: number[] }[]) {
   const timings = rows.flatMap((row) => row.latency_ms).sort((a, b) => a - b);
-  const sum = (key: "with_text" | "empty" | "unavailable" | "failed") =>
-    rows.reduce((total, row) => total + row[key], 0);
-  const with_text = sum("with_text");
-  const empty = sum("empty");
-  const unavailable = sum("unavailable");
-  const failed = sum("failed");
   const middle = Math.floor(timings.length / 2);
   const median_ms = !timings.length
     ? undefined
     : timings.length % 2
       ? timings[middle]
       : (timings[middle - 1] + timings[middle]) / 2;
+  return { median_ms, p95_ms: timings[Math.ceil(timings.length * 0.95) - 1] };
+}
+
+export function operationActivity(
+  operation: TrendOperation,
+  rows: TrendDay[],
+  calendar_only: TrendDay[] = [],
+) {
+  const reports: OperationActivity[] = [];
+  let requests = 0;
+  let failed = 0;
+  let total_tokens: number | undefined;
+  for (const row of rows) {
+    const activity = row[operation];
+    if (!activity?.requests) continue;
+    reports.push(activity);
+    requests += activity.requests;
+    failed += activity.failed;
+    if (activity.total_tokens != null)
+      total_tokens = (total_tokens ?? 0) + activity.total_tokens;
+  }
+  // The picker can include older days this month. Keep those separate from
+  // both the selected period's counts and its latency distribution.
+  const days = new Map(
+    rows.concat(calendar_only).flatMap((row) => {
+      const activity = row[operation];
+      if (!activity?.requests) return [];
+      const { requests, failed, total_tokens } = activity;
+      const { median_ms } = latencyPercentiles([activity]);
+      return [
+        [row.day, { requests, failed, total_tokens, median_ms }] as const,
+      ];
+    }),
+  );
+  return {
+    requests,
+    failed,
+    total_tokens,
+    active_days: reports.length,
+    ...latencyPercentiles(reports),
+    days,
+  };
+}
+
+export function transcriptionTotals(rows: TranscriptionActivity[]) {
+  const sum = (key: "with_text" | "empty" | "unavailable" | "failed") =>
+    rows.reduce((total, row) => total + row[key], 0);
+  const with_text = sum("with_text");
+  const empty = sum("empty");
+  const unavailable = sum("unavailable");
+  const failed = sum("failed");
   return {
     requests: with_text + empty + unavailable + failed,
     with_text,
     empty,
     unavailable,
     failed,
-    median_ms,
-    p95_ms: timings[Math.ceil(timings.length * 0.95) - 1],
+    ...latencyPercentiles(rows),
   };
 }

@@ -1,10 +1,33 @@
 use serde::Serialize;
 use serde_json::{Map, Value};
+use tokn_core::endpoint::{is_approval_request, is_transcription, is_web_request};
 use tokn_core::request_classification::RequestClassification;
 use tokn_core::request_event::RoutingOutcome;
 
 use super::RequestCursor;
 use crate::{effective_limit, value::serialize_i64_as_string};
+
+/// A recorded client operation, independent of the free-text search.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RequestOperation {
+  Approval,
+  Web,
+  Transcription,
+}
+
+impl RequestOperation {
+  pub(crate) fn from_metadata(endpoint: Option<&str>, model: Option<&str>, inbound: Option<&str>) -> Option<Self> {
+    if endpoint.is_some_and(is_transcription) || inbound.is_some_and(is_transcription) {
+      return Some(Self::Transcription);
+    }
+    if endpoint.is_some_and(is_web_request) || inbound.is_some_and(is_web_request) {
+      return Some(Self::Web);
+    }
+    let endpoint = endpoint.filter(|s| !s.is_empty()).or(inbound)?;
+    is_approval_request(endpoint, model?).then_some(Self::Approval)
+  }
+}
 
 /// Query options accepted by the request list and inferred session timeline.
 #[derive(Debug, Clone, Default)]
@@ -18,6 +41,7 @@ pub struct RequestListOptions {
   pub status: Option<u16>,
   pub errors_only: bool,
   pub images_only: bool,
+  pub operation: Option<RequestOperation>,
   pub query: Option<String>,
 }
 

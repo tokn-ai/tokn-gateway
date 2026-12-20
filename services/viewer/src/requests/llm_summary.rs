@@ -1,8 +1,10 @@
+mod approval;
 mod capture;
 mod images;
 mod multipart;
 mod transcription;
 
+pub use approval::ApprovalReview;
 pub use images::{ImageRequestSummary, ImageSettings, ImageUsage};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -52,6 +54,8 @@ pub struct LlmRequestContentSummary {
   pub warning: Option<String>,
   #[serde(skip_serializing_if = "Option::is_none")]
   pub image_request: Option<ImageRequestSummary>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub approval_review: Option<ApprovalReview>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -83,6 +87,7 @@ struct CollectedContent {
   messages: Vec<CollectedMessage>,
   tool_definitions: Vec<CollectedToolDefinition>,
   image_request: Option<ImageRequestSummary>,
+  approval_review: Option<ApprovalReview>,
   tool_names_by_call_id: HashMap<String, String>,
   warnings: Vec<String>,
 }
@@ -102,6 +107,9 @@ impl CollectedContent {
         .collect(),
       warning: (!self.warnings.is_empty()).then(|| self.warnings.join("; ")),
       image_request: self.image_request,
+      approval_review: self
+        .approval_review
+        .filter(|review| review.action.is_some() || review.outcome.is_some()),
     }
   }
 }
@@ -173,6 +181,7 @@ fn load_request_content(
   };
   let mut content = CollectedContent {
     image_request: capture.image_request.then(ImageRequestSummary::default),
+    approval_review: capture.approval_request.then(ApprovalReview::default),
     ..CollectedContent::default()
   };
   if let Some(request) = capture.request {
@@ -192,6 +201,9 @@ fn load_request_content(
 }
 
 fn collect_request(request: &Value, content: &mut CollectedContent) {
+  if let Some(review) = &mut content.approval_review {
+    review.collect_request(request);
+  }
   collect_tool_definitions(request.get("tools"), content);
   match request.get("input") {
     Some(Value::Array(items)) => collect_items(items, "input", content),
@@ -292,12 +304,22 @@ fn collect_response(body: &[u8], content: &mut CollectedContent) {
   for item in output.items.values() {
     collect_item(item, "output", content);
   }
+  // Some captures end after output_item.done. A terminal event always
+  // takes precedence, including failed and incomplete responses.
+  if !output.terminal {
+    if let (Some(review), Some(item)) = (&mut content.approval_review, output.items.values().next_back()) {
+      review.collect_decision(item);
+    }
+  }
   if !found_event {
     content.warning("response summary unavailable", "body is not JSON or recognized SSE");
   }
 }
 
 fn collect_response_value(response: &Value, content: &mut CollectedContent) {
+  if let Some(review) = &mut content.approval_review {
+    review.collect_response(response);
+  }
   if let Some(output) = response.get("output").and_then(Value::as_array) {
     collect_items(output, "output", content);
   }
@@ -316,6 +338,7 @@ fn collect_response_value(response: &Value, content: &mut CollectedContent) {
 struct ResponseOutput {
   items: BTreeMap<u64, Value>,
   images: HashMap<String, u64>,
+  terminal: bool,
 }
 
 impl ResponseOutput {
@@ -356,12 +379,17 @@ fn collect_response_event(mut event: Value, output: &mut ResponseOutput, content
       }
     }
     Some("response.completed") => {
+      output.terminal = true;
+      if let Some(review) = &mut content.approval_review {
+        review.collect_response(&event["response"]);
+      }
       if let Some(items) = event.pointer_mut("/response/output").and_then(Value::as_array_mut) {
         for (index, item) in items.iter_mut().enumerate() {
           output.record(index as u64, item.take());
         }
       }
     }
+    Some("response.failed" | "response.incomplete" | "error") => output.terminal = true,
     Some("message_stop") => {
       if let Some(message) = event.get("message") {
         collect_item(message, "output", content);

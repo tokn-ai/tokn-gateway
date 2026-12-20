@@ -1,10 +1,10 @@
 use rusqlite::types::Value as SqlValue;
-use rusqlite::{params_from_iter, Connection};
+use rusqlite::{functions::FunctionFlags, params_from_iter, Connection};
 use std::path::Path;
 
 use super::images::append_image_filter;
 use super::url_paths::register_url_path_function;
-use super::{LatestRequests, RequestCursor, RequestListOptions, RequestPage, RequestSummary};
+use super::{LatestRequests, RequestCursor, RequestListOptions, RequestOperation, RequestPage, RequestSummary};
 use crate::days::{request_day_files, DayFile};
 use crate::schema::RequestSchema;
 use crate::value::sqlite_status;
@@ -199,9 +199,7 @@ fn list_split_day_requests(
     schema,
     options.cursor.as_ref(),
   );
-  if options.images_only {
-    append_image_filter(conn, &mut sql, schema)?;
-  }
+  append_operation_filters(conn, &mut sql, schema, options)?;
   sql.push_str(" ORDER BY c.ts DESC, c.rowid DESC");
   if let Some(limit) = limit {
     sql.push_str(" LIMIT ?");
@@ -269,9 +267,7 @@ fn list_legacy_day_requests(
     ]);
   }
   append_cursor_condition(&mut sql, &mut values, "ts", "id", day, schema, options.cursor.as_ref());
-  if options.images_only {
-    append_image_filter(conn, &mut sql, schema)?;
-  }
+  append_operation_filters(conn, &mut sql, schema, options)?;
   sql.push_str(" ORDER BY ts DESC, id DESC");
   if let Some(limit) = limit {
     sql.push_str(" LIMIT ?");
@@ -285,6 +281,37 @@ fn list_legacy_day_requests(
     })?
     .collect::<rusqlite::Result<Vec<_>>>()?;
   Ok(rows)
+}
+
+// Filter before LIMIT, using only client metadata. In particular a tool
+// declaration or a previous turn in a payload cannot match this predicate.
+fn append_operation_filters(
+  conn: &Connection,
+  sql: &mut String,
+  schema: RequestSchema,
+  options: &RequestListOptions,
+) -> Result<()> {
+  if options.images_only {
+    append_image_filter(conn, sql, schema)?;
+  }
+  let Some(operation) = options.operation else {
+    return Ok(());
+  };
+  sql.push_str(if schema.is_split() {
+    " AND tokn_matches_operation(c.endpoint, m.model, d.inbound_req_url)"
+  } else {
+    " AND tokn_matches_operation(endpoint, model, inbound_req_url)"
+  });
+  conn.create_scalar_function(
+    "tokn_matches_operation",
+    3,
+    FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC | FunctionFlags::SQLITE_INNOCUOUS,
+    move |ctx| {
+      let text = |i| ctx.get_raw(i).as_str().ok();
+      Ok(RequestOperation::from_metadata(text(0), text(1), text(2)) == Some(operation))
+    },
+  )?;
+  Ok(())
 }
 
 fn append_url_path_filter(

@@ -11,7 +11,8 @@ import {
   classificationLabel,
   classificationSourceLabel,
 } from "./request-classification";
-import { imageOperationLabel } from "../lib/llm-endpoint";
+import { imageOperation, imageOperationLabel } from "../lib/llm-endpoint";
+import { requestIdentity } from "./detail-tabs";
 import { requestKind } from "./llm-request";
 import { icon } from "./icons";
 
@@ -56,14 +57,9 @@ export class RequestList extends LitElement {
             provider_id: request.provider_id,
             inbound_req_url: request.inbound_req_url,
           });
-          const transcription = kind === "transcription";
-          const title = transcription
-            ? "Transcription"
-            : recordedModel(request.model);
-          const operation =
-            kind === "http" || kind === "conversation" || transcription
-              ? undefined
-              : kind;
+          const identity = requestIdentity(kind);
+          const title = identity?.label ?? recordedModel(request.model);
+          const operation = imageOperation(kind);
           const context =
             [request.provider_id, request.account_id]
               .filter(Boolean)
@@ -81,7 +77,7 @@ export class RequestList extends LitElement {
                 <span
                   class="request-title"
                   title=${title ? `${title} · ${route}` : route}
-                  >${transcription ? icon("microphone", 14) : nothing}${title || route}</span
+                  >${identity ? icon(identity.icon, 14) : nothing}${title || route}</span
                 >
                 <time
                   class="row-time"
@@ -92,7 +88,7 @@ export class RequestList extends LitElement {
                 <span class="row-context">
                   ${operation ? html`<span class="request-classification-badge">${imageOperationLabel(operation)}</span>` : nothing}
                   ${
-                    !operation && request.request_classification
+                    !identity && !operation && request.request_classification
                       ? html`<span
                           class="request-classification-badge"
                           title=${classificationSourceLabel(request.request_classification.source)}

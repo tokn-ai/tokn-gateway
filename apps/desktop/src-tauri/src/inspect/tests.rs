@@ -522,6 +522,34 @@ async fn requests_endpoint_filters_images_only_when_requested() {
 }
 
 #[tokio::test]
+async fn request_operations_filter_the_selected_day_and_reject_unknown_values() {
+  let dir = tempfile::tempdir().unwrap();
+  let sessions = dir.path().join("sessions.db");
+  for id in ["approval", "web", "transcription", "plain"] {
+    write_request(dir.path(), "2026-07-14", id, "session");
+  }
+  let conn = open_day_db(&dir.path().join("2026-07-14.db")).unwrap();
+  conn
+    .execute_batch(
+      "UPDATE request_metadata SET model = 'codex-auto-review' WHERE request_id = 'approval';
+     UPDATE request_connection SET endpoint = '/backend-api/codex/alpha/search' WHERE request_id = 'web';
+     UPDATE request_connection SET endpoint = '/backend-api/transcribe' WHERE request_id = 'transcription';",
+    )
+    .unwrap();
+  for operation in ["approval", "web", "transcription"] {
+    let uri = format!("/api/requests?day=2026-07-14&operation={operation}");
+    let response = get_response(dir.path(), &sessions, &uri).await;
+    assert_eq!(response.status(), 200);
+    let page: serde_json::Value = serde_json::from_str(&response_body(response).await).unwrap();
+    let rows = page["requests"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["request_id"], operation);
+  }
+  let invalid = get_response(dir.path(), &sessions, "/api/requests?operation=other").await;
+  assert_eq!(invalid.status(), 400);
+}
+
+#[tokio::test]
 async fn request_url_paths_endpoint_drives_exact_path_filtering() {
   let tempdir = tempfile::tempdir().unwrap();
   let sessions_db = tempdir.path().join("sessions.db");

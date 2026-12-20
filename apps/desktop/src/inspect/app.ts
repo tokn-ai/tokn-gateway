@@ -5,7 +5,7 @@ import sectionStyles from "./request-sections.css?inline";
 import sessionStyles from "./session-detail.css?inline";
 import { LitElement, html, nothing, unsafeCSS, type PropertyValues } from "lit";
 import { guard } from "lit/directives/guard.js";
-import { appendRequestFilters } from "../lib/inspect-query";
+import { appendRequestFilters, requestOperation } from "../lib/inspect-query";
 import { InspectorError, readInspector, isAbortError } from "./api";
 import {
   eventDetail,
@@ -15,7 +15,7 @@ import {
 } from "./format";
 import { investigationTarget, requestTimeline } from "./request-timeline";
 import { renderRequestSnapshot } from "./request-snapshot";
-import { parseDetailTab } from "./detail-tabs";
+import { detailTabs, parseDetailTab } from "./detail-tabs";
 import { requestKind } from "./llm-request";
 import "./request-detail";
 import "./request-list";
@@ -61,7 +61,6 @@ function emptyFilters(): RequestFilters {
     url_path: "",
     status: "",
     errors_only: false,
-    images_only: false,
   };
 }
 
@@ -97,7 +96,7 @@ class InspectApp extends LitElement {
     request_url_paths_error: { type: String },
     status_filter: { type: String },
     errors_only: { type: Boolean },
-    images_only: { type: Boolean },
+    operation: { state: true },
     applied_filters: { attribute: false },
     active_detail_tab: { type: String },
     timezone: { type: String },
@@ -144,7 +143,7 @@ class InspectApp extends LitElement {
   declare request_url_paths_error: string | undefined;
   declare status_filter: string;
   declare errors_only: boolean;
-  declare images_only: boolean;
+  declare operation: RequestFilters["operation"];
   declare applied_filters: RequestFilters;
   declare active_detail_tab: DetailTab;
   declare timezone: TimezoneMode;
@@ -283,7 +282,7 @@ class InspectApp extends LitElement {
     this.url_path = filters.url_path;
     this.status_filter = filters.status;
     this.errors_only = filters.errors_only;
-    this.images_only = filters.images_only;
+    this.operation = filters.operation;
     this.applied_filters = filters;
   }
 
@@ -303,7 +302,9 @@ class InspectApp extends LitElement {
       url_path: params.get("url_path") ?? "",
       status: /^\d{3}$/.test(status) ? status : "",
       errors_only: enabled("errors_only"),
-      images_only: enabled("images_only"),
+      operation: enabled("images_only")
+        ? "images"
+        : requestOperation(params.get("operation")),
     });
     this.requested_request_id = params.get("request_id") ?? undefined;
     const row_id = params.get("row_id");
@@ -801,7 +802,9 @@ class InspectApp extends LitElement {
         this.request_detail_state = "ready";
         const reset_tools =
           this.active_detail_tab === "tools" &&
-          requestKind(detail.request) !== "conversation";
+          !detailTabs(requestKind(detail.request)).some(
+            ({ id }) => id === "tools",
+          );
         if (reset_tools) this.active_detail_tab = "overview";
         if (history_mode || locator_changed || reset_tools) {
           this.syncUrl("replace");
@@ -917,7 +920,7 @@ class InspectApp extends LitElement {
       url_path: this.url_path,
       status: this.status_filter.trim(),
       errors_only: this.errors_only,
-      images_only: this.images_only,
+      operation: this.operation,
     };
     this.resetRequestSelection();
     this.syncUrl("push");
@@ -943,7 +946,7 @@ class InspectApp extends LitElement {
       this.url_path !== this.applied_filters.url_path ||
       this.status_filter.trim() !== this.applied_filters.status ||
       this.errors_only !== this.applied_filters.errors_only ||
-      this.images_only !== this.applied_filters.images_only
+      this.operation !== this.applied_filters.operation
     );
   }
 
@@ -1506,13 +1509,21 @@ class InspectApp extends LitElement {
     this.filters_open = !this.filters_open;
   }
 
-  private toggleQuickFilter(
-    event: MouseEvent,
-    key: "errors_only" | "images_only",
-  ) {
+  private toggleErrors(event: MouseEvent) {
     const form = (event.currentTarget as HTMLButtonElement).form;
     if (!form?.reportValidity()) return;
-    this[key] = !this[key];
+    this.errors_only = !this.errors_only;
+    form.requestSubmit();
+  }
+
+  private changeOperation(event: Event) {
+    const select = event.currentTarget as HTMLSelectElement;
+    const { form, value } = select;
+    if (!form?.reportValidity()) {
+      select.value = this.operation ?? "";
+      return;
+    }
+    this.operation = requestOperation(value);
     form.requestSubmit();
   }
 
@@ -1776,7 +1787,7 @@ class InspectApp extends LitElement {
             this.selectedKey,
             this.timezone,
             this.errors_only,
-            this.images_only,
+            this.operation,
             has_day,
           ],
           () => {
@@ -1789,16 +1800,38 @@ class InspectApp extends LitElement {
             return html`
               <div class="timeline-summary">
                 <strong>${this.requests.length.toLocaleString()} loaded</strong>
-                <button
-                  type="button"
-                  class="images-filter"
-                  title="Show only image requests"
-                  aria-pressed=${String(this.images_only)}
+                <select
+                  class="operation-filter"
+                  aria-label="Request type"
+                  ?data-active=${!!this.operation}
                   ?disabled=${!has_day}
-                  @click=${(event: MouseEvent) => this.toggleQuickFilter(event, "images_only")}
+                  @change=${this.changeOperation}
                 >
-                  Images only
-                </button>
+                  <option value="" .selected=${!this.operation}>
+                    All types
+                  </option>
+                  <option
+                    value="approval"
+                    .selected=${this.operation === "approval"}
+                  >
+                    Approval
+                  </option>
+                  <option value="web" .selected=${this.operation === "web"}>
+                    Web
+                  </option>
+                  <option
+                    value="images"
+                    .selected=${this.operation === "images"}
+                  >
+                    Images
+                  </option>
+                  <option
+                    value="transcription"
+                    .selected=${this.operation === "transcription"}
+                  >
+                    Transcriptions
+                  </option>
+                </select>
                 <button
                   type="button"
                   class="errors-filter"
@@ -1806,7 +1839,7 @@ class InspectApp extends LitElement {
                   title="Show only failed requests"
                   aria-pressed=${String(this.errors_only)}
                   ?disabled=${!has_day}
-                  @click=${(event: MouseEvent) => this.toggleQuickFilter(event, "errors_only")}
+                  @click=${this.toggleErrors}
                 >
                   <span aria-hidden="true"
                     >${this.errors_only ? "✓" : "!"}</span

@@ -1,5 +1,3 @@
-export const CODEX_WEB_SEARCH_ENDPOINT = "/backend-api/codex/alpha/search";
-
 export type WebSearchOperation =
   | {
       kind: "search_query";
@@ -211,19 +209,6 @@ export function inspectWebSearch(
       ? decodedBase64ByteLength(encrypted_output)
       : undefined,
   };
-}
-
-export function isCodexWebSearchEndpoint(value: unknown): boolean {
-  if (typeof value !== "string") {
-    return false;
-  }
-  try {
-    return (
-      new URL(value, "http://localhost").pathname === CODEX_WEB_SEARCH_ENDPOINT
-    );
-  } catch {
-    return value.split("?", 1)[0] === CODEX_WEB_SEARCH_ENDPOINT;
-  }
 }
 
 export function safeHttpUrl(value: string | undefined): string | undefined {

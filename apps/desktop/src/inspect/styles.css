@@ -388,7 +388,7 @@ h3 {
   color: var(--muted);
 }
 
-.images-filter,
+.operation-filter,
 .errors-filter {
   border-radius: 6px;
   padding: 3px 5px;
@@ -399,17 +399,19 @@ h3 {
   white-space: nowrap;
 }
 
-.images-filter {
+.operation-filter {
   color: var(--muted);
+  cursor: pointer;
+  border-color: var(--border);
 }
 
-.images-filter:hover,
-.images-filter[aria-pressed="true"] {
+.operation-filter:hover,
+.operation-filter[data-active] {
   color: var(--ui-accent-strong);
   background: var(--accent-surface);
 }
 
-.images-filter[aria-pressed="true"] {
+.operation-filter[data-active] {
   border-color: var(--accent);
 }
 
@@ -514,7 +516,8 @@ h3 {
 
 @container activity (max-width: 980px) {
   .timeline-summary,
-  .timeline-summary button {
+  .timeline-summary button,
+  .timeline-summary select {
     font-size: var(--font-caption);
   }
 
