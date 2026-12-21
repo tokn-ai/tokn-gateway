@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 use tokn_core::endpoint::{llm_operation, llm_path_hint};
 use tokn_core::event::{Event, EventHandler};
-use tokn_core::request_classification::{has_image_input_usage, RequestPurpose};
+use tokn_core::request_classification::RequestPurpose;
 use tokn_core::request_event::{RecordEvent, RequestEndpoint, RequestEvent, RequestEventPayload, StageEvent};
 use tokn_core::usage::{Usage, UsageType};
 use tokn_core::util::now_unix_ms;
@@ -45,15 +45,13 @@ impl Attempt {
       row.endpoint =
         llm_operation(operation, self.usage_kind.map(UsageType::as_str), false, None, None).map(str::to_owned);
     }
-    if row.compaction != Some(true) && has_image_input_usage(row.endpoint.as_deref(), row.input_image_tokens) {
-      row.image_understanding = Some(true);
-    }
     row
   }
 
   fn merge_usage(&mut self, usage: &Usage) {
     self.usage_kind = self.usage_kind.or(usage.usage_type);
     let row = &mut self.row;
+    // Image tokens include replayed history. Only extraction identifies the active input.
     row.input_image_tokens = usage.details.input_image_tokens.or(row.input_image_tokens);
     row.output_image_tokens = usage.details.output_image_tokens.or(row.output_image_tokens);
     row.input_text_tokens = usage.details.input_text_tokens.or(row.input_text_tokens);

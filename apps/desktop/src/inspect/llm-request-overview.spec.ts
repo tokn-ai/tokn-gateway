@@ -207,6 +207,45 @@ assertEqual(
   "Image understanding",
   "reported image inputs",
 );
+const prior_image = {
+  index: 0,
+  role: "user",
+  phase: "input",
+  kind: "message",
+  name: null,
+  call_id: null,
+  preview: null,
+  truncated: false,
+  content_bytes: 12,
+  image_count: 1,
+};
+const follow_up = {
+  params_json: JSON.stringify({ active_image_input: false }),
+  usage_json: { input_image_tokens: 3 },
+};
+assertEqual(
+  conversationImageLabel(request, [prior_image]),
+  "Image understanding",
+  "older recordings keep the message preview fallback",
+);
+assertEqual(
+  conversationImageLabel(follow_up, [prior_image]),
+  undefined,
+  "replayed messages and usage cannot relabel a new text request",
+);
+assertEqual(
+  conversationImageLabel({ params_json: { active_image_input: true } }, []),
+  "Image understanding",
+  "an active image is visible even when the body is unavailable",
+);
+assertEqual(
+  conversationImageLabel(
+    { ...follow_up, usage_json: { output_image_tokens: 5 } },
+    [prior_image],
+  ),
+  "Image generation",
+  "generation still takes precedence over input classification",
+);
 
 assertEqual(
   isLlmRequest(request),

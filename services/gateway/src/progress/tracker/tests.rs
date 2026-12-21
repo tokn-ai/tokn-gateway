@@ -123,8 +123,21 @@ fn request_purpose_and_priority_are_independent_and_follow_their_own_stages() {
     ));
     assert_eq!(tracker.snapshot_at(3)[0].priority, Some(priority));
     tracker.handle(&event(id, 0, 4, completed(true)));
-    let rows = tracker.snapshot_at(4);
+    tracker.handle(&event(
+      id,
+      0,
+      5,
+      Record(RecordEvent::Usage(Usage {
+        details: UsageDetails {
+          input_image_tokens: Some(42),
+          ..Default::default()
+        },
+        ..Default::default()
+      })),
+    ));
+    let rows = tracker.snapshot_at(5);
     let row = rows.iter().find(|row| row.request_id == id).unwrap();
+    assert_eq!(row.input_image_tokens, Some(42));
     assert_eq!(row.compaction, extracted.compaction);
     assert_eq!(row.image_understanding, extracted.image_understanding);
     assert_eq!(row.priority, Some(priority));
@@ -273,12 +286,11 @@ fn routed_image_requests_keep_their_operation_during_and_after_processing() {
 }
 
 #[test]
-fn conversation_image_usage_only_fills_in_an_unknown_purpose() {
-  for (compaction, expected) in [(None, Some(true)), (Some(true), None)] {
+fn image_usage_cannot_identify_the_active_input_without_extraction() {
+  for endpoint in ["responses", "chat_completions", "messages"] {
     let mut attempt = Attempt {
       row: RequestProgress {
-        endpoint: Some("responses".into()),
-        compaction,
+        endpoint: Some(endpoint.into()),
         ..Default::default()
       },
       ..Default::default()
@@ -289,10 +301,12 @@ fn conversation_image_usage_only_fills_in_an_unknown_purpose() {
     assert_eq!(attempt.snapshot().image_understanding, None);
     usage.details.input_image_tokens = Some(3);
     usage.details.input_text_tokens = Some(0);
+    attempt.merge_usage(&usage);
+    assert_eq!(attempt.snapshot().image_understanding, None);
     usage.details.output_image_tokens = Some(16);
     attempt.merge_usage(&usage);
     attempt.merge_usage(&Usage::default());
-    assert_eq!(attempt.snapshot().image_understanding, expected);
+    assert_eq!(attempt.snapshot().image_understanding, None);
     assert_eq!(attempt.snapshot().input_image_tokens, Some(3));
     assert_eq!(attempt.snapshot().input_text_tokens, Some(0));
     assert_eq!(attempt.snapshot().output_image_tokens, Some(16));

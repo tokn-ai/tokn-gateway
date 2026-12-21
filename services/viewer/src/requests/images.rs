@@ -5,6 +5,19 @@ use tokn_core::{endpoint::llm_operation, request_classification::has_image_input
 use super::RequestOperation;
 use crate::{schema::RequestSchema, Result};
 
+/// Image tokens include replayed history. Only older recordings without an
+/// active input flag need the usage fallback.
+pub(super) fn is_image_understanding(label: Option<&str>, params: &Value, usage: &Value) -> bool {
+  let purpose = &params["request_classification"]["purpose"];
+  if purpose == "compaction" {
+    return false;
+  }
+  params["active_image_input"].as_bool().unwrap_or_else(|| {
+    purpose == "image_understanding"
+      || (purpose.is_null() && has_image_input_usage(label, usage["input_image_tokens"].as_u64()))
+  })
+}
+
 /// Shared by Trends and Investigate. Only direct image endpoints can recover
 /// missing usage from a saved response. Conversation images use recorded metadata.
 pub(crate) fn image_operation(
@@ -20,11 +33,7 @@ pub(crate) fn image_operation(
     {
       Some(("images_generations", false))
     }
-    _ if purpose == "image_understanding"
-      || (purpose.is_null() && has_image_input_usage(label, usage["input_image_tokens"].as_u64())) =>
-    {
-      Some(("image_understanding", false))
-    }
+    _ if is_image_understanding(label, params, usage) => Some(("image_understanding", false)),
     _ => None,
   }
 }
@@ -48,9 +57,10 @@ pub(super) fn append_content_filter(
     "endpoint, model, provider_id, inbound_req_url, outbound_req_url"
   };
   let metadata = if schema.has_params_json() {
-    // Skip JSON parsing on ordinary text requests. A compaction may still
-    // report image tokens, so keep its purpose when evaluating image usage.
-    "CASE WHEN m.params_json LIKE '%request_classification%' THEN m.params_json END,
+    // Unclassified rows still need the active input flag when usage includes
+    // image input tokens. Skip parsing params on ordinary text requests.
+    "CASE WHEN m.params_json LIKE '%request_classification%' OR m.usage_json LIKE '%input_image_tokens%'
+          THEN m.params_json END,
      CASE WHEN m.usage_json LIKE '%image%' THEN m.usage_json END"
   } else {
     "NULL, NULL"

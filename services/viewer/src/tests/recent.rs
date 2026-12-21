@@ -13,7 +13,9 @@ fn recent_model_indicators_read_independent_metadata_without_bodies() {
       r#"
       INSERT INTO request_metadata (request_id, params_json) VALUES
         ('compact', '{"request_classification":{"purpose":"compaction","source":"codex_prompt"},"priority":false}'),
-        ('vision', '{"request_classification":{"purpose":"image_understanding","source":"request_field"}}'),
+        ('vision', '{"active_image_input":true,"request_classification":{"purpose":"image_understanding","source":"request_field"}}'),
+        ('legacy', '{"request_classification":{"purpose":"image_understanding","source":"request_field"}}'),
+        ('purpose-only', '{"request_classification":{"purpose":"image_understanding"}}'),
         ('priority', '{"priority":true}'),
         ('unknown', '{"priority":"true","request_classification":{"purpose":"unknown"}}'),
         ('invalid', 'invalid');
@@ -28,6 +30,8 @@ fn recent_model_indicators_read_independent_metadata_without_bodies() {
   };
   assert_eq!(flags("compact"), (Some(true), None, Some(false)));
   assert_eq!(flags("vision"), (None, Some(true), None));
+  assert_eq!(flags("legacy"), (None, Some(true), None));
+  assert_eq!(flags("purpose-only"), (None, Some(true), None));
   assert_eq!(flags("priority"), (None, None, Some(true)));
   assert_eq!(flags("unknown"), (None, None, None));
   assert_eq!(flags("invalid"), (None, None, None));
@@ -45,6 +49,7 @@ fn request_window_only_exposes_recognized_llm_operations() {
         ('reject', 946684800000, 'messages', 401),
         ('usage', 946684800000, '/private', 200),
         ('inbound', 946684800000, NULL, 200),
+        ('replayed', 946684800000, 'responses', 200),
         ('outbound', 946684800000, NULL, 200),
         ('custom', 946684800000, '/private/chat/completions?key=secret', 429),
         ('edit', 946684800000, '/private/images/edits', 200),
@@ -71,6 +76,8 @@ fn request_window_only_exposes_recognized_llm_operations() {
         ('count', 'test', 'test', '{"kind":"unknown","input":8}'),
         ('no-route', NULL, ' ', NULL),
         ('model-only', NULL, 'test', NULL);
+      INSERT INTO request_metadata (request_id, model, params_json, usage_json) VALUES
+        ('replayed', 'test', '{"active_image_input":false}', '{"input_image_tokens":6}');
       INSERT INTO request_downstream (request_id, inbound_req_url) VALUES
         ('inbound', '/private/V1/RESPONSES/?key=secret'),
         ('generate', '/private/images/generations?key=secret'),
@@ -93,6 +100,9 @@ fn request_window_only_exposes_recognized_llm_operations() {
   assert_eq!(row("usage").input_tokens, Some(23));
   assert_eq!(row("inbound").endpoint.as_deref(), Some("responses"));
   assert_eq!(row("inbound").image_understanding, Some(true));
+  assert_eq!(row("inbound").input_image_tokens, Some(6));
+  assert_eq!(row("replayed").image_understanding, None);
+  assert_eq!(row("replayed").input_image_tokens, Some(6));
   assert_eq!(row("outbound").endpoint.as_deref(), Some("responses_compact"));
   assert_eq!(row("custom").endpoint.as_deref(), Some("chat_completions"));
   assert_eq!(row("edit").endpoint.as_deref(), Some("images_edits"));

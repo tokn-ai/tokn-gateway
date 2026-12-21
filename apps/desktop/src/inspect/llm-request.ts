@@ -210,6 +210,12 @@ export function conversationImageLabel(
     return "Image generation";
   const purpose = readRequestClassification(request)?.purpose;
   if (purpose === "compaction") return;
+  // Only older recordings need to infer image input from the full context.
+  const active_image_input = jsonRecord(
+    request.params_json,
+  )?.active_image_input;
+  if (typeof active_image_input === "boolean")
+    return active_image_input ? "Image understanding" : undefined;
   if (
     purpose === "image_understanding" ||
     (usage.input_image_tokens ?? 0) > 0 ||
