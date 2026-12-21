@@ -1,9 +1,14 @@
+mod approval;
 mod capture;
 mod images;
 mod multipart;
+mod operation;
 mod transcription;
 
+pub use approval::ApprovalReview;
 pub use images::{ImageRequestSummary, ImageSettings, ImageUsage};
+pub use operation::{get_web_actions, WebActions};
+pub(crate) use operation::{operation_store, saved_operation, SavedOperation};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -52,6 +57,8 @@ pub struct LlmRequestContentSummary {
   pub warning: Option<String>,
   #[serde(skip_serializing_if = "Option::is_none")]
   pub image_request: Option<ImageRequestSummary>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub approval_review: Option<ApprovalReview>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -83,6 +90,7 @@ struct CollectedContent {
   messages: Vec<CollectedMessage>,
   tool_definitions: Vec<CollectedToolDefinition>,
   image_request: Option<ImageRequestSummary>,
+  approval_review: Option<ApprovalReview>,
   tool_names_by_call_id: HashMap<String, String>,
   warnings: Vec<String>,
 }
@@ -102,6 +110,9 @@ impl CollectedContent {
         .collect(),
       warning: (!self.warnings.is_empty()).then(|| self.warnings.join("; ")),
       image_request: self.image_request,
+      approval_review: self
+        .approval_review
+        .filter(|review| review.action.is_some() || review.outcome.is_some()),
     }
   }
 }
@@ -173,6 +184,7 @@ fn load_request_content(
   };
   let mut content = CollectedContent {
     image_request: capture.image_request.then(ImageRequestSummary::default),
+    approval_review: capture.approval_request.then(ApprovalReview::default),
     ..CollectedContent::default()
   };
   if let Some(request) = capture.request {
@@ -183,7 +195,7 @@ fn load_request_content(
     }
   }
   if let Some(response) = capture.response {
-    match response.response_bytes() {
+    match response.json_or_stream_bytes() {
       Ok(bytes) => collect_response(&bytes, &mut content),
       Err(error) => content.warning("response summary unavailable", error),
     }
@@ -192,6 +204,9 @@ fn load_request_content(
 }
 
 fn collect_request(request: &Value, content: &mut CollectedContent) {
+  if let Some(review) = &mut content.approval_review {
+    review.collect_request(request);
+  }
   collect_tool_definitions(request.get("tools"), content);
   match request.get("input") {
     Some(Value::Array(items)) => collect_items(items, "input", content),
@@ -238,7 +253,7 @@ pub(crate) fn saved_image_usage(
   let conn = archive.take().or_else(|| file.open().ok().flatten())?;
   let response = capture::image_response(&conn, id, operation);
   *archive = (!conn.is_live()).then_some(conn);
-  let bytes = response.ok()??.response_bytes().ok()?;
+  let bytes = response.ok()??.json_or_stream_bytes().ok()?;
   let report = if bytes.trim_ascii_start().starts_with(b"{") {
     serde_json::from_slice::<Report>(&bytes).ok()?
   } else {
@@ -250,6 +265,14 @@ pub(crate) fn saved_image_usage(
       .find(|report| completed_image_event(report.r#type.as_deref()))?
   };
   report.usage.is_object().then(|| ImageUsage::read(&report.usage))
+}
+
+fn response_events(text: &str) -> impl DoubleEndedIterator<Item = Value> + '_ {
+  text
+    .lines()
+    .filter_map(|line| line.strip_prefix("data:").map(str::trim))
+    .filter(|&line| line != "[DONE]")
+    .filter_map(|line| serde_json::from_str(line).ok())
 }
 
 fn collect_response(body: &[u8], content: &mut CollectedContent) {
@@ -270,16 +293,7 @@ fn collect_response(body: &[u8], content: &mut CollectedContent) {
   // Responses streams can contain both output_item.done and response.completed.
   // Index finals by output position so an image is never listed twice.
   let mut output = ResponseOutput::default();
-  for line in text
-    .lines()
-    .filter_map(|line| line.strip_prefix("data:").map(str::trim))
-  {
-    if line == "[DONE]" {
-      continue;
-    }
-    let Ok(event) = serde_json::from_str::<Value>(line) else {
-      continue;
-    };
+  for event in response_events(text) {
     found_event = true;
     if content.image_request.is_some() {
       if completed_image_event(event["type"].as_str()) {
@@ -292,12 +306,18 @@ fn collect_response(body: &[u8], content: &mut CollectedContent) {
   for item in output.items.values() {
     collect_item(item, "output", content);
   }
+  if let Some(review) = &mut content.approval_review {
+    review.collect_stream(text, Some(&output));
+  }
   if !found_event {
     content.warning("response summary unavailable", "body is not JSON or recognized SSE");
   }
 }
 
 fn collect_response_value(response: &Value, content: &mut CollectedContent) {
+  if let Some(review) = &mut content.approval_review {
+    review.collect_response(response);
+  }
   if let Some(output) = response.get("output").and_then(Value::as_array) {
     collect_items(output, "output", content);
   }
@@ -321,6 +341,13 @@ struct ResponseOutput {
 impl ResponseOutput {
   fn next_index(&self) -> u64 {
     self.items.last_key_value().map_or(0, |(key, _)| key.saturating_add(1))
+  }
+
+  fn record_done(&mut self, mut event: Value) {
+    let index = event["output_index"].as_u64().unwrap_or_else(|| self.next_index());
+    if let Some(item) = event.get_mut("item") {
+      self.record(index, item.take());
+    }
   }
 
   fn record(&mut self, mut index: u64, item: Value) {
@@ -349,12 +376,7 @@ impl ResponseOutput {
 
 fn collect_response_event(mut event: Value, output: &mut ResponseOutput, content: &mut CollectedContent) {
   match event.get("type").and_then(Value::as_str) {
-    Some("response.output_item.done") => {
-      let index = event["output_index"].as_u64().unwrap_or_else(|| output.next_index());
-      if let Some(item) = event.get_mut("item") {
-        output.record(index, item.take());
-      }
-    }
+    Some("response.output_item.done") => output.record_done(event),
     Some("response.completed") => {
       if let Some(items) = event.pointer_mut("/response/output").and_then(Value::as_array_mut) {
         for (index, item) in items.iter_mut().enumerate() {
@@ -404,8 +426,8 @@ fn collect_item(item: &Value, phase: &str, content: &mut CollectedContent) {
 
   let role = item.get("role").and_then(Value::as_str).or(match item_type {
     "compaction" => Some("compaction"),
-    "custom_tool_call" | "function_call" | "tool_call" | "reasoning" => Some("assistant"),
-    "custom_tool_call_output" | "function_call_output" | "tool_result" => Some("tool"),
+    "custom_tool_call" | "function_call" | "computer_call" | "tool_call" | "reasoning" => Some("assistant"),
+    "custom_tool_call_output" | "function_call_output" | "computer_call_output" | "tool_result" => Some("tool"),
     "message" => Some("assistant"),
     _ if images::is_image(item) => Some(if phase == "output" { "assistant" } else { "user" }),
     _ => None,
@@ -555,7 +577,10 @@ fn serialized_len(value: &Value) -> usize {
 }
 
 fn is_tool_call_type(item_type: &str) -> bool {
-  matches!(item_type, "custom_tool_call" | "function_call" | "tool_call")
+  matches!(
+    item_type,
+    "custom_tool_call" | "function_call" | "computer_call" | "tool_call"
+  )
 }
 
 fn extract_text(value: &Value) -> Option<String> {

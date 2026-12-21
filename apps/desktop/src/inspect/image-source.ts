@@ -6,6 +6,7 @@ const imageTypes = new Set<unknown>([
   "input_image",
   "output_image",
   "image_generation_call",
+  "computer_screenshot",
 ]);
 
 // Captures can include large strings. Never parse message text as nested JSON.
@@ -18,6 +19,12 @@ function record(value: unknown): Record<string, unknown> | undefined {
 export function messageImages(value: unknown): unknown[] {
   const message = record(value);
   if (imageTypes.has(message?.type)) return [value];
+  if (
+    message?.type === "computer_call_output" &&
+    record(message.output)?.type === "computer_screenshot"
+  ) {
+    return [message.output];
+  }
   const parts = message?.content ?? message?.output ?? value;
   if (!Array.isArray(parts)) return [];
   // Messages can wrap image parts one level deeper in a tool result.

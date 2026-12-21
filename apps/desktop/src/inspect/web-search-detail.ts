@@ -2,7 +2,7 @@ import { LitElement, html, nothing } from "lit";
 import type { PropertyValues } from "lit";
 import { readInspector, isAbortError } from "./api";
 import "./payload-panel";
-import type { LoadState, RequestPayload } from "./types";
+import type { LoadState, RequestPayload, WebActions } from "./types";
 import type { WebSearchOperation } from "./web-search";
 import {
   inspectWebSearch,
@@ -54,6 +54,7 @@ function operationDetail(operation: WebSearchOperation): string | undefined {
 
 export class WebSearchDetail extends LitElement {
   static properties = {
+    web_actions: { attribute: false },
     request_url: { type: String },
     response_url: { type: String },
     load_state: { type: String, state: true },
@@ -62,6 +63,7 @@ export class WebSearchDetail extends LitElement {
     error_message: { type: String, state: true },
   };
 
+  declare web_actions: WebActions | undefined;
   declare request_url: string;
   declare response_url: string;
   declare load_state: LoadState;
@@ -124,7 +126,7 @@ export class WebSearchDetail extends LitElement {
         response.field !== "inbound_resp_body"
       ) {
         throw new Error(
-          "Search payload response did not match the requested fields",
+          "Web payload response did not match the requested fields",
         );
       }
       this.request_payload = request.value;
@@ -136,7 +138,7 @@ export class WebSearchDetail extends LitElement {
       }
       this.load_state = "error";
       this.error_message =
-        error instanceof Error ? error.message : "Unable to load web search";
+        error instanceof Error ? error.message : "Unable to load web request";
     } finally {
       if (this.load_controller === controller) {
         this.load_controller = undefined;
@@ -149,11 +151,11 @@ export class WebSearchDetail extends LitElement {
       return html`
         <section
           class="web-search-inspection web-search-state"
-          aria-label="Web search"
+          aria-label="Web request"
           aria-live="polite"
         >
           <span class="spinner" aria-hidden="true"></span>
-          <span>Loading web search…</span>
+          <span>Loading web request…</span>
         </section>
       `;
     }
@@ -161,11 +163,11 @@ export class WebSearchDetail extends LitElement {
       return html`
         <section
           class="web-search-inspection web-search-state error-state"
-          aria-label="Web search"
+          aria-label="Web request"
           role="alert"
         >
           <div>
-            <strong>Web search could not be loaded</strong
+            <strong>Web request could not be loaded</strong
             ><span>${this.error_message}</span>
           </div>
           <button type="button" @click=${() => void this.load()}>Retry</button>
@@ -178,14 +180,19 @@ export class WebSearchDetail extends LitElement {
       this.response_payload,
     );
     return html`
-      <section class="web-search-inspection" aria-label="Web search">
+      <section class="web-search-inspection" aria-label="Web request">
         <header class="web-search-heading">
           <div>
-            <p class="eyebrow">Codex web search</p>
-            <h3>${webSearchOperationSummary(inspection.operations)}</h3>
+            <p class="eyebrow">Codex web request</p>
+            <h3 title="Fetches include page opens, link clicks and finds">
+              ${webSearchOperationSummary(inspection.operations, this.web_actions)}
+            </h3>
           </div>
           <div class="web-search-metrics">
-            <span><strong>${inspection.results.length}</strong> results</span>
+            <span
+              ><strong>${inspection.results.length}</strong>
+              ${inspection.results.length === 1 ? "result" : "results"}</span
+            >
             ${
               inspection.response_length
                 ? html`<span
@@ -211,7 +218,8 @@ export class WebSearchDetail extends LitElement {
           ${
             inspection.operations.length === 0
               ? html`<p class="web-search-empty">
-                  No supported web operation was persisted.
+                  Individual actions are unavailable in the saved client
+                  request.
                 </p>`
               : inspection.operations.map((operation, index) => {
                   const detail = operationDetail(operation);
@@ -300,7 +308,7 @@ export class WebSearchDetail extends LitElement {
           ${
             inspection.output
               ? html`<payload-panel
-                  label="Synthesized search output"
+                  label="Web output"
                   .value=${inspection.output}
                 ></payload-panel>`
               : nothing
@@ -308,7 +316,7 @@ export class WebSearchDetail extends LitElement {
           ${
             inspection.prompt
               ? html`<payload-panel
-                  label="Prompt context sent to search"
+                  label="Prompt context"
                   .value=${inspection.prompt}
                 ></payload-panel>`
               : nothing

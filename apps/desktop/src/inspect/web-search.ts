@@ -1,4 +1,4 @@
-export const CODEX_WEB_SEARCH_ENDPOINT = "/backend-api/codex/alpha/search";
+import type { WebActions } from "./types";
 
 export type WebSearchOperation =
   | {
@@ -109,23 +109,27 @@ function operationsFromCommands(value: unknown): WebSearchOperation[] {
   });
 }
 
+export function webActionSummary(actions: WebActions | undefined) {
+  if (!actions || !(actions.queries || actions.fetches)) return;
+  const { queries, fetches } = actions;
+  return [
+    `${queries.toLocaleString()} ${queries === 1 ? "query" : "queries"}`,
+    `${fetches.toLocaleString()} ${fetches === 1 ? "fetch" : "fetches"}`,
+  ].join(" · ");
+}
+
 export function webSearchOperationSummary(
   operations: WebSearchOperation[],
-): string {
-  if (operations.length === 0) {
-    return "No operations";
-  }
-  const kinds = new Set(operations.map((operation) => operation.kind));
-  if (kinds.size !== 1) {
-    return `${operations.length} operations`;
-  }
-  const label = {
-    search_query: ["query", "queries"],
-    open: ["page open", "page opens"],
-    click: ["link click", "link clicks"],
-    find: ["find", "finds"],
-  }[operations[0].kind];
-  return `${operations.length} ${label[operations.length === 1 ? 0 : 1]}`;
+  fallback?: WebActions,
+) {
+  const queries = operations.filter(
+    ({ kind }) => kind === "search_query",
+  ).length;
+  return (
+    webActionSummary({ queries, fetches: operations.length - queries }) ??
+    webActionSummary(fallback) ??
+    "Actions unavailable"
+  );
 }
 
 function resultFromValue(value: unknown): WebSearchResult | undefined {
@@ -211,19 +215,6 @@ export function inspectWebSearch(
       ? decodedBase64ByteLength(encrypted_output)
       : undefined,
   };
-}
-
-export function isCodexWebSearchEndpoint(value: unknown): boolean {
-  if (typeof value !== "string") {
-    return false;
-  }
-  try {
-    return (
-      new URL(value, "http://localhost").pathname === CODEX_WEB_SEARCH_ENDPOINT
-    );
-  } catch {
-    return value.split("?", 1)[0] === CODEX_WEB_SEARCH_ENDPOINT;
-  }
 }
 
 export function safeHttpUrl(value: string | undefined): string | undefined {

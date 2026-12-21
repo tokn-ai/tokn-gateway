@@ -1,12 +1,16 @@
 import { LitElement, html, nothing } from "lit";
 import type { PropertyValues } from "lit";
 import { readInspector, isAbortError } from "./api";
+import { renderApprovalReview } from "./approval-review";
 import "./llm-expandable-item";
 import { splitExchange } from "./exchange";
 import { icon } from "./icons";
 import { renderImageRequest } from "./image-request";
-import { conversationImageLabel, readUsage } from "./llm-request";
-import type { ImageOperation } from "../lib/llm-endpoint";
+import {
+  hasGenerationOutput,
+  readUsage,
+  type ContentRequestKind,
+} from "./llm-request";
 import type {
   RequestDetail,
   LlmRequestContentSummary,
@@ -19,7 +23,7 @@ export class LlmRequestOverview extends LitElement {
   static properties = {
     tab: { type: String },
     request_detail: { attribute: false },
-    image_operation: { attribute: false },
+    kind: { attribute: false },
     request_id: { type: String },
     content_state: { type: String, state: true },
     history_open: { type: Boolean, state: true },
@@ -29,8 +33,9 @@ export class LlmRequestOverview extends LitElement {
 
   declare tab: DetailTab;
   declare request_detail: RequestDetail;
-  declare image_operation?: ImageOperation;
+  declare kind: ContentRequestKind;
   declare request_id: string;
+  declare on_generation?: (detail: RequestDetail) => void;
   declare content_state: LoadState;
   declare history_open: boolean;
   declare content_summary: LlmRequestContentSummary | undefined;
@@ -40,6 +45,7 @@ export class LlmRequestOverview extends LitElement {
 
   constructor() {
     super();
+    this.kind = "conversation";
     this.tab = "overview";
     this.request_id = "";
     this.content_state = "idle";
@@ -95,6 +101,8 @@ export class LlmRequestOverview extends LitElement {
         return;
       }
       this.content_summary = summary;
+      if (hasGenerationOutput(summary.messages))
+        this.on_generation?.(request_detail);
       this.content_state = "ready";
     } catch (error) {
       if (this.content_controller !== controller || isAbortError(error)) {
@@ -147,7 +155,15 @@ export class LlmRequestOverview extends LitElement {
   }
 
   render() {
-    const topic = this.image_operation ? "image details" : "messages and tools";
+    const image_operation =
+      this.kind === "conversation" || this.kind === "approval"
+        ? undefined
+        : this.kind;
+    const topic = image_operation
+      ? "image details"
+      : this.kind === "approval"
+        ? "approval and conversation"
+        : "messages and tools";
     if (this.content_state === "idle" || this.content_state === "loading") {
       return html`
         <section class="llm-content-state" aria-live="polite">
@@ -176,10 +192,10 @@ export class LlmRequestOverview extends LitElement {
     return html`
       ${summary.warning ? html`<p class="llm-content-warning">${summary.warning}</p>` : nothing}
       ${
-        this.image_operation
+        image_operation
           ? renderImageRequest(
               summary,
-              this.image_operation,
+              image_operation,
               readUsage(this.request_detail.request),
               (index) => this.itemUrl("/api/request-llm-message", index),
             )
@@ -192,13 +208,10 @@ export class LlmRequestOverview extends LitElement {
 
   private renderConversation(summary: LlmRequestContentSummary) {
     const { earlier, current } = splitExchange(summary.messages);
-    const image_label = conversationImageLabel(
-      this.request_detail.request,
-      summary.messages,
-    );
+    const approval = this.kind === "approval";
     return html`
+      ${approval ? renderApprovalReview(summary.approval_review) : nothing}
       <section class="llm-content-panel" aria-label="Conversation">
-        ${image_label ? html`<span class="request-classification-badge conversation-image-label">${icon("image", 14)} ${image_label}</span>` : nothing}
         ${
           earlier.length
             ? html` <details

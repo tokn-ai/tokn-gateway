@@ -1,10 +1,10 @@
 use rusqlite::types::Value as SqlValue;
-use rusqlite::{params_from_iter, Connection};
+use rusqlite::{functions::FunctionFlags, params_from_iter, Connection};
 use std::path::Path;
 
-use super::images::append_image_filter;
+use super::images::{append_content_filter, has_image_input, image_input_counts, ContentFilter};
 use super::url_paths::register_url_path_function;
-use super::{LatestRequests, RequestCursor, RequestListOptions, RequestPage, RequestSummary};
+use super::{LatestRequests, RequestCursor, RequestListOptions, RequestOperation, RequestPage, RequestSummary};
 use crate::days::{request_day_files, DayFile};
 use crate::schema::RequestSchema;
 use crate::value::sqlite_status;
@@ -146,14 +146,14 @@ fn list_split_day_requests(
   schema: RequestSchema,
 ) -> Result<Vec<RequestSummary>> {
   let json_columns = if schema.has_params_json() {
-    "m.params_json, c.ctx_json"
+    "m.params_json, c.ctx_json, m.usage_json"
   } else {
-    "NULL, NULL"
+    "NULL, NULL, NULL"
   };
   let mut sql = format!(
     "SELECT c.request_id, c.ts, c.endpoint, c.status, c.request_error, m.session_id, m.account_id,
             m.provider_id, m.model, d.inbound_req_method, d.inbound_req_url, u.outbound_resp_status,
-            d.inbound_resp_status, c.rowid, {json_columns}
+            d.inbound_resp_status, c.rowid, {json_columns}, u.outbound_req_url
      FROM request_connection c
      LEFT JOIN request_metadata m ON m.request_id = c.request_id
      LEFT JOIN request_downstream d ON d.request_id = c.request_id
@@ -199,9 +199,7 @@ fn list_split_day_requests(
     schema,
     options.cursor.as_ref(),
   );
-  if options.images_only {
-    append_image_filter(conn, &mut sql, schema)?;
-  }
+  append_operation_filters(conn, &mut sql, schema, options)?;
   sql.push_str(" ORDER BY c.ts DESC, c.rowid DESC");
   if let Some(limit) = limit {
     sql.push_str(" LIMIT ?");
@@ -232,7 +230,8 @@ fn list_legacy_day_requests(
   };
   let mut sql = format!(
     "SELECT {request_id}, ts, endpoint, status, {request_error}, session_id, account_id, provider_id,
-            model, inbound_req_method, inbound_req_url, outbound_resp_status, inbound_resp_status, id, NULL, NULL
+            model, inbound_req_method, inbound_req_url, outbound_resp_status, inbound_resp_status, id, NULL, NULL,
+            NULL, outbound_req_url
      FROM requests
      WHERE 1 = 1"
   );
@@ -269,9 +268,7 @@ fn list_legacy_day_requests(
     ]);
   }
   append_cursor_condition(&mut sql, &mut values, "ts", "id", day, schema, options.cursor.as_ref());
-  if options.images_only {
-    append_image_filter(conn, &mut sql, schema)?;
-  }
+  append_operation_filters(conn, &mut sql, schema, options)?;
   sql.push_str(" ORDER BY ts DESC, id DESC");
   if let Some(limit) = limit {
     sql.push_str(" LIMIT ?");
@@ -285,6 +282,49 @@ fn list_legacy_day_requests(
     })?
     .collect::<rusqlite::Result<Vec<_>>>()?;
   Ok(rows)
+}
+
+// Filter before LIMIT, using only recorded metadata. In particular a tool
+// declaration or a previous turn in a payload cannot match this predicate.
+fn append_operation_filters(
+  conn: &Connection,
+  sql: &mut String,
+  schema: RequestSchema,
+  options: &RequestListOptions,
+) -> Result<()> {
+  if options.operation == Some(RequestOperation::Text) {
+    if options.images_only {
+      sql.push_str(" AND 0");
+      return Ok(());
+    }
+    return append_content_filter(conn, sql, schema, ContentFilter::Text, options.has_image_input);
+  }
+  if options.images_only || options.has_image_input {
+    let filter = if options.images_only {
+      ContentFilter::Image
+    } else {
+      ContentFilter::Any
+    };
+    append_content_filter(conn, sql, schema, filter, options.has_image_input)?;
+  }
+  let Some(operation) = options.operation else {
+    return Ok(());
+  };
+  sql.push_str(if schema.is_split() {
+    " AND tokn_matches_operation(c.endpoint, m.model, d.inbound_req_url)"
+  } else {
+    " AND tokn_matches_operation(endpoint, model, inbound_req_url)"
+  });
+  conn.create_scalar_function(
+    "tokn_matches_operation",
+    3,
+    FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC | FunctionFlags::SQLITE_INNOCUOUS,
+    move |ctx| {
+      let text = |i| ctx.get_raw(i).as_str().ok();
+      Ok(RequestOperation::from_metadata(text(0), text(1), text(2)) == Some(operation))
+    },
+  )?;
+  Ok(())
 }
 
 fn append_url_path_filter(
@@ -362,20 +402,30 @@ fn request_summary_from_row(
   day: &str,
   schema: RequestSchema,
 ) -> rusqlite::Result<RequestSummary> {
-  let params_json: Option<String> = row.get(14)?;
-  let request_classification = params_json
-    .as_deref()
-    .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
-    .and_then(|params| params.get("request_classification").cloned())
-    .and_then(|classification| serde_json::from_value(classification).ok());
-  let ctx_json: Option<String> = row.get(15)?;
+  let text = |index: usize| row.get_ref(index).ok()?.as_str().ok();
+  let json = |index| {
+    text(index)
+      .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+      .unwrap_or_default()
+  };
+  let params = json(14);
+  let usage = json(16);
+  let request_classification = params
+    .get("request_classification")
+    .and_then(|classification| serde_json::from_value(classification.clone()).ok());
+  let routed = [text(7), text(8)].into_iter().flatten().any(|s| !s.trim().is_empty());
+  let protocol = tokn_core::endpoint::llm_operation(text(2), usage["kind"].as_str(), routed, text(10), text(17));
   Ok(RequestSummary {
-    routing: super::RoutingSummary::from_context(ctx_json.as_deref()),
+    routing: super::RoutingSummary::from_context(text(15)),
     row_id: row.get(13)?,
     day: day.to_string(),
     request_id: row.get(0)?,
     ts: schema.normalized_timestamp(row.get(1)?),
     endpoint: row.get(2)?,
+    protocol,
+    active_image_input: has_image_input(protocol, &params),
+    image_input: image_input_counts(&params),
+    output_image_tokens: usage["output_image_tokens"].as_u64(),
     request_classification,
     status: sqlite_status(row.get(3)?),
     request_error: row.get(4)?,

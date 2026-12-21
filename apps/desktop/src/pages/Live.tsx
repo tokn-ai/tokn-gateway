@@ -7,12 +7,15 @@ import {
   ChevronRight,
   CircleAlert,
   Clock3,
+  Globe,
   ImageIcon,
+  ImagePlus,
   Layers3,
   Mic,
   Pause,
   Play,
   Search,
+  Shield,
   Timer,
   Zap,
 } from "lucide-react";
@@ -24,6 +27,7 @@ import { delayedWriteAge } from "../lib/persistence";
 import type { RecordedRequest } from "../lib/types";
 import {
   RECENT_WINDOW_MINUTES,
+  liveImageLabels,
   liveModelLabels,
   modelIndicators,
   requestFeed,
@@ -69,6 +73,11 @@ function tokenLabel(
 }
 
 const traffic_preference = "tokn.live.llm_only";
+const operationIcons = {
+  approval: Shield,
+  web: Globe,
+  mic: Mic,
+};
 
 function readLlmOnly() {
   try {
@@ -438,7 +447,9 @@ function TrafficRow({
 }) {
   const { recorded, tone, speed } = row;
   const { compaction, fast } = modelIndicators(row);
+  const images = liveImageLabels(row);
   const { title, subtitle, icon } = liveModelLabels(row);
+  const OperationIcon = icon && operationIcons[icon];
   const date = new Date(row.started_at_ms);
   const valid_date = Number.isFinite(date.getTime());
   const today = new Date().toDateString() === date.toDateString();
@@ -459,13 +470,33 @@ function TrafficRow({
       <span title={title}>
         <span className="live-model">
           <strong>{title}</strong>
-          {icon && (
+          {OperationIcon && (
             <span
               className="live-media"
-              title={icon === "mic" ? "Transcription" : subtitle}
+              title={icon === "mic" ? "Transcription" : title}
               aria-hidden="true"
             >
-              {icon === "mic" ? <Mic size={15} /> : <ImageIcon size={15} />}
+              <OperationIcon size={15} />
+            </span>
+          )}
+          {images.input && (
+            <span
+              className="live-media"
+              role="img"
+              aria-label={images.input}
+              title={images.input}
+            >
+              <ImageIcon size={15} aria-hidden="true" />
+            </span>
+          )}
+          {images.generation && (
+            <span
+              className="live-media"
+              role="img"
+              aria-label={images.generation}
+              title={images.generation}
+            >
+              <ImagePlus size={15} aria-hidden="true" />
             </span>
           )}
           {compaction && (

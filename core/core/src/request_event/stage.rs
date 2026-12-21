@@ -18,7 +18,7 @@
 
 use crate::headers::{HeaderMap, TemplateVars};
 use crate::provider::Endpoint;
-use crate::request_classification::RequestClassification;
+use crate::request_classification::{ImageInputCounts, RequestClassification};
 use crate::types::{Bytes, Shared, SmolStr};
 use crate::AgentId;
 use serde::{Serialize, Serializer};
@@ -67,6 +67,8 @@ impl core::fmt::Display for Stage {
 pub struct ExtractedSummary {
   pub agent_id: Option<AgentId>,
   pub request_classification: Option<RequestClassification>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub image_input: Option<ImageInputCounts>,
   pub model: SmolStr,
   pub stream: bool,
   pub session_id: Option<SmolStr>,

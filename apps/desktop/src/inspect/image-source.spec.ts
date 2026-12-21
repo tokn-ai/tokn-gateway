@@ -11,6 +11,7 @@ const messages = {
   source: { type: "base64", media_type: "image/png", data: png },
 };
 const generated = { type: "image_generation_call", result: png };
+const screenshot = { type: "computer_screenshot", image_url: src };
 for (const image of [
   png,
   src,
@@ -18,6 +19,7 @@ for (const image of [
   chat,
   messages,
   generated,
+  screenshot,
   { url: src },
   { b64_json: png },
   { image_url: src },
@@ -81,6 +83,10 @@ for (const value of [
 
 const text = { type: "text", text: "Draw a tree" };
 assert.deepEqual(messageImages(generated), [generated]);
+assert.deepEqual(
+  messageImages({ type: "computer_call_output", output: screenshot }),
+  [screenshot],
+);
 assert.deepEqual(messageImages({ content: [text, chat, responses] }), [
   chat,
   responses,

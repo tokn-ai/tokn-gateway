@@ -49,6 +49,7 @@ impl ExtractStage for PassthroughExtract {
       header_initiator,
       route_mode_hint,
       request_classification,
+      image_input,
     } = RequestInterpretation::from_wire(&ctx.request_endpoint, &headers, &decoded_body);
 
     let content_encoding = request_content_encoding(&headers).ok().flatten();
@@ -64,6 +65,7 @@ impl ExtractStage for PassthroughExtract {
       initiator,
       header_initiator,
       request_classification,
+      image_input,
       route_mode_hint,
       headers,
       raw_body,
@@ -116,6 +118,30 @@ mod tests {
       );
     }
     h
+  }
+
+  #[tokio::test]
+  async fn relay_reports_tool_image_counts_without_retaining_parsed_input() {
+    use tokn_core::{request_classification::ImageInputCounts, request_event::ExtractedSummary};
+    let endpoint = RequestEndpoint::custom("/backend-api/codex/responses");
+    let ctx = PipelineCtx::new("relay", endpoint.clone(), Arc::new(EventBus::new(64)));
+    let body = Bytes::from_static(
+      br#"{"input":[
+      {"role":"user","content":[{"type":"input_image","file_id":"prior"}]},
+      {"type":"function_call_output","output":[{"type":"input_image","file_id":"current"}]},
+      {"role":"developer","content":"note"}
+    ]}"#,
+    );
+    let raw = RawInbound {
+      request_endpoint: endpoint,
+      ..raw_with_body(body.clone(), HeaderMap::new())
+    };
+    let extracted = PassthroughExtract.extract(&ctx, raw).await.unwrap();
+    let summary = ExtractedSummary::from(&extracted);
+    assert_eq!(summary.image_input, Some(ImageInputCounts { user: 0, tool: 1 }));
+    assert_eq!(summary.request_classification, None);
+    assert_eq!(*summary.body_json, Value::Null);
+    assert_eq!(summary.raw_body, body);
   }
 
   #[tokio::test]

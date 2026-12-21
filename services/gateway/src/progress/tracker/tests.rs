@@ -1,5 +1,5 @@
 use super::*;
-use tokn_core::request_classification::{RequestClassification, RequestClassificationSource};
+use tokn_core::request_classification::{ImageInputCounts, RequestClassification, RequestClassificationSource};
 use tokn_core::request_event::{
   ConvertedRequestSummary, ExtractedSummary,
   RequestEventPayload::{Record, Stage},
@@ -65,25 +65,23 @@ fn request_purpose_and_priority_are_independent_and_follow_their_own_stages() {
     purpose: RequestPurpose::Compaction,
     source: RequestClassificationSource::RequestField,
   };
-  let vision = RequestClassification {
-    purpose: RequestPurpose::ImageUnderstanding,
-    source: RequestClassificationSource::RequestField,
-  };
-  for (id, classification, body, priority) in [
+  let images = ImageInputCounts { user: 1, tool: 2 };
+  for (id, classification, image_input, body, priority) in [
     (
       "compact",
       Some(compaction),
+      None,
       serde_json::json!({"service_tier": "flex"}),
       false,
     ),
-    ("vision", Some(vision), serde_json::Value::Null, true),
-    ("relay", None, serde_json::Value::Null, true),
+    ("images", None, Some(images), serde_json::Value::Null, true),
+    ("relay", None, None, serde_json::Value::Null, true),
   ] {
     tracker.handle(&event(id, 0, 1, started()));
     let initial = tracker.snapshot_at(1).remove(0);
     let old_worker = serde_json::to_value(&initial).unwrap();
     assert!(old_worker.get("compaction").is_none() && old_worker.get("priority").is_none());
-    assert!(old_worker.get("image_understanding").is_none());
+    assert!(old_worker.get("active_image_input").is_none() && old_worker.get("image_input").is_none());
     assert_eq!(serde_json::from_value::<RequestProgress>(old_worker).unwrap(), initial);
 
     tracker.handle(&event(
@@ -92,6 +90,7 @@ fn request_purpose_and_priority_are_independent_and_follow_their_own_stages() {
       2,
       Stage(StageEvent::Extract(ExtractedSummary {
         request_classification: classification,
+        image_input,
         model: "sample".into(),
         stream: false,
         agent_id: None,
@@ -108,7 +107,8 @@ fn request_purpose_and_priority_are_independent_and_follow_their_own_stages() {
     ));
     let extracted = tracker.snapshot_at(2).remove(0);
     assert_eq!(extracted.compaction, Some(classification == Some(compaction)));
-    assert_eq!(extracted.image_understanding, Some(classification == Some(vision)));
+    assert_eq!(extracted.active_image_input, Some(image_input.is_some()));
+    assert_eq!(extracted.image_input, image_input);
     assert_eq!(extracted.priority, None);
     tracker.handle(&event(
       id,
@@ -123,12 +123,40 @@ fn request_purpose_and_priority_are_independent_and_follow_their_own_stages() {
     ));
     assert_eq!(tracker.snapshot_at(3)[0].priority, Some(priority));
     tracker.handle(&event(id, 0, 4, completed(true)));
-    let rows = tracker.snapshot_at(4);
+    tracker.handle(&event(
+      id,
+      0,
+      5,
+      Record(RecordEvent::Usage(Usage {
+        details: UsageDetails {
+          input_image_tokens: Some(42),
+          ..Default::default()
+        },
+        ..Default::default()
+      })),
+    ));
+    let rows = tracker.snapshot_at(5);
     let row = rows.iter().find(|row| row.request_id == id).unwrap();
+    assert_eq!(row.input_image_tokens, Some(42));
     assert_eq!(row.compaction, extracted.compaction);
-    assert_eq!(row.image_understanding, extracted.image_understanding);
+    assert_eq!(row.active_image_input, extracted.active_image_input);
+    assert_eq!(row.image_input, extracted.image_input);
     assert_eq!(row.priority, Some(priority));
     assert!(!serde_json::to_string(row).unwrap().contains("private"));
+  }
+}
+
+#[test]
+fn legacy_progress_flags_decode_without_fabricating_image_counts() {
+  let mut payload = serde_json::to_value(RequestProgress::default()).unwrap();
+  for active in [false, true] {
+    payload["image_understanding"] = active.into();
+    let row: RequestProgress = serde_json::from_value(payload.clone()).unwrap();
+    assert_eq!(row.active_image_input, Some(active));
+    assert_eq!(row.image_input, None);
+    let wire = serde_json::to_value(row).unwrap();
+    assert_eq!(wire["active_image_input"], active);
+    assert!(wire.get("image_understanding").is_none());
   }
 }
 
@@ -164,6 +192,27 @@ fn path_labels_require_route_identity_and_never_expose_urls_or_bodies() {
   assert_eq!(rows[1].endpoint.as_deref(), Some("responses_compact"));
   assert!(rows[1].failed);
   assert!(!serde_json::to_string(&rows).unwrap().contains("private"));
+}
+
+#[test]
+fn web_progress_keeps_a_safe_label_before_routing_and_after_completion() {
+  let url = "https://example.test/backend-api/codex/alpha/search?key=private";
+  let mut tracker = ProgressTracker::default();
+  tracker.handle(&event("web", 0, 1, inbound_connection(url)));
+  tracker.handle(&event("web", 0, 2, passthrough("/private")));
+  let active = tracker.snapshot_at(3);
+  assert!(active[0].active);
+  assert_eq!(active[0].endpoint.as_deref(), Some("web"));
+  assert_eq!(active[0].model, None);
+  tracker.handle(&event("web", 0, 4, completed(false)));
+  let rows = tracker.snapshot_at(5);
+  assert!(!rows[0].active);
+  assert!(rows[0].failed);
+  assert_eq!(rows[0].endpoint.as_deref(), Some("web"));
+  assert!(!serde_json::to_string(&rows).unwrap().contains("private"));
+
+  tracker.handle(&event("query", 0, 6, passthrough(url)));
+  assert_eq!(tracker.snapshot_at(7)[0].endpoint.as_deref(), Some("web"));
 }
 
 #[test]
@@ -246,18 +295,17 @@ fn routed_image_requests_keep_their_operation_during_and_after_processing() {
     let rows = tracker.snapshot_at(4);
     assert_eq!(rows[0].endpoint.as_deref(), Some(operation));
     assert_eq!(rows[0].total_tokens, Some(23));
-    assert_ne!(rows[0].image_understanding, Some(true));
+    assert_ne!(rows[0].active_image_input, Some(true));
     assert!(!serde_json::to_string(&rows).unwrap().contains("private"));
   }
 }
 
 #[test]
-fn conversation_image_usage_only_fills_in_an_unknown_purpose() {
-  for (compaction, expected) in [(None, Some(true)), (Some(true), None)] {
+fn image_usage_cannot_identify_the_active_input_without_extraction() {
+  for endpoint in ["responses", "chat_completions", "messages"] {
     let mut attempt = Attempt {
       row: RequestProgress {
-        endpoint: Some("responses".into()),
-        compaction,
+        endpoint: Some(endpoint.into()),
         ..Default::default()
       },
       ..Default::default()
@@ -265,13 +313,15 @@ fn conversation_image_usage_only_fills_in_an_unknown_purpose() {
     let mut usage = Usage::default();
     usage.details.input_image_tokens = Some(0);
     attempt.merge_usage(&usage);
-    assert_eq!(attempt.snapshot().image_understanding, None);
+    assert_eq!(attempt.snapshot().active_image_input, None);
     usage.details.input_image_tokens = Some(3);
     usage.details.input_text_tokens = Some(0);
+    attempt.merge_usage(&usage);
+    assert_eq!(attempt.snapshot().active_image_input, None);
     usage.details.output_image_tokens = Some(16);
     attempt.merge_usage(&usage);
     attempt.merge_usage(&Usage::default());
-    assert_eq!(attempt.snapshot().image_understanding, expected);
+    assert_eq!(attempt.snapshot().active_image_input, None);
     assert_eq!(attempt.snapshot().input_image_tokens, Some(3));
     assert_eq!(attempt.snapshot().input_text_tokens, Some(0));
     assert_eq!(attempt.snapshot().output_image_tokens, Some(16));

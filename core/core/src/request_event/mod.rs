@@ -226,6 +226,7 @@ mod tests {
     let extracted = ExtractedSummary {
       agent_id: None,
       request_classification: None,
+      image_input: None,
       model: SmolStr::new("test-model"),
       stream: false,
       session_id: None,

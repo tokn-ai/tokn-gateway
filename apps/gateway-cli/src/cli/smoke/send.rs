@@ -754,6 +754,7 @@ mod tests {
     ExtractedSummary {
       agent_id: None,
       request_classification,
+      image_input: None,
       model: "gpt-test".into(),
       stream: false,
       session_id: None,

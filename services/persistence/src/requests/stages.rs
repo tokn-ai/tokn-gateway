@@ -21,7 +21,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tokn_core::event::{Event, EventHandler, PersistenceMetrics};
 use tokn_core::request_body_storage::{DEFAULT_DELTA_DEPTH, DEFAULT_DELTA_WINDOW, MAX_DELTA_DEPTH, MAX_DELTA_WINDOW};
-use tokn_core::request_classification::RequestClassification;
+use tokn_core::request_classification::{ImageInputCounts, RequestClassification};
 use tokn_core::request_event::{
   IngressRejection, RecordEvent, RequestEndpoint, RequestEvent, RequestEventPayload, Stage, StageEvent,
 };
@@ -197,14 +197,16 @@ impl RequestEventHandler {
       RequestEventPayload::Custom(_) => Ok(()),
       RequestEventPayload::Stage(stage) => match stage {
         StageEvent::Started { request_endpoint } => self.on_started(request_id, attempt, r2.ts, Some(request_endpoint)),
-        StageEvent::Extract(s) => self.on_extract(
-          request_id,
-          attempt,
+        StageEvent::Extract(s) => self.write_extract(
+          composite_request_id(request_id, attempt),
           s.model.as_str(),
-          s.stream,
           s.session_id.as_deref(),
-          s.initiator.as_deref(),
-          s.request_classification,
+          extracted_params(
+            s.initiator.as_deref(),
+            s.stream,
+            s.request_classification,
+            s.image_input,
+          ),
           &s.headers,
           &s.raw_body,
         ),
@@ -483,7 +485,25 @@ impl RequestEventHandler {
     inbound_req_headers: &tokn_headers::HeaderMap,
     inbound_req_body: &bytes::Bytes,
   ) -> Result<()> {
-    let id = composite_request_id(request_id, attempt);
+    self.write_extract(
+      composite_request_id(request_id, attempt),
+      model,
+      session_id,
+      extracted_params(initiator, stream, request_classification, None),
+      inbound_req_headers,
+      inbound_req_body,
+    )
+  }
+
+  fn write_extract(
+    &mut self,
+    id: String,
+    model: &str,
+    session_id: Option<&str>,
+    params: Map<String, Value>,
+    inbound_req_headers: &tokn_headers::HeaderMap,
+    inbound_req_body: &bytes::Bytes,
+  ) -> Result<()> {
     let hdr_json = headers_json(inbound_req_headers);
     let persisted_body = persisted_body(self.options, inbound_req_body);
     let Some((_lock, conn)) = self.db.locked_conn_for_request(&id)? else {
@@ -492,14 +512,14 @@ impl RequestEventHandler {
     };
     let mut tx = conn.body_writer(&mut self.body_cache, self.body_delta)?;
     tx.execute(
-      "INSERT INTO request_metadata (request_id, model, session_id)
-       VALUES (?1, ?2, ?3)
+      "INSERT INTO request_metadata (request_id, model, session_id, params_json)
+       VALUES (?1, ?2, ?3, ?4)
        ON CONFLICT(request_id) DO UPDATE SET
          model = excluded.model,
-         session_id = COALESCE(excluded.session_id, request_metadata.session_id)",
-      params![id, model, session_id],
+         session_id = COALESCE(excluded.session_id, request_metadata.session_id),
+         params_json = json_patch(COALESCE(request_metadata.params_json, '{}'), excluded.params_json)",
+      params![id, model, session_id, Value::Object(params).to_string()],
     )?;
-    patch_params_json(&tx, &id, params_patch(initiator, stream, request_classification))?;
     let inline = write_body(&mut tx, &id, INBOUND_REQUEST_SLOT, Some(&hdr_json), persisted_body)?;
     tx.execute(
       "INSERT INTO request_downstream (request_id, inbound_req_headers, inbound_req_body)
@@ -959,16 +979,24 @@ fn persisted_body(options: RequestPersistenceOptions, body: &bytes::Bytes) -> Op
   (options.record_request_bodies && body.len() <= options.body_max_bytes).then_some(body.as_ref())
 }
 
-fn params_patch(
+/// Request history and usage both retain counts without storing the images.
+/// An explicit negative distinguishes text follow-ups from older recordings.
+pub(crate) fn extracted_params(
   initiator: Option<&str>,
   stream: bool,
   request_classification: Option<RequestClassification>,
+  image_input: Option<ImageInputCounts>,
 ) -> Map<String, Value> {
   let mut out = Map::new();
   if let Some(initiator) = initiator {
     out.insert("initiator".to_string(), Value::String(initiator.to_string()));
   }
   out.insert("stream".to_string(), Value::Bool(stream));
+  let image_input = image_input.filter(|counts| !counts.is_empty());
+  out.insert("active_image_input".into(), Value::Bool(image_input.is_some()));
+  if let Some(counts) = image_input {
+    out.insert("image_input".into(), serde_json::json!(counts));
+  }
   if let Some(classification) = request_classification {
     out.insert("request_classification".to_string(), serde_json::json!(classification));
   }

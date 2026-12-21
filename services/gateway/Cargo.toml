@@ -14,7 +14,7 @@ runtime = [
   "dep:futures",
   "dep:tokn-access",
   "dep:tokn-config",
-  "dep:tokn-core",
+  "tokn-core/std",
   "dep:tokn-maintenance",
   "dep:tokn-persistence",
   "dep:tokn-policy",
@@ -30,7 +30,7 @@ serde = { workspace = true }
 tokio = { workspace = true }
 tokn-access = { workspace = true, optional = true }
 tokn-config = { workspace = true, features = ["std"], optional = true }
-tokn-core = { workspace = true, features = ["std"], optional = true }
+tokn-core = { workspace = true }
 tokn-maintenance = { workspace = true, optional = true }
 tokn-persistence = { workspace = true, optional = true }
 tokn-policy = { workspace = true, optional = true }

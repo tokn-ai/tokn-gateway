@@ -131,6 +131,7 @@ mod tests {
       initiator: None,
       header_initiator: None,
       request_classification: None,
+      image_input: None,
       route_mode_hint: None,
       headers,
       raw_body: Bytes::new(),

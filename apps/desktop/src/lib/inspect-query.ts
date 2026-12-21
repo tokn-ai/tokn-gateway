@@ -1,4 +1,48 @@
-import type { InspectQuery, RequestFilters, RequestIdentity } from "./types";
+import type {
+  InspectQuery,
+  RequestFilters,
+  RequestIdentity,
+  RequestSummary,
+} from "./types";
+import { isWebRequest } from "./llm-endpoint";
+
+// Keep the serialized names stable for Trends links and saved history.
+export const requestFamilies = [
+  { value: "text", label: "Text" },
+  { value: "images", label: "Image" },
+  { value: "web", label: "Web" },
+  { value: "transcription", label: "Audio" },
+  { value: "approval", label: "Approval" },
+] as const;
+
+export function requestOperation(
+  value: string | null,
+): RequestFilters["operation"] {
+  return requestFamilies.find((family) => family.value === value)?.value;
+}
+
+// Each Investigate page covers a single UTC day. Skip the second read
+// altogether for pages without Web requests.
+export function webActionsQuery(
+  page: Pick<
+    RequestSummary,
+    "request_id" | "day" | "endpoint" | "inbound_req_url"
+  >[],
+): Extract<InspectQuery, { kind: "web_actions" }> | undefined {
+  const day = page[0]?.day;
+  if (!day) return;
+  const ids = new Set<string>();
+  for (const row of page) {
+    if (
+      row.day === day &&
+      row.request_id &&
+      (isWebRequest(row.endpoint) || isWebRequest(row.inbound_req_url))
+    ) {
+      ids.add(row.request_id);
+    }
+  }
+  if (ids.size) return { kind: "web_actions", day, request_ids: [...ids] };
+}
 
 // History entries and paginated requests must describe the same filters.
 export function appendRequestFilters(
@@ -42,7 +86,10 @@ export function inspectQuery(locator: string): InspectQuery {
       return { kind: "request_days" };
     case "/api/request-url-paths":
       return { kind: "request_url_paths", day: required("day") };
-    case "/api/requests":
+    case "/api/requests": {
+      const operation = requestOperation(params.get("operation"));
+      if (params.has("operation") && !operation)
+        throw new Error("Invalid operation");
       return {
         kind: "requests",
         day: text("day"),
@@ -53,9 +100,13 @@ export function inspectQuery(locator: string): InspectQuery {
         url_path: text("url_path"),
         status: number("status"),
         errors_only: text("errors_only") === "true",
-        images_only: text("images_only") === "true",
+        has_image_input: text("has_image_input") === "true",
+        // Images use the existing metadata predicate and legacy bookmarks.
+        images_only: operation === "images" || text("images_only") === "true",
+        operation: operation === "images" ? undefined : operation,
         query: text("query"),
       };
+    }
     case "/api/requests/latest":
       return {
         kind: "latest_requests",

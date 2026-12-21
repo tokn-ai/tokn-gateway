@@ -3,9 +3,9 @@
 use super::{RequestProgress, MAX_RESPONSE_BYTES, RECENT_WINDOW_MS};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
-use tokn_core::endpoint::{is_transcription, llm_operation, llm_path_hint};
+use tokn_core::endpoint::{llm_operation, llm_path_hint};
 use tokn_core::event::{Event, EventHandler};
-use tokn_core::request_classification::{has_image_input_usage, RequestPurpose};
+use tokn_core::request_classification::RequestPurpose;
 use tokn_core::request_event::{RecordEvent, RequestEndpoint, RequestEvent, RequestEventPayload, StageEvent};
 use tokn_core::usage::{Usage, UsageType};
 use tokn_core::util::now_unix_ms;
@@ -39,12 +39,11 @@ impl Attempt {
       .flatten()
       .any(|value| !value.trim().is_empty());
     if row.endpoint.is_none() {
-      let operation = self.path_hint.filter(|&hint| routed || hint == "transcription");
+      let operation = self
+        .path_hint
+        .filter(|&hint| routed || matches!(hint, "transcription" | "web"));
       row.endpoint =
         llm_operation(operation, self.usage_kind.map(UsageType::as_str), false, None, None).map(str::to_owned);
-    }
-    if row.compaction != Some(true) && has_image_input_usage(row.endpoint.as_deref(), row.input_image_tokens) {
-      row.image_understanding = Some(true);
     }
     row
   }
@@ -52,6 +51,7 @@ impl Attempt {
   fn merge_usage(&mut self, usage: &Usage) {
     self.usage_kind = self.usage_kind.or(usage.usage_type);
     let row = &mut self.row;
+    // Image tokens include replayed history. Only extraction identifies the active input.
     row.input_image_tokens = usage.details.input_image_tokens.or(row.input_image_tokens);
     row.output_image_tokens = usage.details.output_image_tokens.or(row.output_image_tokens);
     row.input_text_tokens = usage.details.input_text_tokens.or(row.input_text_tokens);
@@ -162,13 +162,7 @@ impl Requests {
     };
     match &event.payload {
       Record(RecordEvent::InboundConnection { url, .. }) => {
-        let path_hint = url.as_deref().and_then(|url| {
-          if is_transcription(url) {
-            Some("transcription")
-          } else {
-            llm_path_hint(url)
-          }
-        });
+        let path_hint = llm_operation(None, None, true, url.as_deref(), None);
         if let Some(attempt) = self.active.get_mut(raw_id) {
           if attempt.row.request_id == id {
             attempt.path_hint = attempt.path_hint.or(path_hint);
@@ -303,7 +297,8 @@ fn update(attempt: &mut Attempt, payload: &RequestEventPayload) {
         .request_classification
         .map(|classification| classification.purpose);
       row.compaction = Some(purpose == Some(RequestPurpose::Compaction));
-      row.image_understanding = Some(purpose == Some(RequestPurpose::ImageUnderstanding));
+      row.image_input = summary.image_input.filter(|counts| !counts.is_empty());
+      row.active_image_input = Some(row.image_input.is_some());
     }
     Stage(StageEvent::ConvertRequest(summary)) => row.priority = Some(summary.is_priority()),
     Stage(StageEvent::Resolve(summary)) => {

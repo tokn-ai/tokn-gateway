@@ -5,7 +5,8 @@ use tokn_viewer::{
   get_request, get_request_llm_message, get_request_llm_summary, get_request_llm_tool_definition, get_request_payload,
   get_request_transcription, get_request_transcription_audio, get_session_from_db, get_session_node_from_db,
   get_session_usage, is_valid_request_day, list_latest_requests, list_request_days, list_request_url_paths,
-  list_requests, list_sessions_from_db, DbPaths, RequestCursor, RequestListOptions, RequestPayloadField,
+  list_requests, list_sessions_from_db, DbPaths, RequestCursor, RequestListOptions, RequestOperation,
+  RequestPayloadField,
 };
 
 fn deserialize_row_id<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<i64>, D::Error> {
@@ -28,6 +29,9 @@ pub struct RequestsQuery {
   errors_only: bool,
   #[serde(default)]
   images_only: bool,
+  #[serde(default)]
+  has_image_input: bool,
+  operation: Option<RequestOperation>,
   query: Option<String>,
 }
 
@@ -43,6 +47,8 @@ impl From<RequestsQuery> for RequestListOptions {
       status: query.status,
       errors_only: query.errors_only,
       images_only: query.images_only,
+      has_image_input: query.has_image_input,
+      operation: query.operation,
       query: query.query,
     }
   }
@@ -168,6 +174,7 @@ pub enum InspectQuery {
   RequestUrlPaths(RequestDayQuery),
   Requests(RequestsQuery),
   LatestRequests(RequestPageQuery),
+  WebActions { day: String, request_ids: Vec<String> },
   Request(RequestDetailQuery),
   RequestPayload(RequestPayloadQuery),
   RequestLlmSummary(RequestDetailQuery),
@@ -203,6 +210,7 @@ async fn dispatch(paths: DbPaths, query: InspectQuery) -> Result<serde_json::Val
     InspectQuery::RequestUrlPaths(query) => request_url_paths(paths.requests_dir, query).await,
     InspectQuery::Requests(query) => requests(paths.requests_dir, query).await,
     InspectQuery::LatestRequests(query) => latest_requests(paths.requests_dir, query).await,
+    InspectQuery::WebActions { day, request_ids } => web_actions(paths.requests_dir, day, request_ids).await,
     InspectQuery::Request(query) => request_detail(paths.requests_dir, query, "request", get_request).await,
     InspectQuery::RequestPayload(query) => request_payload(paths.requests_dir, query).await,
     InspectQuery::RequestLlmSummary(query) => {
@@ -288,6 +296,23 @@ async fn requests(requests_dir: PathBuf, query: RequestsQuery) -> Result<serde_j
     }
   })?;
   json_response(requests)
+}
+
+async fn web_actions(
+  requests_dir: PathBuf,
+  day: String,
+  request_ids: Vec<String>,
+) -> Result<serde_json::Value, ApiError> {
+  validate_request_day(&day)?;
+  // Bound the read to one Investigate page even if invoked outside the list.
+  if !(1..=100).contains(&request_ids.len()) || request_ids.iter().any(String::is_empty) {
+    return Err(ApiError::bad_request("Expected 1 to 100 nonempty request IDs"));
+  }
+  let actions = tokio::task::spawn_blocking(move || tokn_viewer::get_web_actions(&requests_dir, &day, &request_ids))
+    .await
+    .map_err(ApiError::internal)?
+    .map_err(|_| ApiError::unavailable("Web actions"))?;
+  json_response(actions)
 }
 
 async fn latest_requests(requests_dir: PathBuf, query: RequestPageQuery) -> Result<serde_json::Value, ApiError> {

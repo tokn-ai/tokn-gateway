@@ -1,11 +1,17 @@
 import { html } from "lit";
+import type { ImageLabels } from "../lib/image-indicators";
 
 const paths = {
+  shield: "M12 2 4 5v6c0 5 3.5 8.5 8 11 4.5-2.5 8-6 8-11V5Z",
+  globe:
+    "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM2 12h20M12 2c-5 5-5 15 0 20 5-5 5-15 0-20Z",
   microphone:
     "M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0ZM5 10v2a7 7 0 0 0 14 0v-2M12 19v3",
   waveform: "M2 10v4m4-8v12m4-16v20m4-14v8m4-11v14m4-9v4",
   image:
     "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM3 17l5-5 3 3 5-6 5 6M10 8a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0Z",
+  imagePlus:
+    "M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7M3 17l5-5 3 3 4-4 6 6M10 8a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0ZM19 2v6m-3-3h6",
   expand: "M9 3H3v6m12-6h6v6M3 15v6h6m6 0h6v-6",
   person:
     "M4 20v-1a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v1 M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0",
@@ -41,6 +47,28 @@ const paths = {
 };
 
 export type IconName = keyof typeof paths;
+
+export function imageIndicator(
+  name: "image" | "imagePlus",
+  title: string,
+  size = 15,
+) {
+  return html`<span
+    class="image-indicator"
+    role="img"
+    aria-label=${title}
+    title=${title}
+    >${icon(name, size)}</span
+  >`;
+}
+
+export function renderImageIndicators(
+  { input, generation }: ImageLabels,
+  size = 15,
+) {
+  return html`${input && imageIndicator("image", input, size)}
+  ${generation && imageIndicator("imagePlus", generation, size)}`;
+}
 
 export function icon(name: IconName, size = 16) {
   return html`<svg

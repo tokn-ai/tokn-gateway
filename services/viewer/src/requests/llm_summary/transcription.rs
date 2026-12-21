@@ -41,7 +41,7 @@ pub(crate) fn transcription_text(
 fn transcript(capture: Capture) -> RequestTranscription {
   let mut result: RequestTranscription = capture
     .response
-    .and_then(|body| body.response_bytes().ok())
+    .and_then(|body| body.json_or_stream_bytes().ok())
     .and_then(|bytes| serde_json::from_slice(&bytes).ok())
     .unwrap_or_default();
   if let Some(text) = &mut result.text {

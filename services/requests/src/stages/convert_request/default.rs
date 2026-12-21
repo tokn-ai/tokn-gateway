@@ -155,6 +155,7 @@ mod tests {
       initiator: initiator.map(smol_str::SmolStr::new),
       header_initiator: None,
       request_classification: None,
+      image_input: None,
       route_mode_hint: None,
       headers: HeaderMap::new(),
       raw_body: wire.clone(),

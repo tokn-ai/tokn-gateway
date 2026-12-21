@@ -305,10 +305,11 @@ pub(super) fn read_indexed_body(
   input: &mut (impl Read + Seek),
   mut ordinal: usize,
   max_depth: usize,
+  mut cache: Option<&mut crate::BodyReadCache>,
   mut lookup: impl FnMut(usize) -> Result<ObjectIndex>,
 ) -> Result<Vec<u8>> {
   let mut chain = Vec::<ObjectIndex>::new();
-  loop {
+  let mut body = loop {
     ensure!(ordinal < MAX_OBJECTS, "indexed object ordinal exceeds limit");
     let entry = lookup(ordinal)?;
     ensure!(
@@ -328,20 +329,23 @@ pub(super) fn read_indexed_body(
       ensure!(entry.depth + 1 == child.depth, "inconsistent indexed object depth");
       ensure!(end <= child.offset, "indexed delta base overlaps or follows its child");
     }
-    chain.push(entry);
-    match entry.base {
-      Some(base) => {
-        ensure!(base < ordinal && entry.depth > 0, "invalid indexed delta base");
-        ordinal = base;
-      }
-      None => {
-        ensure!(entry.depth == 0, "full indexed object has a nonzero depth");
-        break;
-      }
+    if let Some(base) = entry.base {
+      ensure!(base < ordinal && entry.depth > 0, "invalid indexed delta base");
+    } else {
+      ensure!(entry.depth == 0, "full indexed object has a nonzero depth");
     }
-  }
+    // Check the index and its link to the child even for a verified base.
+    if let Some(bytes) = cache
+      .as_deref()
+      .and_then(|c| c.get(&entry.sha256, entry.depth, entry.body_len))
+    {
+      break bytes;
+    }
+    chain.push(entry);
+    let Some(base) = entry.base else { break Vec::new() };
+    ordinal = base;
+  };
 
-  let mut body = Vec::new();
   let mut next = Vec::new();
   for entry in chain.into_iter().rev() {
     input.seek(SeekFrom::Start(entry.offset))?;
@@ -365,6 +369,9 @@ pub(super) fn read_indexed_body(
     ensure!(encoded.limit() == 0, "encoded object length differs from its index");
     let digest: [u8; 32] = Sha256::digest(&body).into();
     ensure!(digest == entry.sha256, "body hash differs from its index");
+    if let Some(cache) = cache.as_deref_mut() {
+      cache.insert(digest, entry.depth, &body);
+    }
   }
   Ok(body)
 }
@@ -848,7 +855,7 @@ mod tests {
     assert_eq!((entries[2].base, entries[2].depth), (Some(0), 1));
     let mut input = Cursor::new(&archive);
     for (body, ordinal) in bodies.iter().zip(canonical) {
-      let restored = read_indexed_body(&mut input, ordinal, 1, |index| Ok(entries[index])).unwrap();
+      let restored = read_indexed_body(&mut input, ordinal, 1, None, |index| Ok(entries[index])).unwrap();
       assert_eq!(restored, body.bytes);
     }
   }
@@ -1067,7 +1074,7 @@ mod tests {
       positions: Vec::new(),
     };
     let mut lookups = Vec::new();
-    let restored = read_indexed_body(&mut input, canonical[4], 2, |ordinal| {
+    let restored = read_indexed_body(&mut input, canonical[4], 2, None, |ordinal| {
       lookups.push(ordinal);
       Ok(entries[ordinal])
     })?;
@@ -1077,6 +1084,19 @@ mod tests {
       input.positions,
       [entries[0].offset, entries[2].offset, entries[4].offset]
     );
+
+    // A cached base still has to precede its child. A failed verification
+    // must leave the child uncached even when the base was valid.
+    let mut cache = crate::BodyReadCache::default();
+    read_indexed_body(&mut input, 2, 2, Some(&mut cache), |ordinal| Ok(entries[ordinal]))?;
+    let mut invalid = entries.clone();
+    invalid[2].offset = entries[4].offset;
+    assert!(read_indexed_body(&mut input, 4, 2, Some(&mut cache), |i| Ok(invalid[i])).is_err());
+    invalid[2] = entries[2];
+    invalid[4].sha256 = [0; 32];
+    assert!(read_indexed_body(&mut input, 4, 2, Some(&mut cache), |i| Ok(invalid[i])).is_err());
+    assert!(cache.get(&invalid[4].sha256, 2, third.len()).is_none());
+    assert!(cache.get(&entries[4].sha256, 2, third.len()).is_none());
     Ok(())
   }
 
@@ -1129,7 +1149,7 @@ mod tests {
       },
     ];
     for entry in invalid {
-      assert!(read_indexed_body(&mut Cursor::new(&pack), 0, 1, |_| Ok(entry)).is_err());
+      assert!(read_indexed_body(&mut Cursor::new(&pack), 0, 1, None, |_| Ok(entry)).is_err());
     }
     Ok(())
   }

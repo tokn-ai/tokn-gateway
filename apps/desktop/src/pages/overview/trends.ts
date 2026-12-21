@@ -2,6 +2,8 @@ import { requestOutcome } from "../../inspect/format";
 import type {
   DailyActivity,
   ImageActivity,
+  OperationActivity,
+  OperationBreakdown,
   RequestFilters,
   RequestPage,
   StorageSummary,
@@ -12,6 +14,7 @@ import type {
 
 export type TrendRange = 7 | 30 | 365;
 export type TrendMetric = "requests" | "total_tokens" | "db_size";
+export type TrendOperation = "approval" | "web";
 export type OpenDay = (day: string, filters?: Partial<RequestFilters>) => void;
 
 export function earlierDay(day: string, count: number) {
@@ -156,16 +159,13 @@ export function imageActivity(
     const counts = reports.flatMap((row) => row[key] ?? []);
     return counts.length ? counts.reduce((a, b) => a + b) : undefined;
   }
-  const edits = sum("edits") ?? 0;
-  const generations = sum("generations") ?? 0;
-  const variations = sum("variations") ?? 0;
-  const understanding = sum("understanding") ?? 0;
   return {
-    requests: edits + generations + variations + understanding,
-    edits,
-    generations,
-    variations,
-    understanding,
+    // One request can contain an image and generate another.
+    requests: sum("requests") ?? 0,
+    inputs: sum("inputs") ?? 0,
+    edits: sum("edits") ?? 0,
+    generations: sum("generations") ?? 0,
+    variations: sum("variations") ?? 0,
     reports: sum("breakdown_reports") ?? 0,
     recovered: sum("recovered") ?? 0,
     total_tokens: sum("total_tokens"),
@@ -174,6 +174,25 @@ export function imageActivity(
     output_image: sum("output_image_tokens"),
     output_text: sum("output_text_tokens"),
   };
+}
+
+export function imageOperationCount(
+  activity: Pick<ImageActivity, "edits" | "generations" | "variations">,
+) {
+  return activity.edits + activity.generations + activity.variations;
+}
+
+// The calendars include the whole current month. Each needs only the days
+// on which its own Investigate filter would match a request.
+export function imageDays(rows: DailyActivity[]) {
+  const inputs = new Map<string, ImageActivity>();
+  const operations = new Map<string, ImageActivity>();
+  for (const { day, image_usage } of rows) {
+    if (!image_usage) continue;
+    if (image_usage.inputs) inputs.set(day, image_usage);
+    if (imageOperationCount(image_usage)) operations.set(day, image_usage);
+  }
+  return { inputs, operations };
 }
 
 export function errorSample({ requests, next_cursor }: RequestPage) {
@@ -191,27 +210,135 @@ export function errorSample({ requests, next_cursor }: RequestPage) {
   };
 }
 
-export function transcriptionTotals(rows: TranscriptionActivity[]) {
+function latencyPercentiles(rows: { latency_ms: number[] }[]) {
   const timings = rows.flatMap((row) => row.latency_ms).sort((a, b) => a - b);
-  const sum = (key: "with_text" | "empty" | "unavailable" | "failed") =>
-    rows.reduce((total, row) => total + row[key], 0);
-  const with_text = sum("with_text");
-  const empty = sum("empty");
-  const unavailable = sum("unavailable");
-  const failed = sum("failed");
   const middle = Math.floor(timings.length / 2);
   const median_ms = !timings.length
     ? undefined
     : timings.length % 2
       ? timings[middle]
       : (timings[middle - 1] + timings[middle]) / 2;
+  return { median_ms, p95_ms: timings[Math.ceil(timings.length * 0.95) - 1] };
+}
+
+export function operationActivity(
+  operation: TrendOperation,
+  rows: TrendDay[],
+  calendar_only: TrendDay[] = [],
+) {
+  const reports: OperationActivity[] = [];
+  let requests = 0;
+  let failed = 0;
+  let total_tokens: number | undefined;
+  for (const row of rows) {
+    const activity = row[operation];
+    if (!activity?.requests) continue;
+    reports.push(activity);
+    requests += activity.requests;
+    failed += activity.failed;
+    if (activity.total_tokens != null)
+      total_tokens = (total_tokens ?? 0) + activity.total_tokens;
+  }
+  // The picker can include older days this month. Keep those separate from
+  // both the selected period's counts and its latency distribution.
+  const days = new Map(
+    rows.concat(calendar_only).flatMap((row) => {
+      const activity = row[operation];
+      if (!activity?.requests) return [];
+      const { requests, failed, total_tokens } = activity;
+      const { median_ms } = latencyPercentiles([activity]);
+      return [
+        [row.day, { row, requests, failed, total_tokens, median_ms }] as const,
+      ];
+    }),
+  );
+  return {
+    requests,
+    failed,
+    total_tokens,
+    active_days: reports.length,
+    ...latencyPercentiles(reports),
+    days,
+  };
+}
+
+export type OperationResults = Readonly<
+  Record<string, OperationBreakdown | null>
+>;
+
+// Reads arrive one day at a time. Keep this separate from the latency sort.
+export function operationBreakdown(
+  operation: TrendOperation,
+  rows: TrendDay[],
+  results: OperationResults,
+) {
+  let accepted = 0;
+  let rejected = 0;
+  let queries = 0;
+  let fetches = 0;
+  let unknown = 0;
+  let pending = 0;
+  let errors = 0;
+  let classified = 0;
+  let checked = 0;
+  for (const row of rows) {
+    const activity = row[operation];
+    if (!activity?.requests) continue;
+    // A failed review has no decision. A failed Web request can still
+    // contain several attempted queries or fetches.
+    const eligible =
+      activity.requests - (operation === "approval" ? activity.failed : 0);
+    checked += activity.requests - eligible;
+    if (!eligible) continue;
+    const result = results[row.day];
+    if (!row.operation_cursor) {
+      unknown += eligible;
+    } else if (result === undefined) {
+      pending++;
+      continue;
+    } else if (result === null) {
+      errors++;
+      continue;
+    } else if (operation === "approval") {
+      accepted += result.accepted;
+      rejected += result.rejected;
+      classified += result.accepted + result.rejected;
+      unknown += eligible - result.accepted - result.rejected;
+    } else {
+      queries += result.queries;
+      fetches += result.fetches;
+      classified += result.web_classified;
+      unknown += eligible - result.web_classified;
+    }
+    checked += eligible;
+  }
+  const available = classified > 0 || !(pending || errors || unknown);
+  return {
+    accepted,
+    rejected,
+    queries,
+    fetches,
+    unknown,
+    checked,
+    pending,
+    errors,
+    available,
+  };
+}
+
+export function transcriptionTotals(rows: TranscriptionActivity[]) {
+  const sum = (key: "with_text" | "empty" | "unavailable" | "failed") =>
+    rows.reduce((total, row) => total + row[key], 0);
+  const with_text = sum("with_text");
+  const empty = sum("empty");
+  const unavailable = sum("unavailable");
+  const failed = sum("failed");
   return {
     requests: with_text + empty + unavailable + failed,
     with_text,
     empty,
     unavailable,
     failed,
-    median_ms,
-    p95_ms: timings[Math.ceil(timings.length * 0.95) - 1],
+    ...latencyPercentiles(rows),
   };
 }

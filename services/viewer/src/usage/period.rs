@@ -5,8 +5,8 @@ use serde::Serialize;
 use time::{macros::format_description, Date, Duration};
 
 use super::{
-  add, images, nonnegative, open_readonly, optional_nonnegative, read_schema_version, token_sums, DailyActivity,
-  ACTIVITY_DAYS, MILLIS_PER_DAY, USAGE_JSON_SCHEMA_VERSION,
+  add, images, nonnegative, open_readonly, operations, optional_nonnegative, read_schema_version, token_sums,
+  DailyActivity, ACTIVITY_DAYS, MILLIS_PER_DAY, USAGE_JSON_SCHEMA_VERSION,
 };
 use crate::{DbPaths, Result};
 
@@ -15,6 +15,24 @@ pub struct TrendDay {
   #[serde(flatten)]
   pub activity: DailyActivity,
   pub models: Vec<TrendModel>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub approval: Option<OperationActivity>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub web: Option<OperationActivity>,
+  /// Last usage row in the report. A later capture read must exclude new arrivals.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub operation_cursor: Option<String>,
+}
+
+/// A subset of the day's requests, already counted in daily and model totals.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct OperationActivity {
+  pub requests: u64,
+  /// Transport or HTTP failures, independent of any review decision.
+  pub failed: u64,
+  /// Retain individual measurements for exact percentiles across UTC days.
+  pub latency_ms: Vec<u64>,
+  pub total_tokens: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -28,6 +46,14 @@ pub struct TrendModel {
   pub total_tokens: Option<u64>,
 }
 
+pub(super) fn parse_day(day: &str) -> Result<Date> {
+  let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "Invalid UTC day");
+  if day.len() != 10 {
+    return Err(invalid().into());
+  }
+  Date::parse(day, format_description!("[year]-[month]-[day]")).map_err(|_| invalid().into())
+}
+
 /// Read 1–365 consecutive UTC dates, oldest first, ending on `end_day`
 /// (YYYY-MM-DD) inclusive. Missing usage storage produces an empty list.
 /// Every date in an existing store has a bucket, including days with no traffic.
@@ -36,30 +62,29 @@ pub fn trends_period(paths: &DbPaths, end_day: &str, days: u16) -> Result<Vec<Tr
   if !(1..=ACTIVITY_DAYS).contains(&days) {
     return Err(io::Error::new(io::ErrorKind::InvalidInput, "Expected 1 to 365 days").into());
   }
-  let invalid_day = || io::Error::new(io::ErrorKind::InvalidInput, "Invalid UTC day");
-  if end_day.len() != 10 {
-    return Err(invalid_day().into());
-  }
-  let end = Date::parse(end_day, format_description!("[year]-[month]-[day]")).map_err(|_| invalid_day())?;
+  let end = parse_day(end_day)?;
   let first = end - Duration::days(days - 1);
   if first.year() < 0 {
-    return Err(invalid_day().into());
+    return Err(io::Error::new(io::ErrorKind::InvalidInput, "Invalid UTC day").into());
   }
   let Some(mut conn) = open_readonly(&paths.usage_db)? else {
     return Ok(Vec::new());
   };
   let version = read_schema_version(&conn)?;
-  let sql = model_query(&conn, version)?;
+  let (models_sql, operations_sql) = period_queries(&conn, version)?;
   let mut period = Vec::with_capacity(days as usize);
   for offset in 0..days {
     let date = first + Duration::days(offset);
     let start = date.midnight().assume_utc().unix_timestamp() * 1_000;
     let stop = start + MILLIS_PER_DAY;
-    // The model totals and image candidates must see the same requests.
+    // Model totals, operation subsets and image candidates must see the same requests.
     // Hold the read lock for one indexed day, never across response recovery.
     let snapshot = conn.transaction()?;
-    let models = read_models(&snapshot, &sql, start, stop)?;
+    let models = read_models(&snapshot, &models_sql, start, stop)?;
     let mut day = summarize(date, models);
+    if let Some(sql) = operations_sql.as_deref().filter(|_| day.activity.requests > 0) {
+      operations::read_summary(&snapshot, sql, start, stop, &mut day)?;
+    }
     if version >= USAGE_JSON_SCHEMA_VERSION && day.activity.requests > 0 {
       let reports = images::read(&snapshot, start, stop)?;
       drop(snapshot);
@@ -70,7 +95,7 @@ pub fn trends_period(paths: &DbPaths, end_day: &str, days: u16) -> Result<Vec<Tr
   Ok(period)
 }
 
-fn model_query(conn: &Connection, version: u32) -> Result<String> {
+fn period_queries(conn: &Connection, version: u32) -> Result<(String, Option<String>)> {
   let table = conn.prepare("SELECT * FROM requests LIMIT 0")?;
   let columns = table.column_names();
   let model = if columns.contains(&"model") {
@@ -83,12 +108,13 @@ fn model_query(conn: &Connection, version: u32) -> Result<String> {
   } else {
     "NULL"
   };
-  Ok(format!(
+  let models = format!(
     "SELECT {model}, {provider}, COUNT(*), {}
      FROM requests WHERE ts >= ?1 AND ts < ?2
      GROUP BY 1, 2 ORDER BY 1, 2",
     token_sums(version)
-  ))
+  );
+  Ok((models, operations::summary_sql(&columns, version)))
 }
 
 fn read_models(conn: &Connection, sql: &str, start: i64, stop: i64) -> Result<Vec<TrendModel>> {
@@ -131,5 +157,11 @@ fn summarize(date: Date, models: Vec<TrendModel>) -> TrendDay {
     total_tokens: sum(|m| m.total_tokens),
     image_usage: None,
   };
-  TrendDay { activity, models }
+  TrendDay {
+    activity,
+    models,
+    approval: None,
+    web: None,
+    operation_cursor: None,
+  }
 }

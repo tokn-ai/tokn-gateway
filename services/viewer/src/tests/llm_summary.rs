@@ -146,3 +146,85 @@ fn returns_a_warning_instead_of_failing_for_unsupported_content_encoding() {
   assert!(summary.messages.is_empty());
   assert!(summary.warning.unwrap().contains("unsupported content encoding br"));
 }
+
+#[test]
+fn approval_review_uses_recorded_identity_and_preserves_the_conversation() {
+  let dir = tempfile::tempdir().unwrap();
+  let day = "2026-07-14";
+  let id = "approval";
+  write_request(dir.path(), day, id, 1_784_444_800_000, None, Some("openai"));
+  let conn = open_day_db(&dir.path().join(format!("{day}.db"))).unwrap();
+  let action = json!({
+    "command": "cargo test",
+    "justification": "Run the tests",
+    "environment_id": "omitted",
+    "cwd": "omitted"
+  });
+  let request = json!({
+    "model": "codex-auto-review",
+    "input": [
+      {"role":"assistant","content":[{"type":"output_text","text":"{\"outcome\":\"deny\"}"}]},
+      {"role":"user","content":[
+        {"type":"input_text","text":"Earlier context".repeat(50)},
+        {"type":"input_text","text":">>> APPROVAL REQUEST START\n"},
+        {"type":"input_text","text":"Assess the exact planned action below.\n"},
+        {"type":"input_text","text":"Planned action JSON:\n"},
+        {"type":"input_text","text":action.to_string()},
+        {"type":"input_text","text":">>> APPROVAL REQUEST END\n"},
+        {"type":"input_text","text":"Extra context"}
+      ]}
+    ]
+  });
+  let decision = json!({
+    "outcome":"allow","risk_level":"low","user_authorization":"high","rationale":"Tests requested."
+  });
+  let response = json!({
+    "status":"completed",
+    "output":[{"role":"assistant","type":"message","content":[{"type":"output_text","text":decision.to_string()}]}]
+  });
+  conn
+    .execute(
+      "UPDATE request_downstream SET inbound_req_body = ?1, inbound_resp_body = ?2",
+      params![request.to_string(), response.to_string()],
+    )
+    .unwrap();
+  let summary = || get_request_llm_summary(dir.path(), day, id, None).unwrap().unwrap();
+  // The request body alone must not classify arbitrary traffic as an approval.
+  assert!(summary().approval_review.is_none());
+  conn
+    .execute("UPDATE request_metadata SET model = 'codex-auto-review'", [])
+    .unwrap();
+  let selected = summary();
+  assert_eq!(selected.messages.len(), 3);
+  assert!(selected.messages[1].truncated);
+  assert_eq!(
+    get_request_llm_message(dir.path(), day, id, None, 1)
+      .unwrap()
+      .unwrap()
+      .value,
+    request["input"][1]
+  );
+  assert_eq!(
+    serde_json::to_value(selected).unwrap()["approval_review"],
+    json!({
+      "action":"cargo test","justification":"Run the tests",
+      "outcome":"allow","risk_level":"low","user_authorization":"high","rationale":"Tests requested."
+    })
+  );
+  conn
+    .execute("UPDATE request_downstream SET inbound_resp_body = NULL", [])
+    .unwrap();
+  let pending = summary().approval_review.unwrap();
+  assert_eq!(pending.action.as_deref(), Some("cargo test"));
+  assert!(pending.outcome.is_none());
+  conn
+    .execute("UPDATE request_connection SET endpoint = 'messages'", [])
+    .unwrap();
+  assert!(summary().approval_review.is_none());
+  for missing in [None, Some("")] {
+    conn
+      .execute("UPDATE request_connection SET endpoint = ?1", [missing])
+      .unwrap();
+    assert!(summary().approval_review.is_some());
+  }
+}

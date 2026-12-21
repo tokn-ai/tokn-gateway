@@ -162,11 +162,18 @@ fn collect_images(items: Value, kind: &str, content: &mut CollectedContent) {
 pub(super) fn is_image(part: &Value) -> bool {
   matches!(
     part["type"].as_str(),
-    Some("image" | "image_url" | "input_image" | "output_image" | "image_generation_call")
+    Some("image" | "image_url" | "input_image" | "output_image" | "image_generation_call" | "computer_screenshot")
   )
 }
 
 pub(super) fn image_count(item: &Value) -> Option<usize> {
+  if item["type"] == "computer_call_output" && item["output"]["type"] == "computer_screenshot" {
+    let output = &item["output"];
+    return ["image_url", "file_id"]
+      .iter()
+      .any(|key| output[*key].as_str().is_some_and(|v| !v.trim().is_empty()))
+      .then_some(1);
+  }
   if is_image(item) {
     return Some(1);
   }

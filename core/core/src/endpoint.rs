@@ -54,15 +54,29 @@ const MONITOR_OPERATIONS: &[(&str, &str)] = &[
 ];
 
 pub const TRANSCRIPTION_PATH: &str = "/backend-api/transcribe";
+pub const WEB_PATH: &str = "/backend-api/codex/alpha/search";
+pub const APPROVAL_MODEL: &str = "codex-auto-review";
+
+/// A review uses the ordinary Responses transport. Mentions of approvals in
+/// conversation history or tool definitions do not identify a review.
+pub fn is_approval_request(endpoint: &str, model: &str) -> bool {
+  model == APPROVAL_MODEL && llm_path_hint(endpoint) == Some("responses")
+}
+
+/// Query, open, click and find are actions on the same inbound Web request.
+pub fn is_web_request(value: &str) -> bool {
+  value == "web" || has_exact_path(value, WEB_PATH)
+}
 
 /// Codex sends multipart audio without a model. Only this exact endpoint
 /// can identify it before routing, never a suffix or a query parameter.
 pub fn is_transcription(value: &str) -> bool {
-  if value == "transcription" {
-    return true;
-  }
+  value == "transcription" || has_exact_path(value, TRANSCRIPTION_PATH)
+}
+
+fn has_exact_path(value: &str, path: &str) -> bool {
   let target = value.split(['?', '#']).next().unwrap_or_default();
-  let Some(prefix) = target.strip_suffix(TRANSCRIPTION_PATH) else {
+  let Some(prefix) = target.strip_suffix(path) else {
     return false;
   };
   prefix.is_empty()
@@ -93,10 +107,13 @@ pub fn llm_operation(
   if let Some(operation) = endpoint.and_then(known_operation) {
     return Some(operation);
   }
-  // Transcription is a client operation. An upstream rewrite on its own
+  // These are client operations. An upstream rewrite on its own
   // must not reclassify a different inbound request.
   if endpoint.is_some_and(is_transcription) || inbound_url.is_some_and(is_transcription) {
     return Some("transcription");
+  }
+  if endpoint.is_some_and(is_web_request) || inbound_url.is_some_and(is_web_request) {
+    return Some("web");
   }
   // Image endpoints share the Responses usage shape. A known route tells
   // us the operation, whereas the token counters only identify a format.
@@ -113,7 +130,7 @@ pub fn llm_operation(
 }
 
 /// Retain a suffix shared by inbound and upstream URLs until route identity
-/// is known. Check Codex transcription separately on the inbound path only.
+/// is known. Check Codex transcription and Web on the inbound path only.
 pub fn llm_path_hint(url: &str) -> Option<&'static str> {
   let target = url.split(['?', '#']).next()?;
   let path = match target.split_once("://") {
@@ -252,6 +269,44 @@ pub fn glob_match(pattern: &str, input: &str) -> bool {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn approval_requires_the_review_model_on_responses() {
+    for endpoint in [
+      "responses",
+      "/v1/responses",
+      "https://example.test/backend-api/codex/responses?stream=true",
+    ] {
+      assert!(is_approval_request(endpoint, APPROVAL_MODEL));
+      assert!(!is_approval_request(endpoint, "codex-auto-review-preview"));
+    }
+    for endpoint in ["messages", "responses_compact", "/other?next=/responses", WEB_PATH] {
+      assert!(!is_approval_request(endpoint, APPROVAL_MODEL));
+    }
+  }
+
+  #[test]
+  fn web_uses_only_the_exact_inbound_path_or_safe_label() {
+    for value in [
+      "web",
+      WEB_PATH,
+      "https://example.test/backend-api/codex/alpha/search?q=private#result",
+    ] {
+      assert_eq!(llm_operation(Some(value), None, false, None, None), Some("web"));
+      assert_eq!(llm_operation(None, None, false, Some(value), None), Some("web"));
+      assert_eq!(llm_operation(None, None, true, None, Some(value)), None);
+    }
+    for value in [
+      "/web",
+      "/other/backend-api/codex/alpha/search",
+      "/backend-api/codex/alpha/search/",
+      "/other?q=/backend-api/codex/alpha/search",
+    ] {
+      assert!(!is_web_request(value));
+    }
+    assert_eq!(llm_operation(None, Some("web"), true, None, None), None);
+    assert_eq!(Endpoint::infer_from(WEB_PATH), None);
+  }
 
   #[test]
   fn codex_transcription_requires_the_exact_path_but_no_model_or_usage() {

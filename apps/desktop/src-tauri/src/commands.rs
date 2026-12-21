@@ -91,6 +91,15 @@ pub async fn read_trends_period(end_day: String, days: u16) -> Result<Vec<tokn_v
 }
 
 #[tauri::command]
+pub async fn read_operation_breakdown(day: String, cursor: String) -> Result<tokn_viewer::OperationBreakdown, String> {
+  blocking(move || {
+    let paths = config::load()?.service().persistence().resolve_paths()?;
+    Ok(tokn_viewer::operation_breakdown(&paths, &day, &cursor)?)
+  })
+  .await
+}
+
+#[tauri::command]
 pub async fn read_transcription_activity(day: String) -> Result<tokn_viewer::TranscriptionActivity, String> {
   blocking(move || {
     let dir = config::load()?.service().persistence().resolve_paths()?.requests_dir;

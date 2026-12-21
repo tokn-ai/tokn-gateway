@@ -36,6 +36,7 @@ impl ExtractStage for DefaultExtract {
       initiator,
       header_initiator,
       request_classification,
+      image_input,
       route_mode_hint,
     } = RequestInterpretation::from_json(&ctx.request_endpoint, &headers, &body_json);
 
@@ -57,6 +58,7 @@ impl ExtractStage for DefaultExtract {
       initiator,
       header_initiator,
       request_classification,
+      image_input,
       route_mode_hint,
       headers,
       raw_body,

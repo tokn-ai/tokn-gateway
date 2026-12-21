@@ -2,6 +2,7 @@ pub mod access;
 #[cfg(feature = "lzma")]
 pub mod archive_xz;
 pub mod archive_zstd;
+mod body_read_cache;
 pub mod history_import;
 pub mod indexed_archive;
 pub mod migrate;
@@ -12,6 +13,7 @@ pub mod sessions;
 pub mod usage;
 
 pub use access::{AccessDb, ApiKeyRecord, ApiKeySummaryRecord, NewApiKeyRecord};
+pub use body_read_cache::BodyReadCache;
 pub use requests::{is_valid_request_day, read_request_row, RequestEventHandler, RequestPersistenceOptions};
 pub use sessions::SessionEventHandler;
 

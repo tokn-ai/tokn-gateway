@@ -10,14 +10,32 @@ export type ImageOperation = keyof typeof imageOperations;
 const imageKeys = Object.keys(imageOperations) as ImageOperation[];
 
 export const TRANSCRIPTION_PATH = "/backend-api/transcribe";
+export const WEB_PATH = "/backend-api/codex/alpha/search";
+export const APPROVAL_MODEL = "codex-auto-review";
 
-// A Codex audio upload has no model. Keep the same exact path check as
-// tokn_core::endpoint::is_transcription, including on absolute request URLs.
-export function isTranscription(value: string | null | undefined): boolean {
-  if (!value) return false;
-  if (value === "transcription") return true;
+// Match the gateway's inbound path check without resolving or fetching URLs.
+function inboundPath(value: string | null | undefined) {
+  if (!value) return "";
   const target = value.split(/[?#]/, 1)[0];
-  return target.replace(/^https?:\/\/[^/]+/i, "") === TRANSCRIPTION_PATH;
+  return target.replace(/^https?:\/\/[^/]+/i, "");
+}
+
+export function isTranscription(value: string | null | undefined): boolean {
+  return value === "transcription" || inboundPath(value) === TRANSCRIPTION_PATH;
+}
+
+export function isWebRequest(value: string | null | undefined): boolean {
+  return value === "web" || inboundPath(value) === WEB_PATH;
+}
+
+export function isApprovalRequest(
+  endpoint: string | null | undefined,
+  model: string | null | undefined,
+): boolean {
+  return (
+    model === APPROVAL_MODEL &&
+    /(?:^|\/)responses\/*$/i.test(inboundPath(endpoint))
+  );
 }
 
 export function imageOperationLabel(operation: ImageOperation): string {
@@ -52,6 +70,7 @@ const operations = new Set([
   "responses",
   "responses_compact",
   "transcription",
+  "web",
   ...imageKeys,
 ]);
 

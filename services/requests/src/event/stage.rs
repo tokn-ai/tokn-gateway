@@ -22,6 +22,7 @@ impl From<&Extracted> for ExtractedSummary {
       initiator: e.initiator.clone(),
       header_initiator: e.header_initiator.clone(),
       request_classification: e.request_classification,
+      image_input: e.image_input,
       route_mode_hint: e.route_mode_hint.clone(),
       headers: e.headers.clone(),
       raw_body: e.raw_body.clone(),

@@ -110,6 +110,7 @@ impl<T: Transport, C: Clock, E: Events> Session<T, C, E> {
       StageEvent::Extract(ExtractedSummary {
         agent_id: None,
         request_classification: extracted.request_classification,
+        image_input: extracted.image_input,
         model: extracted.model.clone(),
         stream: extracted.stream,
         session_id: extracted.session_id.clone(),

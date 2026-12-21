@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Mic } from "lucide-react";
 import { formatMilliseconds } from "../../inspect/format";
-import { TRANSCRIPTION_PATH } from "../../lib/llm-endpoint";
 import { api } from "../../lib/tauri";
 import type { StorageSummary } from "../../lib/types";
 import {
@@ -120,7 +119,7 @@ export function TranscriptionSummary({
         )}
       </header>
       {recordings.size ? (
-        <dl>
+        <dl className="trend-measures">
           <div>
             <dt>With text</dt>
             <dd>{totals.with_text.toLocaleString()}</dd>
@@ -141,9 +140,7 @@ export function TranscriptionSummary({
           </div>
           <div>
             <dt>Failed</dt>
-            <dd
-              className={totals.failed ? "transcription-failures" : undefined}
-            >
+            <dd className={totals.failed ? "trend-failures" : undefined}>
               {totals.failed.toLocaleString()}
             </dd>
           </div>
@@ -172,7 +169,7 @@ export function TranscriptionSummary({
           </button>
         </div>
       )}
-      <div className="trend-media-actions">
+      <div className="trend-operation-actions">
         <span>
           {recordings.size > 0 &&
             `${recordings.size} active ${recordings.size === 1 ? "day" : "days"}`}
@@ -201,7 +198,7 @@ export function TranscriptionSummary({
               .filter(Boolean)
               .join(" · "),
           })}
-          onOpen={(day) => onOpenDay(day, { url_path: TRANSCRIPTION_PATH })}
+          onOpen={(day) => onOpenDay(day, { operation: "transcription" })}
         />
       </div>
     </section>

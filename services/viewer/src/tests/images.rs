@@ -246,6 +246,35 @@ fn mixed_messages_keep_text_previews_and_count_images_without_serializing_them()
 }
 
 #[test]
+fn tool_screenshots_are_counted_without_embedding_the_image_in_the_summary() {
+  let screenshot = json!({"type":"computer_call_output","call_id":"capture","output":{
+    "type":"computer_screenshot","image_url":"data:image/png;base64,AAEC"
+  }});
+  let request = json!({"input":[
+    {"type":"computer_call","call_id":"capture","action":{"type":"screenshot"}},
+    screenshot,
+    {"type":"function_call_output","call_id":"read","output":[
+      {"type":"input_image","image_url":"data:image/png;base64,AQID"},
+      {"type":"input_image","file_id":"local-image"}
+    ]},
+    {"type":"computer_call_output","call_id":"empty","output":{"type":"computer_screenshot"}}
+  ]});
+  let dir = capture("responses", request.to_string(), "{}");
+  let summary = summary(&dir);
+  assert_eq!(summary.messages.len(), 4);
+  assert_eq!(summary.messages[0].role, "assistant");
+  assert_eq!(summary.messages[1].role, "tool");
+  assert_eq!(summary.messages[1].image_count, Some(1));
+  assert_eq!(summary.messages[2].image_count, Some(2));
+  assert_eq!(summary.messages[3].image_count, None);
+  let serialized = serde_json::to_string(&summary).unwrap();
+  for private in ["AAEC", "AQID", "local-image"] {
+    assert!(!serialized.contains(private));
+  }
+  assert_eq!(item(&dir, 1), screenshot);
+}
+
+#[test]
 fn large_inputs_use_the_default_capture_budget_but_decoding_remains_bounded() {
   let input = format!(r#"{{"image":"{}"}}"#, "A".repeat(8 * 1024 * 1024));
   let oversized = zstd::stream::encode_all(&b" ".repeat(10 * 1024 * 1024 + 1)[..], 0).unwrap();

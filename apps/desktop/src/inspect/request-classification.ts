@@ -17,8 +17,7 @@ export function readRequestClassification(
     parameters?.request_classification ?? request.request_classification,
   );
   if (
-    (classification?.purpose !== "compaction" &&
-      classification?.purpose !== "image_understanding") ||
+    classification?.purpose !== "compaction" ||
     typeof classification.source !== "string" ||
     !Object.hasOwn(SOURCE_LABELS, classification.source)
   ) {
@@ -28,12 +27,6 @@ export function readRequestClassification(
     purpose: classification.purpose,
     source: classification.source as RequestClassification["source"],
   };
-}
-
-export function classificationLabel(classification: RequestClassification) {
-  return classification.purpose === "image_understanding"
-    ? "Image understanding"
-    : "Compaction";
 }
 
 export function classificationSourceLabel(

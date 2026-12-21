@@ -349,6 +349,20 @@ h3 {
   grid-row: 2;
 }
 
+.image-input-filter {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: var(--font-label);
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.image-input-filter input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
 [hidden] {
   display: none !important;
 }
@@ -388,7 +402,7 @@ h3 {
   color: var(--muted);
 }
 
-.images-filter,
+.operation-filter,
 .errors-filter {
   border-radius: 6px;
   padding: 3px 5px;
@@ -399,17 +413,19 @@ h3 {
   white-space: nowrap;
 }
 
-.images-filter {
+.operation-filter {
   color: var(--muted);
+  cursor: pointer;
+  border-color: var(--border);
 }
 
-.images-filter:hover,
-.images-filter[aria-pressed="true"] {
+.operation-filter:hover,
+.operation-filter[data-active] {
   color: var(--ui-accent-strong);
   background: var(--accent-surface);
 }
 
-.images-filter[aria-pressed="true"] {
+.operation-filter[data-active] {
   border-color: var(--accent);
 }
 
@@ -514,7 +530,8 @@ h3 {
 
 @container activity (max-width: 980px) {
   .timeline-summary,
-  .timeline-summary button {
+  .timeline-summary button,
+  .timeline-summary select {
     font-size: var(--font-caption);
   }
 
@@ -854,10 +871,34 @@ session-detail-view {
 
 .request-row {
   scroll-margin-top: 0;
+  padding: 8px 12px;
+  row-gap: 3px;
+  line-height: 1.35;
+}
+
+.request-protocol {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  grid-column: 1 / -1;
+  color: var(--ui-accent-strong);
+  font-size: var(--font-label);
+  font-weight: 530;
 }
 
 .request-row .row-context {
   grid-column: 1;
+  gap: 5px;
+}
+
+.request-row .row-context > span:first-child:not(:only-child) {
+  flex: none;
+  max-width: 45%;
+}
+
+.request-row .row-context > span[aria-hidden] {
+  flex: none;
+  color: var(--faint);
 }
 
 .request-row:hover,
@@ -935,6 +976,16 @@ session-detail-view {
   font-size: var(--font-label);
 }
 
+.request-title {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+}
+.image-indicator {
+  display: inline-flex;
+  flex: none;
+  color: var(--ui-accent-strong);
+}
 .request-title,
 .session-row-title {
   min-width: 0;
@@ -943,14 +994,15 @@ session-detail-view {
   font-weight: 600;
 }
 
-.request-title,
+.request-title > span:first-child,
 .session-row-title,
+.request-protocol > span,
 .row-context > span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.request-title svg {
+.request-row :not(.image-indicator) > svg {
   vertical-align: -2px;
   margin-right: 5px;
   color: var(--accent);
@@ -1405,6 +1457,9 @@ dd {
 
 .web-search-heading h3 {
   font-size: 1rem;
+  width: max-content;
+  max-width: 100%;
+  font-variant-numeric: tabular-nums;
 }
 
 .web-search-metrics {

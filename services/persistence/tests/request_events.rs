@@ -70,6 +70,7 @@ fn extracted_with_initiator(
     header_initiator: None,
     route_mode_hint: None,
     request_classification: None,
+    image_input: None,
     headers,
     raw_body: Bytes::copy_from_slice(body),
     decoded_body: Bytes::copy_from_slice(body),
@@ -272,7 +273,7 @@ fn happy_path_persists_all_stages() {
   assert_eq!(as_text(&row["model"]).as_deref(), Some("client-model"));
   assert_eq!(
     as_json(&row["params_json"]),
-    Some(serde_json::json!({"initiator": "user", "stream": true, "priority": false}))
+    Some(serde_json::json!({"initiator": "user", "stream": true, "priority": false, "active_image_input": false}))
   );
   assert_eq!(as_text(&row["session_id"]).as_deref(), Some("sess-1"));
   assert_eq!(as_text(&row["account_id"]).as_deref(), Some("acct-1"));
@@ -533,6 +534,7 @@ fn body_recording_can_be_disabled() {
       "initiator": "user",
       "stream": false,
       "priority": true,
+      "active_image_input": false,
       "request_classification": {"purpose": "compaction", "source": "endpoint"}
     }))
   );
@@ -888,7 +890,10 @@ fn extract_omits_initiator_when_unknown() {
   ));
 
   let row = fetch_row(&dir, req);
-  assert_eq!(as_json(&row["params_json"]), Some(serde_json::json!({"stream": true})));
+  assert_eq!(
+    as_json(&row["params_json"]),
+    Some(serde_json::json!({"stream": true, "active_image_input": false}))
+  );
 }
 
 #[test]
@@ -936,6 +941,7 @@ fn extract_merges_params_json_with_existing_keys() {
     Some(serde_json::json!({
       "initiator": "user",
       "stream": false,
+      "active_image_input": false,
       "request_classification": {"purpose": "compaction", "source": "codex_prompt"},
       "temperature": 0.7
     }))

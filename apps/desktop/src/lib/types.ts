@@ -48,6 +48,22 @@ export interface DailyActivity {
 }
 export interface TrendDay extends DailyActivity {
   models: TrendModel[];
+  approval?: OperationActivity | null;
+  web?: OperationActivity | null;
+  operation_cursor?: string;
+}
+export interface OperationBreakdown {
+  accepted: number;
+  rejected: number;
+  queries: number;
+  fetches: number;
+  web_classified: number;
+}
+export interface OperationActivity {
+  requests: number;
+  failed: number;
+  latency_ms: number[];
+  total_tokens?: number | null;
 }
 export interface TrendModel {
   model: string;
@@ -59,10 +75,11 @@ export interface TrendModel {
   total_tokens: number | null;
 }
 export interface ImageActivity {
+  requests: number;
   edits: number;
   generations: number;
   variations: number;
-  understanding: number;
+  inputs: number;
   breakdown_reports: number;
   recovered: number;
   total_tokens: number | null;
@@ -83,7 +100,18 @@ export interface StorageSummary {
   }[];
 }
 
-interface TrafficSummary {
+export interface ImageInputCounts {
+  user: number;
+  tool: number;
+}
+
+export interface ImageIndicators {
+  active_image_input?: boolean | null;
+  image_input?: ImageInputCounts | null;
+  output_image_tokens?: number | null;
+}
+
+interface TrafficSummary extends ImageIndicators {
   request_id: string;
   started_at_ms: number;
   elapsed_ms: number | null;
@@ -94,10 +122,8 @@ interface TrafficSummary {
   account_id: string | null;
   model: string | null;
   compaction?: boolean | null;
-  image_understanding?: boolean | null;
   input_image_tokens?: number | null;
   input_text_tokens?: number | null;
-  output_image_tokens?: number | null;
   output_text_tokens?: number | null;
   priority?: boolean | null;
   received_bytes: number | null;
@@ -218,12 +244,19 @@ export interface RequestClassification {
     | "opencode_prompt";
 }
 
-export interface RequestSummary {
+export interface WebActions {
+  queries: number;
+  fetches: number;
+}
+
+export interface RequestSummary extends ImageIndicators {
   row_id: string;
   day: string;
   request_id: string;
   ts: number;
   endpoint: string | null;
+  protocol?: string;
+  web_actions?: WebActions;
   request_classification: RequestClassification | null;
   status: number | null;
   request_error: string | null;
@@ -294,9 +327,20 @@ export interface LlmToolDefinitionSummary {
   schema_bytes: number;
 }
 
+export interface ApprovalReview {
+  action?: string;
+  justification?: string;
+  outcome?: "allow" | "deny";
+  risk_level?: string;
+  user_authorization?: string;
+  rationale?: string;
+  truncated?: boolean;
+}
+
 export interface LlmRequestContentSummary {
   messages: LlmMessageSummary[];
   image_request?: ImageRequestSummary;
+  approval_review?: ApprovalReview;
   tool_definitions: LlmToolDefinitionSummary[];
   warning: string | null;
 }
@@ -451,13 +495,16 @@ export type LoadState = "idle" | "loading" | "ready" | "error";
 export type DetailTab = "overview" | "tools" | "payloads" | "metadata";
 export type TimezoneMode = "local" | "utc";
 
+export type RequestOperation = "text" | "approval" | "web" | "transcription";
+
 export interface RequestFilters {
   query: string;
   provider_id: string;
   url_path: string;
   status: string;
   errors_only: boolean;
-  images_only: boolean;
+  has_image_input: boolean;
+  operation?: RequestOperation | "images";
 }
 
 export interface TranscriptionResult {
@@ -495,9 +542,12 @@ export type InspectQuery =
       status?: number;
       errors_only?: boolean;
       images_only?: boolean;
+      has_image_input?: boolean;
+      operation?: RequestOperation;
       query?: string;
     }
   | { kind: "latest_requests"; limit?: number; cursor?: string }
+  | { kind: "web_actions"; day: string; request_ids: string[] }
   | ({
       kind:
         | "request"

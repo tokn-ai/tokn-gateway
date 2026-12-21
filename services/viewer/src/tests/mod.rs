@@ -5,6 +5,7 @@ mod image_activity;
 mod images;
 mod legacy;
 mod llm_summary;
+mod operation_breakdown;
 mod recent;
 mod request_list;
 mod sessions;

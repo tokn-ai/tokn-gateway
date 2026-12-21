@@ -1,4 +1,5 @@
 use rusqlite::Connection;
+use std::cell::RefCell;
 use std::fs::File;
 use std::io::BufReader;
 use std::ops::Deref;
@@ -10,6 +11,7 @@ use crate::Result;
 use tokn_persistence::indexed_archive::{IndexedArchiveFormat, IndexedArchiveReader};
 use tokn_persistence::request_archive::indexed::IndexedPackReader;
 use tokn_persistence::request_files::{begin_read, ArchiveFormat, StableFile};
+use tokn_persistence::BodyReadCache;
 
 const READ_BUSY_TIMEOUT: Duration = Duration::from_millis(2_500);
 
@@ -22,7 +24,10 @@ pub(super) fn open_readonly(path: &Path) -> Result<Option<Connection>> {
   Ok(Some(tokn_persistence::open_readonly(path, READ_BUSY_TIMEOUT)?))
 }
 
-pub(super) struct DayConnection(DayStorage);
+pub(super) struct DayConnection {
+  storage: DayStorage,
+  body_cache: Option<RefCell<BodyReadCache>>,
+}
 
 enum DayStorage {
   Sqlite {
@@ -35,14 +40,31 @@ enum DayStorage {
 }
 
 impl DayConnection {
+  fn new(storage: DayStorage) -> Self {
+    Self {
+      storage,
+      body_cache: None,
+    }
+  }
+
   pub(super) fn is_live(&self) -> bool {
-    matches!(&self.0, DayStorage::Sqlite { _snapshot: None, .. })
+    matches!(&self.storage, DayStorage::Sqlite { _snapshot: None, .. })
+  }
+
+  /// Each capture's SELECT pins its own snapshot through body reconstruction.
+  /// Release the day-wide read lock so a long scan lets the writer commit.
+  pub(super) fn prepare_body_scan(&mut self) -> Result<()> {
+    if self.is_live() {
+      self.execute_batch("ROLLBACK")?;
+    }
+    self.body_cache = Some(RefCell::default());
+    Ok(())
   }
 
   fn sqlite(conn: Connection, snapshot: Option<tempfile::TempDir>) -> Result<Self> {
     begin_read(&conn)?;
     let has_body_store = tokn_persistence::requests::bodies::has_body_store(&conn)?;
-    Ok(Self(DayStorage::Sqlite {
+    Ok(Self::new(DayStorage::Sqlite {
       conn,
       has_body_store,
       _snapshot: snapshot,
@@ -50,13 +72,20 @@ impl DayConnection {
   }
 
   pub(super) fn read_body(&self, request_id: &str, slot: u8) -> Result<Option<(Vec<u8>, u8)>> {
-    match &self.0 {
-      DayStorage::Indexed(reader) => Ok(reader.read_body(request_id, slot)?),
+    let cache = self.body_cache.as_ref().map(RefCell::borrow_mut);
+    match &self.storage {
+      DayStorage::Indexed(reader) => Ok(match cache {
+        Some(mut cache) => reader.read_body_cached(request_id, slot, &mut cache)?,
+        None => reader.read_body(request_id, slot)?,
+      }),
       DayStorage::Sqlite {
         conn,
         has_body_store: true,
         ..
-      } => Ok(tokn_persistence::requests::bodies::read(conn, request_id, slot)?),
+      } => Ok(match cache {
+        Some(mut cache) => tokn_persistence::requests::bodies::read_cached(conn, request_id, slot, &mut cache)?,
+        None => tokn_persistence::requests::bodies::read(conn, request_id, slot)?,
+      }),
       DayStorage::Sqlite { .. } => Ok(None),
     }
   }
@@ -65,7 +94,7 @@ impl DayConnection {
 impl Deref for DayConnection {
   type Target = Connection;
   fn deref(&self) -> &Connection {
-    match &self.0 {
+    match &self.storage {
       DayStorage::Sqlite { conn, .. } => conn,
       DayStorage::Indexed(reader) => reader.connection(),
     }
@@ -144,7 +173,7 @@ fn open_indexed_archive(path: &Path, format: IndexedArchiveFormat, timeout: Dura
   let file = StableFile::open(path)?;
   let input = format.open(BufReader::new(file.file().try_clone()?))?;
   let reader = IndexedPackReader::open(input, timeout)?;
-  Ok(DayConnection(DayStorage::Indexed(Box::new(reader))))
+  Ok(DayConnection::new(DayStorage::Indexed(Box::new(reader))))
 }
 
 fn open_archive(path: &Path, format: ArchiveFormat, timeout: Duration) -> Result<DayConnection> {

@@ -1,6 +1,6 @@
 import { LitElement, html, nothing, type PropertyValues } from "lit";
 import { keyed } from "lit/directives/keyed.js";
-import { detailTabs } from "./detail-tabs";
+import { detailTabs, requestProtocol } from "./detail-tabs";
 import { payloadUrl, renderMetadata, renderPayloads } from "./request-sections";
 import "./llm-request-overview";
 import "./transcription-detail";
@@ -22,9 +22,14 @@ import type {
   RequestSummary,
   TimezoneMode,
 } from "./types";
-import { isCodexWebSearchEndpoint } from "./web-search";
-import { icon, type IconName } from "./icons";
-import { requestKind, tokenSummary, type RequestKind } from "./llm-request";
+import { icon, renderImageIndicators, type IconName } from "./icons";
+import {
+  detailImageLabels,
+  requestKind,
+  tokenSummary,
+  type RequestKind,
+} from "./llm-request";
+import type { ImageLabels } from "../lib/image-indicators";
 
 const reason: Record<string, string> = {
   400: "Bad request",
@@ -89,6 +94,15 @@ export class RequestDetailView extends LitElement {
   declare timezone: TimezoneMode;
 
   private response_target?: "inbound_resp" | "outbound_resp";
+  private generation_detail?: RequestDetail;
+
+  // Some hosted image calls only appear in the already decoded response.
+  // Tie the result to this capture, including across retries and tab changes.
+  private recordGeneration = (detail: RequestDetail) => {
+    if (detail !== this.detail || detail === this.generation_detail) return;
+    this.generation_detail = detail;
+    this.requestUpdate();
+  };
 
   createRenderRoot() {
     return this;
@@ -209,21 +223,6 @@ export class RequestDetailView extends LitElement {
     const inbound_status = numberField(request, "inbound_resp_status");
     const outbound_status = numberField(request, "outbound_resp_status");
     const final_status = numberField(request, "status");
-    const request_id =
-      stringField(request, "request_id") ?? this.summary?.request_id;
-    const row_id = this.detail?.row_id;
-    const endpoint =
-      stringField(request, "inbound_req_url") ??
-      stringField(request, "endpoint");
-    const search_detail =
-      this.detail && request_id && row_id && isCodexWebSearchEndpoint(endpoint)
-        ? html`
-            <web-search-detail
-              .request_url=${payloadUrl(this.detail.day, request_id, row_id, "inbound_req_body")}
-              .response_url=${payloadUrl(this.detail.day, request_id, row_id, "inbound_resp_body")}
-            ></web-search-detail>
-          `
-        : nothing;
     return html`
       <section class="flow-grid" aria-label="Request flow">
         <div>
@@ -257,7 +256,6 @@ export class RequestDetailView extends LitElement {
           `,
         )}
       </dl>
-      ${search_detail}
     `;
   }
 
@@ -266,13 +264,25 @@ export class RequestDetailView extends LitElement {
     request_id: string,
     kind: RequestKind,
     failed: boolean,
+    images: ImageLabels,
   ) {
     switch (this.active_tab) {
       case "payloads":
         return renderPayloads(detail, request_id);
       case "metadata":
-        return renderMetadata(detail, this.timezone);
+        return renderMetadata(detail, this.timezone, images);
       default:
+        if (kind === "web") {
+          const { day, row_id } = detail;
+          return keyed(
+            detail,
+            html`<web-search-detail
+              .web_actions=${this.summary?.web_actions}
+              .request_url=${payloadUrl(day, request_id, row_id, "inbound_req_body")}
+              .response_url=${payloadUrl(day, request_id, row_id, "inbound_resp_body")}
+            ></web-search-detail>`,
+          );
+        }
         if (kind === "transcription") {
           const params = new URLSearchParams({
             day: detail.day,
@@ -290,8 +300,9 @@ export class RequestDetailView extends LitElement {
         }
         return kind !== "http"
           ? html` <llm-request-overview
-              .image_operation=${kind === "conversation" ? undefined : kind}
+              .kind=${kind}
               .request_detail=${detail}
+              .on_generation=${this.recordGeneration}
               .tab=${this.active_tab}
               .request_id=${request_id}
             ></llm-request-overview>`
@@ -394,11 +405,10 @@ export class RequestDetailView extends LitElement {
       stringField(request, "inbound_req_method") ??
       this.summary?.inbound_req_method ??
       "REQUEST";
-    const endpoint = displayPath(
-      stringField(request, "inbound_req_url") ??
-        this.summary?.inbound_req_url ??
-        stringField(request, "endpoint"),
-    );
+    const endpoint = stringField(request, "endpoint") ?? this.summary?.endpoint;
+    const inbound_req_url =
+      stringField(request, "inbound_req_url") ?? this.summary?.inbound_req_url;
+    const path = `${method} ${displayPath(inbound_req_url ?? endpoint)}`;
     const error =
       stringField(request, "request_error") ??
       this.summary?.request_error ??
@@ -416,24 +426,34 @@ export class RequestDetailView extends LitElement {
         null,
     });
     const timestamp = numberField(request, "ts") ?? this.summary?.ts;
-    const model = recordedModel(
-      stringField(request, "model") ?? this.summary?.model,
-    );
+    const model =
+      recordedModel(stringField(request, "model")?.trim()) ??
+      recordedModel(this.summary?.model?.trim());
     const provider =
       stringField(request, "provider_id") ?? this.summary?.provider_id;
     const account =
       stringField(request, "account_id") ?? this.summary?.account_id;
-    const route = [provider, account].filter(Boolean).join(" / ");
     const kind = requestKind(request);
+    const images = detailImageLabels(
+      request,
+      kind,
+      this.generation_detail === this.detail,
+    );
     const provider_status =
       numberField(request, "outbound_resp_status") ??
       this.summary?.outbound_resp_status;
     const failed = outcome.tone === "error";
     const provider_failed = provider_status != null && provider_status >= 400;
-    const title =
-      kind === "transcription"
-        ? "Transcription"
-        : model || `${method} ${endpoint}`;
+    const protocol = requestProtocol(kind, {
+      endpoint,
+      inbound_req_url,
+      outbound_req_url: stringField(request, "outbound_req_url"),
+      protocol:
+        this.summary?.protocol ??
+        stringField(jsonRecord(request.usage_json) ?? {}, "kind"),
+      web_actions: this.summary?.web_actions,
+    });
+    const title = model ?? protocol ?? path;
     const failure_title = reason[outcome.label] ?? "Request failed";
     const failure_message =
       error ||
@@ -454,6 +474,7 @@ export class RequestDetailView extends LitElement {
           </button>
           <div class="detail-outcome">
             <h2 title=${title}>${title}</h2>
+            ${renderImageIndicators(images, 18)}
             <span class="status ${outcome.tone}" title=${outcome.title}
               >${outcome.label}</span
             >
@@ -492,8 +513,10 @@ export class RequestDetailView extends LitElement {
             </button>
           </div>
           <div class="exchange-meta">
-            ${route ? html`<strong title=${route}>${route}</strong>` : nothing}
-            ${model || kind === "transcription" ? html`<code title=${`${method} ${endpoint}`}>${method} ${endpoint}</code>` : nothing}
+            ${model && protocol ? html`<strong class="exchange-protocol" title=${protocol}>${protocol}</strong>` : nothing}
+            ${provider ? html`<strong title=${`Provider · ${provider}`}>${provider}</strong>` : nothing}
+            ${account ? html`<strong title=${`Account · ${account}`}>${account}</strong>` : nothing}
+            ${model || protocol ? html`<code title=${path}>${path}</code>` : nothing}
             ${timestamp !== undefined ? html`<time>${formatTimestamp(timestamp, this.timezone)}${this.timezone === "utc" ? " UTC" : ""}</time>` : nothing}
             <span class="exchange-id" title=${request_id}>${request_id}</span>
           </div>
@@ -564,7 +587,7 @@ export class RequestDetailView extends LitElement {
           aria-labelledby="request-tab-${this.active_tab}"
           tabindex="0"
         >
-          ${this.renderTab(this.detail, request_id, kind, failed)}
+          ${this.renderTab(this.detail, request_id, kind, failed, images)}
         </section>
       </section>
     `;

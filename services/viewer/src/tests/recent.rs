@@ -13,7 +13,11 @@ fn recent_model_indicators_read_independent_metadata_without_bodies() {
       r#"
       INSERT INTO request_metadata (request_id, params_json) VALUES
         ('compact', '{"request_classification":{"purpose":"compaction","source":"codex_prompt"},"priority":false}'),
-        ('vision', '{"request_classification":{"purpose":"image_understanding","source":"request_field"}}'),
+        ('vision', '{"active_image_input":true,"request_classification":{"purpose":"image_understanding","source":"request_field"}}'),
+        ('current', '{"active_image_input":true,"image_input":{"user":1,"tool":2}}'),
+        ('stale', '{"active_image_input":false,"image_input":{"user":1,"tool":1}}'),
+        ('legacy', '{"request_classification":{"purpose":"image_understanding","source":"request_field"}}'),
+        ('purpose-only', '{"request_classification":{"purpose":"image_understanding"}}'),
         ('priority', '{"priority":true}'),
         ('unknown', '{"priority":"true","request_classification":{"purpose":"unknown"}}'),
         ('invalid', 'invalid');
@@ -24,13 +28,23 @@ fn recent_model_indicators_read_independent_metadata_without_bodies() {
   let rows = requests_in_window(tmp.path(), MIDNIGHT, MIDNIGHT, &[]).unwrap();
   let flags = |id: &str| {
     let row = rows.iter().find(|r| r.request_id == id).unwrap();
-    (row.compaction, row.image_understanding, row.priority)
+    (row.compaction, row.active_image_input, row.priority)
   };
-  assert_eq!(flags("compact"), (Some(true), None, Some(false)));
-  assert_eq!(flags("vision"), (None, Some(true), None));
-  assert_eq!(flags("priority"), (None, None, Some(true)));
-  assert_eq!(flags("unknown"), (None, None, None));
-  assert_eq!(flags("invalid"), (None, None, None));
+  assert_eq!(flags("compact"), (Some(true), false, Some(false)));
+  assert_eq!(flags("vision"), (None, true, None));
+  assert_eq!(flags("current"), (None, true, None));
+  assert_eq!(flags("priority"), (None, false, Some(true)));
+  for id in ["stale", "legacy", "purpose-only", "unknown", "invalid"] {
+    assert_eq!(flags(id), (None, false, None));
+  }
+  for row in rows {
+    if row.request_id == "current" {
+      let counts = row.image_input.unwrap();
+      assert_eq!((counts.user, counts.tool), (1, 2));
+    } else {
+      assert!(row.image_input.is_none());
+    }
+  }
 }
 
 #[test]
@@ -45,12 +59,15 @@ fn request_window_only_exposes_recognized_llm_operations() {
         ('reject', 946684800000, 'messages', 401),
         ('usage', 946684800000, '/private', 200),
         ('inbound', 946684800000, NULL, 200),
+        ('replayed', 946684800000, 'responses', 200),
         ('outbound', 946684800000, NULL, 200),
         ('custom', 946684800000, '/private/chat/completions?key=secret', 429),
         ('edit', 946684800000, '/private/images/edits', 200),
         ('generate', 946684800000, NULL, 400),
         ('audio', 946684800000, '/backend-api/transcribe', 200),
         ('audio-url', 946684800000, NULL, 200),
+        ('web-url', 946684800000, NULL, 200),
+        ('review', 946684800000, 'responses', 200),
         ('other-audio', 946684800000, '/private/backend-api/transcribe', 200),
         ('unrouted-image', 946684800000, '/private/images/edits', 200),
         ('count', 946684800000, '/private/messages/count_tokens', 200),
@@ -64,14 +81,18 @@ fn request_window_only_exposes_recognized_llm_operations() {
         ('edit', NULL, 'gpt-image-2', '{"kind":"responses","total":36,"input_image_tokens":6}'),
         ('generate', 'test', NULL, NULL),
         ('audio', 'test', 'unknown', NULL),
+        ('review', 'test', 'codex-auto-review', NULL),
         ('other-audio', 'test', 'unknown', NULL),
         ('count', 'test', 'test', '{"kind":"unknown","input":8}'),
         ('no-route', NULL, ' ', NULL),
         ('model-only', NULL, 'test', NULL);
+      INSERT INTO request_metadata (request_id, model, params_json, usage_json) VALUES
+        ('replayed', 'test', '{"active_image_input":false}', '{"input_image_tokens":6}');
       INSERT INTO request_downstream (request_id, inbound_req_url) VALUES
         ('inbound', '/private/V1/RESPONSES/?key=secret'),
         ('generate', '/private/images/generations?key=secret'),
         ('audio-url', 'https://example.test/backend-api/transcribe?key=secret'),
+        ('web-url', 'https://example.test/backend-api/codex/alpha/search?key=secret'),
         ('count', '/private/messages/count_tokens?path=/messages'),
         ('no-route', '/private/messages');
       INSERT INTO request_upstream (request_id, outbound_req_url) VALUES
@@ -88,15 +109,21 @@ fn request_window_only_exposes_recognized_llm_operations() {
   assert_eq!(row("usage").endpoint.as_deref(), Some("chat_completions"));
   assert_eq!(row("usage").input_tokens, Some(23));
   assert_eq!(row("inbound").endpoint.as_deref(), Some("responses"));
-  assert_eq!(row("inbound").image_understanding, Some(true));
+  assert!(!row("inbound").active_image_input);
+  assert_eq!(row("inbound").input_image_tokens, Some(6));
+  assert!(!row("replayed").active_image_input);
+  assert_eq!(row("replayed").input_image_tokens, Some(6));
   assert_eq!(row("outbound").endpoint.as_deref(), Some("responses_compact"));
   assert_eq!(row("custom").endpoint.as_deref(), Some("chat_completions"));
   assert_eq!(row("edit").endpoint.as_deref(), Some("images_edits"));
   assert_eq!(row("edit").total_tokens, Some(36));
   assert_eq!(row("edit").input_image_tokens, Some(6));
-  assert_eq!(row("edit").image_understanding, None);
+  assert!(row("edit").active_image_input);
   assert_eq!(row("generate").endpoint.as_deref(), Some("images_generations"));
   assert!(row("generate").failed);
+  assert_eq!(row("web-url").endpoint.as_deref(), Some("web"));
+  assert_eq!(row("review").endpoint.as_deref(), Some("responses"));
+  assert_eq!(row("review").model.as_deref(), Some("codex-auto-review"));
   for id in ["audio", "audio-url"] {
     assert_eq!(row(id).endpoint.as_deref(), Some("transcription"));
     assert_eq!(row(id).total_tokens, None);

@@ -8,9 +8,11 @@ use super::schema::read_schema_version;
 use crate::{Result, UsageSummary, UsageSummaryError};
 
 mod images;
+mod operations;
 mod period;
 pub use images::{trends_model_usage, ImageActivity};
-pub use period::{trends_period, TrendDay, TrendModel};
+pub use operations::{operation_breakdown, OperationBreakdown};
+pub use period::{trends_period, OperationActivity, TrendDay, TrendModel};
 
 /// Report recorded usage without creating or migrating the selected database.
 pub fn usage_summary(
@@ -252,8 +254,19 @@ fn select_json_request_usage(conn: &Connection, session_id: &str) -> Result<Vec<
   rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
 }
 
-fn json_total_sum() -> String {
-  "SUM(CASE
+// Keep per-request operation totals and aggregate model totals in sync.
+fn total_tokens(schema_version: u32) -> String {
+  if schema_version == 0 {
+    return "NULL".to_owned();
+  }
+  if schema_version < USAGE_JSON_SCHEMA_VERSION {
+    let (input, output, _, _) = legacy_columns(schema_version);
+    return format!(
+      "CASE WHEN {input} IS NOT NULL OR {output} IS NOT NULL
+       THEN MAX(COALESCE({input}, 0), 0) + MAX(COALESCE({output}, 0), 0) END"
+    );
+  }
+  "CASE
      WHEN json_valid(usage_json) AND json_type(usage_json, '$.total') IN ('integer', 'real')
      THEN MAX(CAST(json_extract(usage_json, '$.total') AS INTEGER), 0)
      WHEN json_valid(usage_json)
@@ -270,7 +283,7 @@ fn json_total_sum() -> String {
          THEN MAX(CAST(json_extract(usage_json, '$.output') AS INTEGER), 0)
          ELSE 0
        END
-   END)"
+   END"
     .to_string()
 }
 
@@ -298,7 +311,7 @@ fn token_sums(schema_version: u32) -> String {
     return [
       json_token_sum("$.input"),
       json_token_sum("$.output"),
-      json_total_sum(),
+      format!("SUM({})", total_tokens(schema_version)),
       json_token_sum("$.cache_read"),
     ]
     .join(", ");
@@ -310,11 +323,9 @@ fn token_sums(schema_version: u32) -> String {
   format!(
     "SUM(MAX({input_column}, 0)),
        SUM(MAX({output_column}, 0)),
-       SUM(CASE
-         WHEN {input_column} IS NOT NULL OR {output_column} IS NOT NULL
-         THEN MAX(COALESCE({input_column}, 0), 0) + MAX(COALESCE({output_column}, 0), 0)
-       END),
-       SUM(MAX({cache_read_column}, 0))"
+       SUM({}),
+       SUM(MAX({cache_read_column}, 0))",
+    total_tokens(schema_version)
   )
 }
 

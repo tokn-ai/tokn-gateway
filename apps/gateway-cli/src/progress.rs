@@ -1095,6 +1095,7 @@ mod tests {
     RequestEventPayload::Stage(StageEvent::Extract(ExtractedSummary {
       agent_id: None,
       request_classification: classification,
+      image_input: None,
       model: "gpt-test".into(),
       stream: false,
       session_id: None,

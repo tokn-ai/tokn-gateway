@@ -3,7 +3,7 @@
 use super::{add, open_readonly, DailyActivity, Result, TrendDay, TrendModel, UsageSummary};
 use crate::{
   days::DayFile,
-  requests::{image_operation, saved_image_usage},
+  requests::{has_image_input, image_operation, saved_image_usage},
   DbPaths, ImageUsage,
 };
 use rusqlite::Connection;
@@ -15,10 +15,13 @@ use tokn_persistence::requests::day_key;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
 pub struct ImageActivity {
+  /// The union of requests with current image inputs and image operations.
+  /// For example, an edit belongs to both groups but contributes tokens once.
+  pub requests: u64,
+  pub inputs: u64,
   pub edits: u64,
   pub generations: u64,
   pub variations: u64,
-  pub understanding: u64,
   pub breakdown_reports: u64,
   pub recovered: u64,
   pub total_tokens: Option<u64>,
@@ -30,7 +33,8 @@ pub struct ImageActivity {
 
 pub(super) struct Report {
   id: Option<String>,
-  operation: &'static str,
+  has_input: bool,
+  operation: Option<&'static str>,
   model: String,
   provider: Option<String>,
   account: Option<String>,
@@ -53,8 +57,8 @@ pub(super) fn read(conn: &Connection, start: i64, end: i64) -> Result<Reports> {
   let mut stmt = conn.prepare_cached(
     "SELECT ts, request_id, endpoint, params_json, usage_json, model, account_id, provider_id, status
      FROM requests WHERE ts >= ?1 AND ts < ?2
-       AND (endpoint LIKE '%images%' OR params_json LIKE '%image_understanding%'
-            OR usage_json LIKE '%image_tokens%' OR usage_json LIKE '%images_%')",
+       AND (endpoint LIKE '%images%' OR usage_json LIKE '%output_image_tokens%' OR usage_json LIKE '%images_%'
+            OR CASE WHEN json_valid(params_json) THEN json_type(params_json, '$.active_image_input') END = 'true')",
   )?;
   let mut rows = stmt.query([start, end])?;
   let mut reports = Reports::new();
@@ -69,15 +73,18 @@ pub(super) fn read(conn: &Connection, start: i64, end: i64) -> Result<Reports> {
     let normalized = json(4);
     let routed = [text(5), text(7)].into_iter().flatten().any(|s| !s.trim().is_empty());
     let label = llm_operation(text(2), normalized["kind"].as_str(), routed, None, None);
-    let Some((operation, direct)) = image_operation(label, &params, &normalized) else {
+    let has_input = has_image_input(label, &params);
+    let operation = image_operation(label, &params, &normalized);
+    if !has_input && operation.is_none() {
       continue;
-    };
+    }
     // Never discard a valid aggregate and add it again if another field is malformed.
-    let Ok(usage) = serde_json::from_value::<Option<ImageUsage>>(normalized) else {
-      continue;
+    let (usage, valid) = match serde_json::from_value::<Option<ImageUsage>>(normalized) {
+      Ok(usage) => (usage.unwrap_or_default(), true),
+      Err(_) => (ImageUsage::default(), false),
     };
-    let usage = usage.unwrap_or_default();
-    let recover = direct
+    let recover = valid
+      && matches!(operation, Some((_, true)))
       && [
         usage.input_tokens,
         usage.output_tokens,
@@ -93,7 +100,8 @@ pub(super) fn read(conn: &Connection, start: i64, end: i64) -> Result<Reports> {
     let day = day_key(row.get::<_, i64>(0)?.div_euclid(1_000));
     reports.entry(day).or_default().push(Report {
       id: text(1).filter(|id| recover && !id.is_empty()).map(str::to_owned),
-      operation,
+      has_input,
+      operation: operation.map(|(name, _)| name),
       model: row.get(5)?,
       account: row.get(6)?,
       provider: row.get(7)?,
@@ -152,7 +160,7 @@ fn visit(reports: Reports, dir: Option<&Path>, mut record: impl FnMut(&str, Repo
       let saved = file
         .as_ref()
         .zip(row.id.as_deref())
-        .and_then(|(file, id)| saved_image_usage(file, &mut archive, id, row.operation));
+        .and_then(|(file, id)| saved_image_usage(file, &mut archive, id, row.operation?));
       let recovered = saved.and_then(|saved| reconcile(&mut row.usage, saved));
       record(&day, row, recovered);
     }
@@ -176,11 +184,13 @@ pub(super) fn apply_day(day: &mut TrendDay, reports: Reports, dir: &Path) {
 
 fn record(daily: &mut DailyActivity, models: &mut [TrendModel], row: Report, recovered: Option<Recovered>) {
   let images = daily.image_usage.get_or_insert_default();
+  images.requests += 1;
+  images.inputs += u64::from(row.has_input);
   match row.operation {
-    "images_edits" => images.edits += 1,
-    "images_generations" => images.generations += 1,
-    "images_variations" => images.variations += 1,
-    _ => images.understanding += 1,
+    Some("images_edits") => images.edits += 1,
+    Some("images_generations") => images.generations += 1,
+    Some("images_variations") => images.variations += 1,
+    _ => {}
   }
   if let Some(total) = row.usage.total_tokens {
     add(&mut images.total_tokens, Some(total));

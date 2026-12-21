@@ -7,6 +7,7 @@ import { useResource } from "../lib/useResource";
 import { RequestHistory } from "./overview/RequestHistory";
 import { ImageSummary } from "./overview/ImageSummary";
 import { ModelUsage } from "./overview/ModelUsage";
+import { OperationSummaries } from "./overview/OperationSummaries";
 import { calendarStart } from "./overview/investigation-calendar";
 import { TranscriptionSummary } from "./overview/TranscriptionSummary";
 import {
@@ -178,7 +179,7 @@ function Report({
         error={error}
         retry={retry}
       />
-      <div className="trend-media">
+      <div className="trend-operations">
         <ImageSummary
           rows={calendar_rows}
           today={today}
@@ -194,6 +195,14 @@ function Report({
           period={investigation}
           storage={storage.data}
           storage_error={storage.error}
+          onOpenDay={onOpenDay}
+        />
+        <OperationSummaries
+          active={active}
+          rows={rows}
+          calendar_only={calendar_only}
+          status={status}
+          period={investigation}
           onOpenDay={onOpenDay}
         />
       </div>

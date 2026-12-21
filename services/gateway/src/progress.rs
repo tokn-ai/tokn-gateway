@@ -1,6 +1,7 @@
 //! Read-only, process-local request telemetry from the private worker socket.
 
 use serde::{Deserialize, Serialize};
+use tokn_core::request_classification::ImageInputCounts;
 
 #[cfg(all(unix, feature = "runtime"))]
 mod tracker;
@@ -39,8 +40,10 @@ pub struct RequestProgress {
   pub model: Option<String>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub compaction: Option<bool>,
+  #[serde(default, alias = "image_understanding", skip_serializing_if = "Option::is_none")]
+  pub active_image_input: Option<bool>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
-  pub image_understanding: Option<bool>,
+  pub image_input: Option<ImageInputCounts>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub priority: Option<bool>,
   pub provider_id: Option<String>,

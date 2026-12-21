@@ -362,19 +362,12 @@ impl UsageEventHandler {
     pending.model = Some(summary.model.to_string());
     pending.session_id = summary.session_id.as_deref().map(str::to_string);
     pending.project_id = summary.project_id.as_deref().map(str::to_string);
-    if let Some(initiator) = summary.initiator.as_deref() {
-      pending
-        .params_json
-        .insert("initiator".to_string(), Value::String(initiator.to_string()));
-    }
-    pending
-      .params_json
-      .insert("stream".to_string(), Value::Bool(summary.stream));
-    if let Some(classification) = summary.request_classification {
-      pending
-        .params_json
-        .insert("request_classification".to_string(), serde_json::json!(classification));
-    }
+    pending.params_json.extend(crate::requests::stages::extracted_params(
+      summary.initiator.as_deref(),
+      summary.stream,
+      summary.request_classification,
+      summary.image_input,
+    ));
   }
 
   fn on_resolve(&mut self, request_id: &str, attempt: u32, summary: &ResolvedSummary) {
@@ -858,7 +851,7 @@ mod tests {
     assert_eq!(row.6, "client-model");
     assert_eq!(
       parse_json(row.7.as_deref()),
-      Some(json!({"initiator": "user", "stream": true}))
+      Some(json!({"initiator": "user", "stream": true, "active_image_input": false}))
     );
     assert_eq!(
       parse_json(row.8.as_deref()),
@@ -1253,6 +1246,91 @@ mod tests {
   }
 
   #[test]
+  fn history_and_usage_record_active_image_input_even_without_bodies() -> anyhow::Result<()> {
+    use crate::requests::{day_key, RequestEventHandler};
+    use tokn_core::request_classification::{classify_request, current_image_input};
+    use tokn_core::usage::UsageDetails;
+
+    let dir = tempfile::tempdir()?;
+    let usage_path = dir.path().join("usage.db");
+    let mut history = RequestEventHandler::new(dir.path().to_path_buf())?;
+    let mut usage = UsageEventHandler::new(usage_path.clone())?;
+    let ts = 1_700_000_000_000;
+    let endpoint = RequestEndpoint::Known(Endpoint::Responses);
+    let image = json!({"role":"user","content":[{"type":"input_image","file_id":"file"}]});
+    let tool = json!({"type":"function_call_output", "output":image["content"]});
+    let text = json!({"role":"user","content":"continue"});
+    for (id, body) in [
+      ("attachment", json!({"input":[image]})),
+      (
+        "tool",
+        json!({"input":[image, tool, tool, {"role":"developer","content":"note"}]}),
+      ),
+      ("follow-up", json!({"input":[image, text]})),
+    ] {
+      let StageEvent::Extract(mut summary) = extract_summary() else {
+        unreachable!()
+      };
+      summary.request_classification = classify_request(&endpoint, &body);
+      summary.image_input = current_image_input(&endpoint, &body);
+      let tokens = Usage {
+        details: UsageDetails {
+          input_image_tokens: Some(17),
+          ..Default::default()
+        },
+        ..Default::default()
+      };
+      for event in [
+        request_stage(
+          id,
+          0,
+          ts,
+          StageEvent::Started {
+            request_endpoint: endpoint.clone(),
+          },
+        ),
+        request_stage(id, 0, ts, StageEvent::Extract(summary)),
+        request_record(id, 0, ts, RecordEvent::Usage(tokens)),
+        request_stage(
+          id,
+          0,
+          ts,
+          StageEvent::Completed {
+            success: true,
+            attempts: 1,
+          },
+        ),
+      ] {
+        history.handle(&event);
+        usage.handle(&event);
+      }
+    }
+    let db = Connection::open(dir.path().join(format!("{}.db", day_key(ts))))?;
+    db.execute("ATTACH ?1 AS usage", [usage_path.to_str().unwrap()])?;
+    for (id, expected) in [
+      ("attachment", Some(json!({"user":1,"tool":0}))),
+      ("tool", Some(json!({"user":0,"tool":2}))),
+      ("follow-up", None),
+    ] {
+      let (history_params, usage_params, history_tokens, usage_tokens): (String, String, i64, i64) = db.query_row(
+        "SELECT m.params_json, u.params_json,
+                json_extract(m.usage_json,'$.input_image_tokens'), json_extract(u.usage_json,'$.input_image_tokens')
+         FROM request_metadata AS m JOIN usage.requests AS u USING (request_id) WHERE request_id = ?1",
+        [id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+      )?;
+      assert_eq!((history_tokens, usage_tokens), (17, 17));
+      for params in [history_params, usage_params] {
+        let value: Value = serde_json::from_str(&params)?;
+        assert_eq!(value["active_image_input"], expected.is_some());
+        assert_eq!(value.get("image_input"), expected.as_ref());
+        assert!(value.get("request_classification").is_none());
+      }
+    }
+    Ok(())
+  }
+
+  #[test]
   fn usage_preserves_request_classification_for_each_attempt() {
     use tokn_core::request_classification::{RequestClassification, RequestClassificationSource, RequestPurpose};
 
@@ -1312,6 +1390,7 @@ mod tests {
         Some(json!({
           "initiator": "user",
           "stream": true,
+          "active_image_input": false,
           "request_classification": {"purpose": "compaction", "source": source}
         }))
       );
@@ -1331,6 +1410,7 @@ mod tests {
       header_initiator: None,
       route_mode_hint: None,
       request_classification: None,
+      image_input: None,
       headers,
       raw_body: Bytes::new(),
       decoded_body: Bytes::new(),
@@ -1413,6 +1493,9 @@ mod tests {
         |row| row.get(0),
       )
       .unwrap();
-    assert_eq!(parse_json(params_json.as_deref()), Some(json!({"stream": true})));
+    assert_eq!(
+      parse_json(params_json.as_deref()),
+      Some(json!({"stream": true, "active_image_input": false}))
+    );
   }
 }
