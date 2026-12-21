@@ -7,14 +7,12 @@ import {
   requestPath,
 } from "./format";
 import type { RequestSummary, TimezoneMode } from "./types";
-import {
-  classificationLabel,
-  classificationSourceLabel,
-} from "./request-classification";
+import { classificationSourceLabel } from "./request-classification";
 import { imageOperation } from "../lib/llm-endpoint";
+import { imageLabels } from "../lib/image-indicators";
 import { requestIdentity, requestProtocol } from "./detail-tabs";
 import { requestKind } from "./llm-request";
-import { icon } from "./icons";
+import { icon, renderImageIndicators } from "./icons";
 import { webActionSummary } from "./web-search";
 
 export class RequestList extends LitElement {
@@ -62,17 +60,25 @@ export class RequestList extends LitElement {
           const model = recordedModel(request.model?.trim());
           const protocol = requestProtocol(kind, request);
           const image = imageOperation(kind);
-          const symbol = requestIdentity(kind)?.icon ?? (image && "image");
-          const classification = request.request_classification;
+          const symbol = requestIdentity(kind)?.icon;
+          const classification =
+            request.request_classification?.purpose === "compaction"
+              ? request.request_classification
+              : undefined;
           // Compact already names the purpose. Keep a separate badge for
           // compaction detected on ordinary Messages or Responses requests.
-          const compact =
-            protocol === "Compact" && classification?.purpose === "compaction";
+          const compact = protocol === "Compact";
           const badge = compact ? undefined : classification;
+          const images = imageLabels(request, {
+            operation: image,
+            compaction: compact || !!classification,
+          });
           const endpoint = protocol ?? route;
           const endpoint_title = [
             protocol,
-            compact && classificationSourceLabel(classification.source),
+            compact &&
+              classification &&
+              classificationSourceLabel(classification.source),
             webActionSummary(request.web_actions),
             route,
           ]
@@ -91,9 +97,12 @@ export class RequestList extends LitElement {
                 aria-current=${selected ? "true" : "false"}
                 @click=${() => this.selectRequest(request)}
               >
-                <span class="request-title" title=${model ?? endpoint_title}
-                  >${model ?? endpoint_label}</span
-                >
+                <span class="request-title">
+                  <span title=${model ?? endpoint_title}
+                    >${model ?? endpoint_label}</span
+                  >
+                  ${renderImageIndicators(images)}
+                </span>
                 <time
                   class="row-time"
                   datetime=${new Date(request.ts).toISOString()}
@@ -117,7 +126,7 @@ export class RequestList extends LitElement {
                             ? html`<span
                                 class="request-classification-badge"
                                 title=${classificationSourceLabel(badge.source)}
-                                >${classificationLabel(badge)}</span
+                                >Compaction</span
                               >`
                             : nothing
                         }

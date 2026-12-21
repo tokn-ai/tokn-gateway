@@ -23,6 +23,6 @@ pub use types::{
 };
 pub use url_paths::list_request_url_paths;
 
-pub(crate) use images::image_operation;
+pub(crate) use images::{has_image_input, image_operation};
 pub(crate) use list::list_day_requests_best_effort;
 pub(crate) use llm_summary::{operation_store, saved_image_usage, saved_operation, transcription_text, SavedOperation};

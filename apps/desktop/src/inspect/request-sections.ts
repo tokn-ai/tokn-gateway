@@ -16,9 +16,9 @@ import {
   type LlmUsage,
 } from "./llm-request";
 import { imageOperation, imageOperationLabel } from "../lib/llm-endpoint";
+import type { ImageLabels } from "../lib/image-indicators";
 import { requestIdentity } from "./detail-tabs";
 import {
-  classificationLabel,
   classificationSourceLabel,
   readRequestClassification,
 } from "./request-classification";
@@ -130,6 +130,7 @@ function renderUsage(usage: LlmUsage) {
 export function renderMetadata(
   { request, day }: RequestDetail,
   timezone: TimezoneMode,
+  images: ImageLabels,
 ) {
   const overview = buildLlmRequestOverview(request);
   const kind = requestKind(request);
@@ -167,9 +168,16 @@ export function renderMetadata(
   }
   if (classification)
     fields.push(
-      ["Purpose", classificationLabel(classification)],
+      ["Purpose", "Compaction"],
       ["Detection source", classificationSourceLabel(classification.source)],
     );
+  if (images.input)
+    fields.push([
+      "Image input",
+      images.input === "Image input" ? "Present" : images.input,
+    ]);
+  if (images.generation && !imageOperation(kind))
+    fields.push(["Output", images.generation]);
   return html` <div class="request-metadata">
     <section aria-label="Request details">
       <header class="section-heading">

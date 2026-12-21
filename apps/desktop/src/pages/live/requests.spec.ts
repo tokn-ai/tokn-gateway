@@ -12,7 +12,7 @@ import {
   isTranscription,
 } from "../../lib/llm-endpoint";
 import {
-  liveImageLabel,
+  liveImageLabels,
   liveModelLabels,
   modelIndicators,
   requestFeed,
@@ -124,22 +124,34 @@ assert.equal(feed.median, 715);
 assert.equal(feed.tokens, 349);
 const vision = requestFeed(
   snapshot,
-  [{ ...stored, image_understanding: true }],
+  [{ ...stored, active_image_input: true, image_input: { user: 1, tool: 2 } }],
   now,
 );
-assert.equal(liveImageLabel(vision.rows[0]), "Image understanding");
-assert.equal(
-  liveImageLabel({
+assert.equal(liveModelLabels(vision.rows[0]).subtitle, "messages");
+assert.deepEqual(liveImageLabels(vision.rows[0]), {
+  input: "1 image from user · 2 images from tool results",
+});
+assert.deepEqual(
+  liveImageLabels({
     ...vision.rows[0],
-    image_understanding: false,
+    active_image_input: false,
     input_image_tokens: 5,
   }),
-  undefined,
+  {},
 );
-assert.equal(requestView(vision, "all", "understanding").rows.length, 1);
-assert.equal(
-  liveImageLabel({ ...vision.rows[0], endpoint: "images_edits" }),
-  "Image edit",
+assert.equal(requestView(vision, "all", "tool results").rows.length, 1);
+assert.equal(requestView(vision, "all", "image input").rows.length, 1);
+assert.deepEqual(
+  liveImageLabels({ ...vision.rows[0], image_input: undefined }),
+  { input: "Image input" },
+);
+assert.deepEqual(
+  liveImageLabels({
+    ...vision.rows[0],
+    compaction: true,
+    output_image_tokens: 3,
+  }),
+  {},
 );
 const late_usage = requestFeed(
   {
@@ -157,16 +169,21 @@ const late_usage = requestFeed(
   [{ ...stored, endpoint: "images_generations", total_tokens: 130 }],
   now,
 );
-assert.equal(liveImageLabel(late_usage.rows[0]), "Image generation");
+assert.deepEqual(liveImageLabels(late_usage.rows[0]), {
+  generation: "Image generation",
+});
 assert.equal(late_usage.tokens, 130);
 assert.equal(late_usage.token_reports, 1);
-assert.equal(
-  liveImageLabel({ ...vision.rows[0], output_image_tokens: 18 }),
-  "Image generation",
+assert.deepEqual(
+  liveImageLabels({ ...vision.rows[0], output_image_tokens: 18 }),
+  {
+    input: "1 image from user · 2 images from tool results",
+    generation: "Image generation",
+  },
 );
 assert.equal(
-  liveImageLabel({ ...vision.rows[0], output_image_tokens: 0 }),
-  "Image understanding",
+  liveImageLabels({ ...vision.rows[0], output_image_tokens: 0 }).generation,
+  undefined,
 );
 assert.equal(feed.errors, 1);
 assert.deepEqual(requestView(feed, "errors", "429").rows, [feed.rows[1]]);
@@ -391,6 +408,24 @@ for (const endpoint of [
 }
 
 const approval = { ...base, model: "codex-auto-review", endpoint: "responses" };
+const with_image = requestFeed(
+  {
+    ...snapshot,
+    requests: [
+      {
+        ...approval,
+        active_image_input: true,
+        image_input: { user: 0, tool: 1 },
+      },
+    ],
+  },
+  [],
+  now,
+).rows[0];
+assert.equal(liveModelLabels(with_image).title, "Approval");
+assert.deepEqual(liveImageLabels(with_image), {
+  input: "1 image from tool results",
+});
 const web = {
   ...base,
   request_id: "search",
@@ -542,7 +577,13 @@ for (const [path, endpoint, label] of [
   const request = { ...base, model: "gpt-image-2", endpoint };
   const feed = requestFeed({ ...snapshot, requests: [request] }, [], now);
   assert.equal(feed.active, 1);
-  assert.equal(liveImageLabel(feed.rows[0]), label);
+  assert.equal(liveModelLabels(feed.rows[0]).subtitle, label);
+  const images = liveImageLabels(feed.rows[0]);
+  assert.equal(images.generation, "Image generation");
+  assert.equal(
+    images.input,
+    endpoint === "images_generations" ? undefined : "Image input",
+  );
   assert.equal(requestView(feed, "active", label).rows.length, 1);
   const history = requestFeed(null, [{ ...error, endpoint }], now);
   assert.equal(history.errors, 1);

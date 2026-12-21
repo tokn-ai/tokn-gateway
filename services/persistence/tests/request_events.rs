@@ -70,6 +70,7 @@ fn extracted_with_initiator(
     header_initiator: None,
     route_mode_hint: None,
     request_classification: None,
+    image_input: None,
     headers,
     raw_body: Bytes::copy_from_slice(body),
     decoded_body: Bytes::copy_from_slice(body),

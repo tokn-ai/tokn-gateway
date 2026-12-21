@@ -1,10 +1,12 @@
 import {
   buildLlmRequestOverview,
   cacheReadPercent,
-  conversationImageLabel,
+  detailImageLabels,
+  hasGenerationOutput,
   readUsage,
   isLlmRequest,
   messageHeading,
+  messageRole,
   requestKind,
   tokenSummary,
 } from "./llm-request.js";
@@ -179,17 +181,17 @@ const vision = {
 };
 assertEqual(
   readRequestClassification(vision),
-  vision.params_json.request_classification,
-  "image purpose from metadata",
-);
-assertEqual(
-  conversationImageLabel(vision, []),
-  "Image understanding",
-  "image input metadata",
-);
-assertEqual(
-  conversationImageLabel(request, []),
   undefined,
+  "legacy image purposes can refer to historical images",
+);
+assertEqual(
+  detailImageLabels(vision, "conversation"),
+  {},
+  "a legacy purpose alone cannot identify current input",
+);
+assertEqual(
+  detailImageLabels(request, "conversation"),
+  {},
   "ordinary conversation",
 );
 assertEqual(
@@ -203,9 +205,9 @@ assertEqual(
   "explicit zero preserved",
 );
 assertEqual(
-  conversationImageLabel({ usage_json: { input_image_tokens: 3 } }, []),
-  "Image understanding",
-  "reported image inputs",
+  detailImageLabels({ usage_json: { input_image_tokens: 3 } }, "conversation"),
+  {},
+  "input tokens can include prior turns",
 );
 const prior_image = {
   index: 0,
@@ -224,28 +226,86 @@ const follow_up = {
   usage_json: { input_image_tokens: 3 },
 };
 assertEqual(
-  conversationImageLabel(request, [prior_image]),
-  "Image understanding",
-  "older recordings keep the message preview fallback",
+  hasGenerationOutput([
+    prior_image,
+    { ...prior_image, kind: "image_generation_call" },
+  ]),
+  false,
+  "previous images and hosted calls cannot trigger generation",
 );
 assertEqual(
-  conversationImageLabel(follow_up, [prior_image]),
-  undefined,
-  "replayed messages and usage cannot relabel a new text request",
+  hasGenerationOutput([
+    { ...prior_image, kind: "image_generation_call", phase: "output" },
+  ]),
+  true,
+  "a hosted call in this response indicates image generation",
 );
 assertEqual(
-  conversationImageLabel({ params_json: { active_image_input: true } }, []),
-  "Image understanding",
+  detailImageLabels(follow_up, "conversation"),
+  {},
+  "replayed usage cannot relabel a new text request",
+);
+assertEqual(
+  detailImageLabels(
+    { params_json: { active_image_input: true } },
+    "conversation",
+  ),
+  { input: "Image input" },
   "an active image is visible even when the body is unavailable",
 );
 assertEqual(
-  conversationImageLabel(
-    { ...follow_up, usage_json: { output_image_tokens: 5 } },
-    [prior_image],
+  detailImageLabels(
+    {
+      params_json: JSON.stringify({
+        active_image_input: true,
+        image_input: { user: 0, tool: 2 },
+      }),
+      usage_json: { output_image_tokens: 5 },
+    },
+    "conversation",
   ),
-  "Image generation",
-  "generation still takes precedence over input classification",
+  { input: "2 images from tool results", generation: "Image generation" },
+  "input and generation can coexist on a conversation",
 );
+assertEqual(
+  detailImageLabels(
+    {
+      params_json: {
+        active_image_input: true,
+        image_input: { user: 1, tool: 0 },
+      },
+    },
+    "approval",
+  ),
+  { input: "1 image from user" },
+  "approval reviews preserve input counts",
+);
+assertEqual(
+  detailImageLabels({}, "images_edits"),
+  { input: "Image input", generation: "Image generation" },
+  "edits use both indicators even without usage",
+);
+assertEqual(
+  detailImageLabels(request, "conversation", true),
+  { generation: "Image generation" },
+  "a recorded call supplies the indicator without output token usage",
+);
+for (const image_input of [
+  null,
+  {},
+  { user: 1, tool: -1 },
+  { user: 0, tool: 0 },
+  { user: "2", tool: 0 },
+]) {
+  assertEqual(
+    detailImageLabels(
+      { params_json: { active_image_input: true, image_input } },
+      "conversation",
+    ),
+    { input: "Image input" },
+    "missing or invalid counts retain the generic input icon",
+  );
+}
 
 assertEqual(
   isLlmRequest(request),
@@ -399,6 +459,21 @@ assertEqual(
   messageHeading({ ...call, role: "tool", kind: "function_call_output" }),
   { title: "Tool result · read_file", meta: "Input · …23456789" },
   "the result shares the call identifier",
+);
+assertEqual(
+  messageHeading({
+    ...call,
+    role: "tool",
+    kind: "computer_call_output",
+    image_count: 1,
+  }),
+  { title: "Tool result · read_file", meta: "Input · 1 image · …23456789" },
+  "tool screenshots keep their count and result label",
+);
+assertEqual(
+  messageRole({ role: "assistant", kind: "image_generation_call" }),
+  "imagePlus",
+  "generated images have a distinct icon",
 );
 assertEqual(
   messageHeading({

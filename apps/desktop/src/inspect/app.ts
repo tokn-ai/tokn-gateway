@@ -68,6 +68,7 @@ function emptyFilters(): RequestFilters {
     url_path: "",
     status: "",
     errors_only: false,
+    has_image_input: false,
   };
 }
 
@@ -103,6 +104,7 @@ class InspectApp extends LitElement {
     request_url_paths_error: { type: String },
     status_filter: { type: String },
     errors_only: { type: Boolean },
+    has_image_input: { state: true },
     operation: { state: true },
     applied_filters: { attribute: false },
     active_detail_tab: { type: String },
@@ -150,6 +152,7 @@ class InspectApp extends LitElement {
   declare request_url_paths_error: string | undefined;
   declare status_filter: string;
   declare errors_only: boolean;
+  declare has_image_input: boolean;
   declare operation: RequestFilters["operation"];
   declare applied_filters: RequestFilters;
   declare active_detail_tab: DetailTab;
@@ -289,6 +292,7 @@ class InspectApp extends LitElement {
     this.url_path = filters.url_path;
     this.status_filter = filters.status;
     this.errors_only = filters.errors_only;
+    this.has_image_input = filters.has_image_input;
     this.operation = filters.operation;
     this.applied_filters = filters;
   }
@@ -309,6 +313,7 @@ class InspectApp extends LitElement {
       url_path: params.get("url_path") ?? "",
       status: /^\d{3}$/.test(status) ? status : "",
       errors_only: enabled("errors_only"),
+      has_image_input: enabled("has_image_input"),
       operation: enabled("images_only")
         ? "images"
         : requestOperation(params.get("operation")),
@@ -953,6 +958,7 @@ class InspectApp extends LitElement {
       url_path: this.url_path,
       status: this.status_filter.trim(),
       errors_only: this.errors_only,
+      has_image_input: this.has_image_input,
       operation: this.operation,
     };
     this.resetRequestSelection();
@@ -979,6 +985,7 @@ class InspectApp extends LitElement {
       this.url_path !== this.applied_filters.url_path ||
       this.status_filter.trim() !== this.applied_filters.status ||
       this.errors_only !== this.applied_filters.errors_only ||
+      this.has_image_input !== this.applied_filters.has_image_input ||
       this.operation !== this.applied_filters.operation
     );
   }
@@ -1692,8 +1699,14 @@ class InspectApp extends LitElement {
 
   private renderRequestToolbar() {
     const has_day = Boolean(this.selected_day);
-    const { provider_id, url_path, status } = this.applied_filters;
-    const filter_count = [provider_id, url_path, status].filter(Boolean).length;
+    const { provider_id, url_path, status, has_image_input } =
+      this.applied_filters;
+    const filter_count = [
+      provider_id,
+      url_path,
+      status,
+      has_image_input,
+    ].filter(Boolean).length;
     return html`
       <form
         class="request-toolbar"
@@ -1718,8 +1731,8 @@ class InspectApp extends LitElement {
             type="button"
             class="secondary-button filter-toggle"
             aria-label="Filters"
-            title="Filter by provider, URL path and status"
-            aria-controls="request-filters"
+            title="Filter by provider, URL path, status and image input"
+            aria-controls="request-filters image-input-filter"
             aria-expanded=${String(this.filters_open)}
             ?disabled=${!has_day}
             @click=${this.toggleFilters}
@@ -1796,6 +1809,20 @@ class InspectApp extends LitElement {
             />
           </label>
         </div>
+        <label
+          id="image-input-filter"
+          class="image-input-filter"
+          title="Only images supplied in the current request, including tool results"
+          ?hidden=${!this.filters_open && !has_image_input && !this.has_image_input}
+        >
+          <input
+            type="checkbox"
+            ?disabled=${!has_day}
+            .checked=${this.has_image_input}
+            @change=${(event: Event) => (this.has_image_input = (event.target as HTMLInputElement).checked)}
+          />
+          Has image input
+        </label>
         <div
           class="filter-actions"
           ?hidden=${!this.filtersChanged() && !this.hasAppliedFilters()}

@@ -411,6 +411,9 @@ llm-expandable-item {
   gap: 9px;
   align-items: baseline;
 }
+.llm-expandable-heading .image-indicator {
+  align-self: center;
+}
 .llm-expandable-heading strong,
 .llm-expandable-heading small {
   overflow: hidden;

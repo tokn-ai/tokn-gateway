@@ -37,13 +37,16 @@ The bracketed text icon beside a model marks context compaction. The
 lightning bolt marks **Fast** when the prepared outbound request uses the priority
 service tier. Each indicator can appear on its own or alongside the other.
 Older workers and recordings may lack priority metadata.
-The picture icon identifies image requests. Search for **Image edit**,
-**Image generation**, **Image variation** or **Image understanding** to
-narrow the list. For new recordings, **Image understanding** means the current
-user message or the latest batch of tool results contains an image. In
-Responses requests, trailing text-only developer notes leave the tool image
-label intact. Replayed images can still contribute to token totals. Older
-recordings keep their original labels and counts.
+The picture icon marks an **Image input** in the current user message or
+latest batch of tool results. Hover to see how many images came from each
+source. A picture with a plus marks image generation, edits and variations.
+Edits and variations can show both icons. Search for **Image input** or
+**Image generation** to find these requests without losing their operation.
+
+In Responses requests, trailing text-only developer notes leave the current
+tool batch intact. Replayed images can still contribute to token totals.
+Older recordings with a confirmed input show the picture without a count.
+Token usage and older purpose labels alone cannot establish a current input.
 Hover over a token count to see any reported image and text subtotals.
 
 **LLM only** starts on and applies to the list, filter counts and summary.
@@ -91,8 +94,10 @@ precedence. Pick a UTC day, search, or jump to a time on the request timeline.
 The timeline and summary cover the entries loaded so far. Use **All types**
 to filter by **Text**, **Image**, **Web**, **Audio** or **Approval**.
 Text includes ordinary conversations and compaction. Image includes edits,
-generations, variations and image understanding. Audio includes Codex
-transcriptions. Combine any type with **Errors only** to find failed requests.
+generations and variations. Audio includes Codex transcriptions.
+Use **Filters → Has image input** to find images supplied in the current
+request, including tool results. Combine it with any type, such as Approval,
+or with **Errors only**. Individual messages show their own image counts.
 
 Each row shows the endpoint, model, provider and account when recorded.
 Web rows initially show **Web**. Investigate reads the saved commands for
@@ -188,8 +193,9 @@ To investigate a routing decision or a failure, use the request context.
   including compressed archives and SQLite write-ahead logs. The storage
   footer covers all dates, including the usage and session databases.
 
-  **Image requests** shows the types of requests and the reported image
-  and text tokens for the selected period. The total includes the
+  **Image activity** separates requests with image input from image operations.
+  Each group has its own **Investigate** calendar. A request in both groups
+  contributes once to the combined request and token totals. Usage covers the
   whole request, including any conversation context. The breakdown covers
   only reports with separate counts. A dash means the count was unavailable.
   These requests and tokens are already included in daily activity.

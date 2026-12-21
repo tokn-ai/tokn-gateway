@@ -349,6 +349,20 @@ h3 {
   grid-row: 2;
 }
 
+.image-input-filter {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: var(--font-label);
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.image-input-filter input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
 [hidden] {
   display: none !important;
 }
@@ -962,6 +976,16 @@ session-detail-view {
   font-size: var(--font-label);
 }
 
+.request-title {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+}
+.image-indicator {
+  display: inline-flex;
+  flex: none;
+  color: var(--ui-accent-strong);
+}
 .request-title,
 .session-row-title {
   min-width: 0;
@@ -970,7 +994,7 @@ session-detail-view {
   font-weight: 600;
 }
 
-.request-title,
+.request-title > span:first-child,
 .session-row-title,
 .request-protocol > span,
 .row-context > span {
@@ -978,7 +1002,7 @@ session-detail-view {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.request-row svg {
+.request-row :not(.image-indicator) > svg {
   vertical-align: -2px;
   margin-right: 5px;
   color: var(--accent);

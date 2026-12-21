@@ -27,6 +27,7 @@ const filters = {
   url_path: "/images/edits",
   status: "429",
   errors_only: true,
+  has_image_input: true,
   operation: "images" as const,
 };
 const params = new URLSearchParams({ day: "2026-01-02", limit: "100" });
@@ -50,6 +51,7 @@ appendRequestFilters(unfiltered, {
   url_path: "",
   status: "",
   errors_only: false,
+  has_image_input: false,
 });
 const legacy_images = inspectQuery("/api/requests?images_only=true");
 assert.equal(legacy_images.kind, "requests");
@@ -58,10 +60,15 @@ assert.equal(unfiltered.toString(), "");
 const default_query = inspectQuery("/api/requests");
 assert.equal(default_query.kind, "requests");
 assert.equal(default_query.images_only, false);
+assert.equal(default_query.has_image_input, false);
 assert.equal(default_query.errors_only, false);
 for (const operation of ["text", "approval", "web", "transcription"] as const) {
   const params = new URLSearchParams({ day: "2026-01-02" });
-  appendRequestFilters(params, { operation, errors_only: true });
+  appendRequestFilters(params, {
+    operation,
+    errors_only: true,
+    has_image_input: true,
+  });
   params.set("cursor", "page+two");
   const page = inspectQuery(`/api/requests?${params}`);
   assert.equal(page.kind, "requests");
@@ -69,6 +76,7 @@ for (const operation of ["text", "approval", "web", "transcription"] as const) {
   assert.equal(page.day, "2026-01-02");
   assert.equal(page.images_only, false);
   assert.equal(page.errors_only, true);
+  assert.equal(page.has_image_input, true);
   assert.equal(page.cursor, "page+two");
 }
 assert.throws(() => inspectQuery("/api/requests?operation=other"));

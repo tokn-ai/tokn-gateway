@@ -88,7 +88,7 @@ export function detailTabs(kind: RequestKind) {
   if (kind === "transcription" || kind === "web")
     return [{ id: "overview", ...operations[kind] }, ...sharedTabs] as const;
   return [
-    { id: "overview", label: imageOperationLabel(kind), icon: "image" },
+    { id: "overview", label: imageOperationLabel(kind), icon: "imagePlus" },
     ...sharedTabs,
   ] as const;
 }

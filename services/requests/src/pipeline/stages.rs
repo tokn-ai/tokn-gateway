@@ -30,7 +30,7 @@ use tokio::sync::mpsc;
 use tokn_accounts::AccountHandle;
 use tokn_convert::sse::StreamOutcome;
 use tokn_core::provider::{Endpoint, ProviderRequestKind};
-use tokn_core::request_classification::RequestClassification;
+use tokn_core::request_classification::{ImageInputCounts, RequestClassification};
 use tokn_core::request_event::{RequestEndpoint, Stage, StageEvent};
 use tokn_core::AgentId;
 use tokn_headers::{HeaderMap, TemplateVars};
@@ -453,6 +453,7 @@ pub struct Extracted {
   pub initiator: Option<SmolStr>,
   pub header_initiator: Option<SmolStr>,
   pub request_classification: Option<RequestClassification>,
+  pub image_input: Option<ImageInputCounts>,
   pub route_mode_hint: Option<SmolStr>,
   pub headers: HeaderMap,
   pub raw_body: Bytes,

@@ -5,7 +5,7 @@ use crate::{driver::Session, stage_traits::ExtractStage, stages::DefaultExtract,
 use core::convert::Infallible;
 use serde_json::{json, Value};
 use std::sync::Arc;
-use tokn_core::request_classification::{RequestClassificationSource, RequestPurpose};
+use tokn_core::request_classification::{ImageInputCounts, RequestClassificationSource, RequestPurpose};
 use tokn_core::{
   types::{Bytes, Shared},
   Endpoint,
@@ -82,11 +82,31 @@ async fn extract_both(endpoint: Endpoint, body: Value, options: RequestOptions) 
       initiator: standard.initiator,
       header_initiator: standard.header_initiator,
       request_classification: standard.request_classification,
+      image_input: standard.image_input,
       route_mode_hint: standard.route_mode_hint,
     },
     "standard and injected extraction disagree"
   );
   injected
+}
+
+#[tokio::test]
+async fn current_image_input_is_independent_of_request_purpose() {
+  let image = json!({"type":"image","source":{"type":"base64","data":"aW1n"}});
+  let mut body = json!({"model":"m","messages":[
+    {"role":"user","content":[image, {"type":"tool_result","content":[image,image]}]}
+  ]});
+  let input = extract_both(Endpoint::Messages, body.clone(), RequestOptions::default()).await;
+  assert_eq!(input.request_classification, None);
+  assert_eq!(input.image_input, Some(ImageInputCounts { user: 1, tool: 2 }));
+
+  body["compaction"] = json!({"type":"summarize"});
+  let compact = extract_both(Endpoint::Messages, body, RequestOptions::default()).await;
+  assert_eq!(
+    compact.request_classification.unwrap().purpose,
+    RequestPurpose::Compaction
+  );
+  assert_eq!(compact.image_input, None);
 }
 
 #[tokio::test]

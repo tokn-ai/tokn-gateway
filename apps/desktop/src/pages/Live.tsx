@@ -9,6 +9,7 @@ import {
   Clock3,
   Globe,
   ImageIcon,
+  ImagePlus,
   Layers3,
   Mic,
   Pause,
@@ -26,6 +27,7 @@ import { delayedWriteAge } from "../lib/persistence";
 import type { RecordedRequest } from "../lib/types";
 import {
   RECENT_WINDOW_MINUTES,
+  liveImageLabels,
   liveModelLabels,
   modelIndicators,
   requestFeed,
@@ -75,7 +77,6 @@ const operationIcons = {
   approval: Shield,
   web: Globe,
   mic: Mic,
-  image: ImageIcon,
 };
 
 function readLlmOnly() {
@@ -446,6 +447,7 @@ function TrafficRow({
 }) {
   const { recorded, tone, speed } = row;
   const { compaction, fast } = modelIndicators(row);
+  const images = liveImageLabels(row);
   const { title, subtitle, icon } = liveModelLabels(row);
   const OperationIcon = icon && operationIcons[icon];
   const date = new Date(row.started_at_ms);
@@ -471,16 +473,30 @@ function TrafficRow({
           {OperationIcon && (
             <span
               className="live-media"
-              title={
-                icon === "image"
-                  ? subtitle
-                  : icon === "mic"
-                    ? "Transcription"
-                    : title
-              }
+              title={icon === "mic" ? "Transcription" : title}
               aria-hidden="true"
             >
               <OperationIcon size={15} />
+            </span>
+          )}
+          {images.input && (
+            <span
+              className="live-media"
+              role="img"
+              aria-label={images.input}
+              title={images.input}
+            >
+              <ImageIcon size={15} aria-hidden="true" />
+            </span>
+          )}
+          {images.generation && (
+            <span
+              className="live-media"
+              role="img"
+              aria-label={images.generation}
+              title={images.generation}
+            >
+              <ImagePlus size={15} aria-hidden="true" />
             </span>
           )}
           {compaction && (

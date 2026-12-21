@@ -6,6 +6,7 @@ import {
   isWebRequest,
   type ImageOperation,
 } from "../lib/llm-endpoint.js";
+import { imageCountLabel, imageLabels } from "../lib/image-indicators.js";
 import { jsonRecord, numberField, stringField } from "./format.js";
 import { readRequestClassification } from "./request-classification.js";
 import type { LlmMessageSummary, RequestClassification } from "./types.js";
@@ -14,8 +15,10 @@ const toolActions = new Map([
   ["custom_tool_call", "Tool call"],
   ["function_call", "Tool call"],
   ["tool_call", "Tool call"],
+  ["computer_call", "Tool call"],
   ["custom_tool_call_output", "Tool result"],
   ["function_call_output", "Tool result"],
+  ["computer_call_output", "Tool result"],
   ["tool_result", "Tool result"],
 ]);
 
@@ -23,7 +26,7 @@ export function messageRole({
   kind,
   role,
 }: Pick<LlmMessageSummary, "kind" | "role">) {
-  if (kind === "image_generation_call") return "image";
+  if (kind === "image_generation_call") return "imagePlus";
   const action = toolActions.get(kind);
   if (action === "Tool call") return "call";
   if (action === "Tool result" || role === "tool") return "result";
@@ -54,7 +57,7 @@ export function messageHeading({
   const meta = [
     phase === "input" ? "Input" : phase === "output" ? "Output" : phase,
     !action && kind !== "message" && kind !== role && kind.replaceAll("_", " "),
-    image_count && `${image_count} ${image_count === 1 ? "image" : "images"}`,
+    image_count && imageCountLabel(image_count),
     call_id && (call_id.length > 8 ? `…${call_id.slice(-8)}` : call_id),
   ]
     .filter(Boolean)
@@ -196,37 +199,42 @@ export function readUsage(request: Record<string, unknown>): LlmUsage {
   };
 }
 
-export function conversationImageLabel(
+export function hasGenerationOutput(messages: LlmMessageSummary[]) {
+  return messages.some(
+    (message) =>
+      message.phase === "output" && message.kind === "image_generation_call",
+  );
+}
+
+export function detailImageLabels(
   request: Record<string, unknown>,
-  messages: LlmMessageSummary[],
+  kind: RequestKind,
+  generated = false,
 ) {
-  const usage = readUsage(request);
-  if (
-    (usage.output_image_tokens ?? 0) > 0 ||
-    messages.some(
-      (m) => m.phase === "output" && m.kind === "image_generation_call",
-    )
-  )
-    return "Image generation";
-  const purpose = readRequestClassification(request)?.purpose;
-  if (purpose === "compaction") return;
-  // Only older recordings need to infer image input from the full context.
-  const active_image_input = jsonRecord(
-    request.params_json,
-  )?.active_image_input;
-  if (typeof active_image_input === "boolean")
-    return active_image_input ? "Image understanding" : undefined;
-  if (
-    purpose === "image_understanding" ||
-    (usage.input_image_tokens ?? 0) > 0 ||
-    messages.some(
-      (m) =>
-        m.phase === "input" &&
-        (m.role === "user" || m.role === "tool") &&
-        (m.image_count ?? 0) > 0,
-    )
-  )
-    return "Image understanding";
+  const params = jsonRecord(request.params_json);
+  const counts = jsonRecord(params?.image_input);
+  const user = nonNegativeNumber(counts, "user");
+  const tool = nonNegativeNumber(counts, "tool");
+  return imageLabels(
+    {
+      active_image_input: params?.active_image_input === true,
+      image_input:
+        user !== undefined &&
+        tool !== undefined &&
+        Number.isInteger(user) &&
+        Number.isInteger(tool)
+          ? { user, tool }
+          : undefined,
+      output_image_tokens: readUsage(request).output_image_tokens,
+    },
+    {
+      operation: imageOperation(kind),
+      compaction:
+        request.endpoint === "responses_compact" ||
+        readRequestClassification(request)?.purpose === "compaction",
+      generated,
+    },
+  );
 }
 
 export function tokenSummary(

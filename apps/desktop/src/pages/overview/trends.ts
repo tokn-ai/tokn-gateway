@@ -159,16 +159,13 @@ export function imageActivity(
     const counts = reports.flatMap((row) => row[key] ?? []);
     return counts.length ? counts.reduce((a, b) => a + b) : undefined;
   }
-  const edits = sum("edits") ?? 0;
-  const generations = sum("generations") ?? 0;
-  const variations = sum("variations") ?? 0;
-  const understanding = sum("understanding") ?? 0;
   return {
-    requests: edits + generations + variations + understanding,
-    edits,
-    generations,
-    variations,
-    understanding,
+    // One request can contain an image and generate another.
+    requests: sum("requests") ?? 0,
+    inputs: sum("inputs") ?? 0,
+    edits: sum("edits") ?? 0,
+    generations: sum("generations") ?? 0,
+    variations: sum("variations") ?? 0,
     reports: sum("breakdown_reports") ?? 0,
     recovered: sum("recovered") ?? 0,
     total_tokens: sum("total_tokens"),
@@ -177,6 +174,25 @@ export function imageActivity(
     output_image: sum("output_image_tokens"),
     output_text: sum("output_text_tokens"),
   };
+}
+
+export function imageOperationCount(
+  activity: Pick<ImageActivity, "edits" | "generations" | "variations">,
+) {
+  return activity.edits + activity.generations + activity.variations;
+}
+
+// The calendars include the whole current month. Each needs only the days
+// on which its own Investigate filter would match a request.
+export function imageDays(rows: DailyActivity[]) {
+  const inputs = new Map<string, ImageActivity>();
+  const operations = new Map<string, ImageActivity>();
+  for (const { day, image_usage } of rows) {
+    if (!image_usage) continue;
+    if (image_usage.inputs) inputs.set(day, image_usage);
+    if (imageOperationCount(image_usage)) operations.set(day, image_usage);
+  }
+  return { inputs, operations };
 }
 
 export function errorSample({ requests, next_cursor }: RequestPage) {

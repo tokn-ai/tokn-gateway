@@ -22,8 +22,14 @@ import type {
   RequestSummary,
   TimezoneMode,
 } from "./types";
-import { icon, type IconName } from "./icons";
-import { requestKind, tokenSummary, type RequestKind } from "./llm-request";
+import { icon, renderImageIndicators, type IconName } from "./icons";
+import {
+  detailImageLabels,
+  requestKind,
+  tokenSummary,
+  type RequestKind,
+} from "./llm-request";
+import type { ImageLabels } from "../lib/image-indicators";
 
 const reason: Record<string, string> = {
   400: "Bad request",
@@ -88,6 +94,15 @@ export class RequestDetailView extends LitElement {
   declare timezone: TimezoneMode;
 
   private response_target?: "inbound_resp" | "outbound_resp";
+  private generation_detail?: RequestDetail;
+
+  // Some hosted image calls only appear in the already decoded response.
+  // Tie the result to this capture, including across retries and tab changes.
+  private recordGeneration = (detail: RequestDetail) => {
+    if (detail !== this.detail || detail === this.generation_detail) return;
+    this.generation_detail = detail;
+    this.requestUpdate();
+  };
 
   createRenderRoot() {
     return this;
@@ -249,12 +264,13 @@ export class RequestDetailView extends LitElement {
     request_id: string,
     kind: RequestKind,
     failed: boolean,
+    images: ImageLabels,
   ) {
     switch (this.active_tab) {
       case "payloads":
         return renderPayloads(detail, request_id);
       case "metadata":
-        return renderMetadata(detail, this.timezone);
+        return renderMetadata(detail, this.timezone, images);
       default:
         if (kind === "web") {
           const { day, row_id } = detail;
@@ -286,6 +302,7 @@ export class RequestDetailView extends LitElement {
           ? html` <llm-request-overview
               .kind=${kind}
               .request_detail=${detail}
+              .on_generation=${this.recordGeneration}
               .tab=${this.active_tab}
               .request_id=${request_id}
             ></llm-request-overview>`
@@ -417,6 +434,11 @@ export class RequestDetailView extends LitElement {
     const account =
       stringField(request, "account_id") ?? this.summary?.account_id;
     const kind = requestKind(request);
+    const images = detailImageLabels(
+      request,
+      kind,
+      this.generation_detail === this.detail,
+    );
     const provider_status =
       numberField(request, "outbound_resp_status") ??
       this.summary?.outbound_resp_status;
@@ -452,6 +474,7 @@ export class RequestDetailView extends LitElement {
           </button>
           <div class="detail-outcome">
             <h2 title=${title}>${title}</h2>
+            ${renderImageIndicators(images, 18)}
             <span class="status ${outcome.tone}" title=${outcome.title}
               >${outcome.label}</span
             >
@@ -564,7 +587,7 @@ export class RequestDetailView extends LitElement {
           aria-labelledby="request-tab-${this.active_tab}"
           tabindex="0"
         >
-          ${this.renderTab(this.detail, request_id, kind, failed)}
+          ${this.renderTab(this.detail, request_id, kind, failed, images)}
         </section>
       </section>
     `;

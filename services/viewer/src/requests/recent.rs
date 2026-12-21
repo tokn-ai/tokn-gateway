@@ -1,4 +1,4 @@
-use super::images::is_image_understanding;
+use super::images::{has_image_input, image_input_counts};
 use crate::{
   days::request_day_files,
   schema::RequestSchema,
@@ -29,7 +29,9 @@ pub struct RecentRequest {
   pub provider_id: Option<String>,
   pub model: Option<String>,
   pub compaction: Option<bool>,
-  pub image_understanding: Option<bool>,
+  pub active_image_input: bool,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub image_input: Option<tokn_core::request_classification::ImageInputCounts>,
   pub priority: Option<bool>,
   pub status: Option<u16>,
   pub failed: bool,
@@ -224,7 +226,8 @@ fn read_recent(conn: &Connection, day: &str, selection: Selection) -> Result<Vec
       provider_id,
       model,
       compaction: (purpose == "compaction").then_some(true),
-      image_understanding: is_image_understanding(endpoint, &params, &usage).then_some(true),
+      active_image_input: has_image_input(endpoint, &params),
+      image_input: image_input_counts(&params),
       priority: params["priority"].as_bool(),
       status: sqlite_status(row.get(7)?),
       failed: row.get::<_, Option<bool>>(8)?.unwrap_or_default(),

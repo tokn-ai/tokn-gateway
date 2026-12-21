@@ -6,6 +6,7 @@ import {
   TRANSCRIPTION_PATH,
   WEB_PATH,
 } from "../../lib/llm-endpoint";
+import { imageLabels } from "../../lib/image-indicators";
 import type {
   LiveSnapshot,
   RecordedRequest,
@@ -24,21 +25,17 @@ export type FeedRow = (RequestProgress | RecordedRequest) & {
   tokens: number | null;
 };
 
-export function liveImageLabel(row: FeedRow) {
-  const operation =
-    imageOperation(row.endpoint) ?? imageOperation(row.recorded?.endpoint);
-  if (operation) return imageOperationLabel(operation);
-  if (!modelIndicators(row).compaction && (row.output_image_tokens ?? 0) > 0)
-    return "Image generation";
-  return (row.image_understanding ?? row.recorded?.image_understanding)
-    ? "Image understanding"
-    : undefined;
+export function liveImageLabels(row: FeedRow) {
+  return imageLabels(row, {
+    operation: imageOperation(row.endpoint),
+    compaction: modelIndicators(row).compaction,
+  });
 }
 
 export function liveModelLabels(row: FeedRow): {
   title: string;
   subtitle: string;
-  icon?: "approval" | "web" | "mic" | "image";
+  icon?: "approval" | "web" | "mic";
 } {
   if (row.endpoint === "web") {
     const model = row.model?.trim();
@@ -59,11 +56,10 @@ export function liveModelLabels(row: FeedRow): {
       icon: "mic",
     };
   }
-  const image = liveImageLabel(row);
+  const image = imageOperation(row.endpoint);
   return {
     title: row.model || "—",
-    subtitle: image || row.endpoint || "—",
-    icon: image ? "image" : undefined,
+    subtitle: image ? imageOperationLabel(image) : row.endpoint || "—",
   };
 }
 
@@ -169,6 +165,8 @@ export function requestFeed(
     if (match) {
       match.recorded = r;
       match.model ??= r.model;
+      match.active_image_input ??= r.active_image_input;
+      match.image_input ??= r.image_input;
       // An older worker can omit the operation for a passthrough request.
       // Join before filtering so the saved label can identify that attempt.
       if (
@@ -242,12 +240,16 @@ export function requestView(
   const all = text
     ? feed.rows.filter((row) => {
         const { title, subtitle } = liveModelLabels(row);
+        const images = liveImageLabels(row);
         return [
           row.request_id,
           row.model,
           row.endpoint,
           title,
           subtitle,
+          images.input,
+          images.input && "image input",
+          images.generation,
           row.endpoint === "transcription" ? TRANSCRIPTION_PATH : undefined,
           row.endpoint === "web" ? `${WEB_PATH} query fetch` : undefined,
           row.account_id,

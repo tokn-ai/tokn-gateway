@@ -100,6 +100,7 @@ export function inspectQuery(locator: string): InspectQuery {
         url_path: text("url_path"),
         status: number("status"),
         errors_only: text("errors_only") === "true",
+        has_image_input: text("has_image_input") === "true",
         // Images use the existing metadata predicate and legacy bookmarks.
         images_only: operation === "images" || text("images_only") === "true",
         operation: operation === "images" ? undefined : operation,

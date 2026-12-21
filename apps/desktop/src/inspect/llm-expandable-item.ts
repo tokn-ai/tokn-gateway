@@ -7,7 +7,8 @@ import type {
   LoadState,
 } from "./types";
 import { jsonRecord, stringField } from "./format";
-import { icon } from "./icons";
+import { icon, imageIndicator } from "./icons";
+import { imageCountLabel } from "../lib/image-indicators";
 import { messageHeading, messageRole } from "./llm-request";
 import { imageMessageText, messageText } from "./message-text";
 import { messageImages } from "./image-source";
@@ -274,6 +275,7 @@ export class LlmExpandableItem extends LitElement {
           <span class="speaker">${icon(glyph, 17)}</span>
           <span class="llm-expandable-heading">
             <strong title=${title || "Message"}>${title || "Message"}</strong>
+            ${!generated && this.message.image_count ? imageIndicator("image", imageCountLabel(this.message.image_count)) : nothing}
             <small title=${meta}>${meta}</small>
           </span>
           <span class="llm-expandable-size"

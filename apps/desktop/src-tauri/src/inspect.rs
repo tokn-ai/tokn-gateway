@@ -29,6 +29,8 @@ pub struct RequestsQuery {
   errors_only: bool,
   #[serde(default)]
   images_only: bool,
+  #[serde(default)]
+  has_image_input: bool,
   operation: Option<RequestOperation>,
   query: Option<String>,
 }
@@ -45,6 +47,7 @@ impl From<RequestsQuery> for RequestListOptions {
       status: query.status,
       errors_only: query.errors_only,
       images_only: query.images_only,
+      has_image_input: query.has_image_input,
       operation: query.operation,
       query: query.query,
     }

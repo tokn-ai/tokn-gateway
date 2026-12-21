@@ -128,7 +128,8 @@ fn recovers_gzip_reports_and_preserves_normalized_totals_without_writes() {
     (Some(16), Some(13), Some(29))
   );
   let images = day.image_usage.unwrap();
-  assert_eq!((images.edits, images.generations, images.understanding), (1, 1, 0));
+  assert_eq!((images.requests, images.inputs), (2, 1));
+  assert_eq!((images.edits, images.generations), (1, 1));
   assert_eq!((images.breakdown_reports, images.recovered), (2, 1));
   assert_eq!(images.total_tokens, Some(29));
   assert_eq!(
@@ -242,17 +243,14 @@ fn recovers_only_the_matching_image_model_on_the_first_day_of_a_year() {
 }
 
 #[test]
-fn counts_active_and_legacy_image_inputs_and_keeps_direct_operations_separate() {
+fn counts_current_inputs_independently_of_image_operations_and_ignores_replayed_images() {
   let history = History::new();
   let params = json!({"request_classification":{"purpose":"image_understanding","source":"request_field"}});
   history.record(
     "active",
     "responses",
     200,
-    Some(json!({
-      "active_image_input":true,
-      "request_classification":{"purpose":"image_understanding","source":"request_field"}
-    })),
+    Some(json!({"active_image_input":true})),
     Some(json!({"input":11})),
   );
   history.record(
@@ -260,7 +258,7 @@ fn counts_active_and_legacy_image_inputs_and_keeps_direct_operations_separate() 
     "responses",
     200,
     Some(params.clone()),
-    Some(json!({"input":10})),
+    Some(json!({"input":10, "input_image_tokens":6})),
   );
   history.record(
     "replayed",
@@ -308,12 +306,49 @@ fn counts_active_and_legacy_image_inputs_and_keeps_direct_operations_separate() 
   assert_eq!(day.requests, 8);
   assert_eq!(day.input_tokens, Some(56));
   let images = day.image_usage.unwrap();
-  assert_eq!((images.understanding, images.edits, images.generations), (3, 1, 1));
-  assert_eq!(images.total_tokens, Some(47));
-  assert_eq!((images.input_image_tokens, images.input_text_tokens), (Some(11), None));
+  assert_eq!((images.requests, images.inputs), (3, 2));
+  assert_eq!((images.edits, images.generations), (1, 1));
+  assert_eq!(images.total_tokens, Some(30));
+  assert_eq!((images.input_image_tokens, images.input_text_tokens), (Some(6), None));
   assert_eq!(images.output_image_tokens, Some(8));
-  assert_eq!((images.breakdown_reports, images.recovered), (3, 0));
+  assert_eq!((images.breakdown_reports, images.recovered), (2, 0));
   assert!(!history.paths.requests_dir.exists());
+}
+
+#[test]
+fn one_conversation_with_image_input_and_output_contributes_tokens_once() {
+  let history = History::new();
+  history.record(
+    "both",
+    "responses",
+    200,
+    Some(json!({"active_image_input":true})),
+    Some(json!({"input":9, "output":5, "input_image_tokens":3, "output_image_tokens":4})),
+  );
+  let day = history.activity();
+  let period = trends_period(&history.paths, &day.day, 1).unwrap();
+  assert_eq!(period[0].activity, day);
+  assert_eq!(period[0].models[0].total_tokens, Some(14));
+  assert_eq!((day.requests, day.total_tokens), (1, Some(14)));
+  let images = day.image_usage.unwrap();
+  assert_eq!((images.requests, images.inputs, images.generations), (1, 1, 1));
+  assert_eq!((images.breakdown_reports, images.recovered), (1, 0));
+  assert_eq!(images.total_tokens, Some(14));
+  assert_eq!(
+    (images.input_image_tokens, images.output_image_tokens),
+    (Some(3), Some(4))
+  );
+}
+
+#[test]
+fn active_input_without_usage_has_no_assumed_tokens_or_operations() {
+  let history = History::new();
+  history.record("input", "messages", 200, Some(json!({"active_image_input":true})), None);
+  let images = history.activity().image_usage.unwrap();
+  assert_eq!((images.requests, images.inputs), (1, 1));
+  assert_eq!((images.edits, images.generations, images.variations), (0, 0, 0));
+  assert_eq!((images.total_tokens, images.input_image_tokens), (None, None));
+  assert_eq!((images.breakdown_reports, images.recovered), (0, 0));
 }
 
 #[test]
@@ -377,6 +412,8 @@ fn malformed_breakdown_cannot_cause_double_counting_of_valid_totals() {
     (day.input_tokens, day.output_tokens, day.total_tokens),
     (Some(12), Some(8), Some(20))
   );
+  let images = day.image_usage.unwrap();
+  assert_eq!((images.requests, images.edits, images.recovered), (1, 1, 0));
   let models = history.models();
   assert_eq!((models[0].input_tokens, models[0].output_tokens), (12, 8));
 }
@@ -399,6 +436,7 @@ fn missing_corrupt_unrelated_and_failed_captures_never_create_usage() {
     (None, None, None)
   );
   let images = day.image_usage.unwrap();
+  assert_eq!((images.requests, images.inputs), (4, 3));
   assert_eq!((images.edits, images.generations, images.variations), (2, 1, 1));
   assert_eq!((images.breakdown_reports, images.recovered), (0, 0));
   assert_eq!(images.input_image_tokens, None);

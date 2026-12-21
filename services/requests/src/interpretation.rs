@@ -6,7 +6,9 @@
 use serde_json::Value;
 use tokn_core::{
   endpoint::RequestEndpoint,
-  request_classification::{classify_request, RequestClassification},
+  request_classification::{
+    classify_request, current_image_input, ImageInputCounts, RequestClassification, RequestPurpose,
+  },
   types::SmolStr,
   util::initiator::classify_initiator_any,
 };
@@ -29,6 +31,7 @@ pub struct RequestInterpretation {
   /// Valid explicit initiator, before falling back to body classification.
   pub header_initiator: Option<SmolStr>,
   pub request_classification: Option<RequestClassification>,
+  pub image_input: Option<ImageInputCounts>,
   pub route_mode_hint: Option<SmolStr>,
 }
 
@@ -53,8 +56,9 @@ impl RequestInterpretation {
   pub(crate) fn inspect_wire(endpoint: &RequestEndpoint, headers: &HeaderMap, decoded: &[u8]) -> (Self, Value) {
     let peek = serde_json::from_slice::<ModelPeek>(decoded).unwrap_or_default();
     let body = serde_json::from_slice::<Value>(decoded).unwrap_or(Value::Null);
-    let mut interpreted = Self::from_headers(headers).with_body_metadata(peek.model.as_deref(), peek.stream);
-    interpreted.request_classification = classify_request(endpoint, &body);
+    let interpreted = Self::from_headers(headers)
+      .with_body_metadata(peek.model.as_deref(), peek.stream)
+      .with_input_metadata(endpoint, &body);
     (interpreted, body)
   }
 
@@ -67,8 +71,19 @@ impl RequestInterpretation {
       .header_initiator
       .clone()
       .or_else(|| classify_initiator_any(body).map(SmolStr::new));
-    interpreted.request_classification = classify_request(endpoint, body);
-    interpreted
+    interpreted.with_input_metadata(endpoint, body)
+  }
+
+  fn with_input_metadata(mut self, endpoint: &RequestEndpoint, body: &Value) -> Self {
+    self.request_classification = classify_request(endpoint, body);
+    // Compaction processes the prior transcript, including any trailing images.
+    if !self
+      .request_classification
+      .is_some_and(|c| c.purpose == RequestPurpose::Compaction)
+    {
+      self.image_input = current_image_input(endpoint, body);
+    }
+    self
   }
 
   // Passthrough retains its all-or-nothing typed metadata peek and never
@@ -100,6 +115,7 @@ impl RequestInterpretation {
       initiator: header_initiator.clone(),
       header_initiator,
       request_classification: None,
+      image_input: None,
       route_mode_hint: headers
         .get("x-route-mode")
         .map(|value| value.as_str().trim())

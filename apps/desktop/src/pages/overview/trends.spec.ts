@@ -5,6 +5,8 @@ import {
   earlierDay,
   errorSample,
   imageActivity,
+  imageDays,
+  imageOperationCount,
   modelUsage,
   operationActivity,
   operationBreakdown,
@@ -125,10 +127,12 @@ const month = activityPeriod(rows, storage, today, 30);
 const image_day = {
   ...rows[0],
   image_usage: {
+    // Three operations, three requests with image inputs, one in both.
+    requests: 5,
+    inputs: 3,
     edits: 1,
     generations: 2,
     variations: 0,
-    understanding: 3,
     breakdown_reports: 3,
     recovered: 1,
     total_tokens: 140,
@@ -143,15 +147,15 @@ const year_images = [364, 365].map((i) => ({
   ...image_day,
   day: earlierDay(today, i),
 }));
-assert.equal(imageActivity(year_images, today, 365)?.requests, 6);
+assert.equal(imageActivity(year_images, today, 365)?.requests, 5);
 assert.equal(imageActivity(year_images, today, 30), undefined);
 assert.equal(imageActivity(rows, today, 30), undefined);
 assert.deepEqual(imageActivity(image_days, today, 7), {
-  requests: 6,
+  requests: 5,
+  inputs: 3,
   edits: 1,
   generations: 2,
   variations: 0,
-  understanding: 3,
   reports: 3,
   recovered: 1,
   total_tokens: 140,
@@ -161,6 +165,44 @@ assert.deepEqual(imageActivity(image_days, today, 7), {
   output_text: 0,
 });
 assert.equal(imageActivity(image_days, today, 30)?.input_image, 50);
+assert.equal(imageActivity(image_days, today, 30)?.requests, 10);
+assert.equal(imageOperationCount(image_day.image_usage), 3);
+
+const mixed_day = { ...image_day, day: "2026-12-21" };
+const input_day = {
+  ...mixed_day,
+  day: "2026-12-20",
+  image_usage: {
+    ...image_day.image_usage,
+    edits: 0,
+    generations: 0,
+    requests: 3,
+  },
+};
+const generation_day = {
+  ...mixed_day,
+  day: "2026-12-01",
+  image_usage: { ...image_day.image_usage, inputs: 0, edits: 0, requests: 2 },
+};
+const calendar_rows = [mixed_day, input_day, generation_day];
+const image_dates = imageDays(calendar_rows);
+const image_period = {
+  start: generation_day.day,
+  end: mixed_day.day,
+  selected: mixed_day.day,
+  saved_days: new Set(calendar_rows.map((row) => row.day)),
+  loaded_days: new Set(calendar_rows.map((row) => row.day)),
+};
+assert.deepEqual(availableDates(image_period, image_dates.inputs), [
+  input_day.day,
+  mixed_day.day,
+]);
+assert.deepEqual(availableDates(image_period, image_dates.operations), [
+  generation_day.day,
+  mixed_day.day,
+]);
+assert.equal(imageActivity(calendar_rows, mixed_day.day, 7)?.requests, 8);
+assert.equal(imageActivity(calendar_rows, mixed_day.day, 7)?.inputs, 6);
 assert.equal(
   activityPeriod(image_days, undefined, today, 7).totals.total_tokens,
   150,

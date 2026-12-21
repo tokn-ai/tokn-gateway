@@ -297,7 +297,8 @@ fn update(attempt: &mut Attempt, payload: &RequestEventPayload) {
         .request_classification
         .map(|classification| classification.purpose);
       row.compaction = Some(purpose == Some(RequestPurpose::Compaction));
-      row.image_understanding = Some(purpose == Some(RequestPurpose::ImageUnderstanding));
+      row.image_input = summary.image_input.filter(|counts| !counts.is_empty());
+      row.active_image_input = Some(row.image_input.is_some());
     }
     Stage(StageEvent::ConvertRequest(summary)) => row.priority = Some(summary.is_priority()),
     Stage(StageEvent::Resolve(summary)) => {

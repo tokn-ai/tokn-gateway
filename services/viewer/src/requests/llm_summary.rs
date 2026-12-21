@@ -426,8 +426,8 @@ fn collect_item(item: &Value, phase: &str, content: &mut CollectedContent) {
 
   let role = item.get("role").and_then(Value::as_str).or(match item_type {
     "compaction" => Some("compaction"),
-    "custom_tool_call" | "function_call" | "tool_call" | "reasoning" => Some("assistant"),
-    "custom_tool_call_output" | "function_call_output" | "tool_result" => Some("tool"),
+    "custom_tool_call" | "function_call" | "computer_call" | "tool_call" | "reasoning" => Some("assistant"),
+    "custom_tool_call_output" | "function_call_output" | "computer_call_output" | "tool_result" => Some("tool"),
     "message" => Some("assistant"),
     _ if images::is_image(item) => Some(if phase == "output" { "assistant" } else { "user" }),
     _ => None,
@@ -577,7 +577,10 @@ fn serialized_len(value: &Value) -> usize {
 }
 
 fn is_tool_call_type(item_type: &str) -> bool {
-  matches!(item_type, "custom_tool_call" | "function_call" | "tool_call")
+  matches!(
+    item_type,
+    "custom_tool_call" | "function_call" | "computer_call" | "tool_call"
+  )
 }
 
 fn extract_text(value: &Value) -> Option<String> {

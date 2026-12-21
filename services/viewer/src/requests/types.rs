@@ -1,7 +1,7 @@
 use serde::Serialize;
 use serde_json::{Map, Value};
 use tokn_core::endpoint::{is_approval_request, is_transcription, is_web_request};
-use tokn_core::request_classification::RequestClassification;
+use tokn_core::request_classification::{ImageInputCounts, RequestClassification};
 use tokn_core::request_event::RoutingOutcome;
 
 use super::RequestCursor;
@@ -43,6 +43,8 @@ pub struct RequestListOptions {
   pub status: Option<u16>,
   pub errors_only: bool,
   pub images_only: bool,
+  /// Match current image inputs independently of the request operation.
+  pub has_image_input: bool,
   pub operation: Option<RequestOperation>,
   pub query: Option<String>,
 }
@@ -112,6 +114,11 @@ pub struct RequestSummary {
   /// Normalized operation inferred from the route or usage when available.
   #[serde(skip_serializing_if = "Option::is_none")]
   pub protocol: Option<&'static str>,
+  pub active_image_input: bool,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub image_input: Option<ImageInputCounts>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub output_image_tokens: Option<u64>,
   pub request_classification: Option<RequestClassification>,
   pub status: Option<u16>,
   pub request_error: Option<String>,

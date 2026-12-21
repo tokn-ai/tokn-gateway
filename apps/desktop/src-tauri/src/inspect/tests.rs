@@ -88,7 +88,7 @@ async fn get_response(requests_dir: &std::path::Path, sessions_db: &std::path::P
         .parse::<u64>()
         .map(serde_json::Value::from)
         .unwrap_or_else(|_| text.to_string().into()),
-      "errors_only" | "images_only" => (text == "true").into(),
+      "errors_only" | "images_only" | "has_image_input" => (text == "true").into(),
       _ => text.to_string().into(),
     };
   }
@@ -502,26 +502,50 @@ async fn requests_endpoint_filters_errors_only() {
 }
 
 #[tokio::test]
-async fn requests_endpoint_filters_images_only_when_requested() {
+async fn request_image_inputs_combine_with_operation_filters() {
   let dir = tempfile::tempdir().unwrap();
   let sessions_db = dir.path().join("sessions.db");
-  write_request(dir.path(), "2026-07-14", "vision", "session/one");
-  write_request(dir.path(), "2026-07-14", "plain", "session/one");
+  for id in ["tool", "review", "plain", "generate", "edit"] {
+    write_request(dir.path(), "2026-07-14", id, "session/one");
+  }
   let conn = open_day_db(&dir.path().join("2026-07-14.db")).unwrap();
   conn
-    .execute(
-      r#"UPDATE request_metadata SET usage_json = '{"input_image_tokens":8}' WHERE request_id = 'vision'"#,
-      [],
+    .execute_batch(
+      r#"UPDATE request_metadata SET usage_json = '{"input_image_tokens":8}' WHERE request_id = 'plain';
+         UPDATE request_metadata SET params_json = '{"active_image_input":true,"image_input":{"user":0,"tool":2}}' WHERE request_id = 'tool';
+         UPDATE request_metadata SET model='codex-auto-review', params_json = '{"active_image_input":true}' WHERE request_id = 'review';
+         UPDATE request_metadata SET usage_json = '{"output_image_tokens":6}' WHERE request_id = 'generate';
+         UPDATE request_connection SET endpoint='images_edits' WHERE request_id = 'edit';"#,
     )
     .unwrap();
-  for (filter, expected) in [("", 2), ("&images_only=false", 2), ("&images_only=true", 1)] {
+  for (filter, expected) in [
+    ("", vec!["edit", "generate", "plain", "review", "tool"]),
+    ("&images_only=true", vec!["edit", "generate"]),
+    ("&has_image_input=true", vec!["edit", "review", "tool"]),
+    ("&has_image_input=true&operation=text", vec!["tool"]),
+    ("&has_image_input=true&operation=approval", vec!["review"]),
+    ("&has_image_input=true&images_only=true", vec!["edit"]),
+  ] {
     let uri = format!("/api/requests?day=2026-07-14{filter}");
     let response = get_response(dir.path(), &sessions_db, &uri).await;
     assert_eq!(response.status(), 200);
     let page: serde_json::Value = serde_json::from_str(&response_body(response).await).unwrap();
     let rows = page["requests"].as_array().unwrap();
-    assert_eq!(rows.len(), expected);
-    assert!(rows.iter().any(|row| row["request_id"] == "vision"));
+    let mut ids: Vec<_> = rows.iter().map(|r| r["request_id"].as_str().unwrap()).collect();
+    ids.sort_unstable();
+    assert_eq!(ids, expected);
+    for row in rows {
+      match row["request_id"].as_str().unwrap() {
+        "tool" => assert_eq!(row["image_input"], serde_json::json!({"user":0,"tool":2})),
+        "review" | "edit" => {
+          assert_eq!(row["active_image_input"], true);
+          assert!(row.get("image_input").is_none());
+        }
+        "generate" => assert_eq!(row["output_image_tokens"], 6),
+        "plain" => assert_eq!(row["active_image_input"], false),
+        _ => unreachable!(),
+      }
+    }
   }
 }
 

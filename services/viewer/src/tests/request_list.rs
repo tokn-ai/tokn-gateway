@@ -209,12 +209,7 @@ fn image_filter_uses_recorded_operations_and_metadata_before_pagination() {
     images_only: true,
     ..Default::default()
   };
-  for expected in [
-    ["purpose-only", "legacy-vision"],
-    ["input", "output"],
-    ["vision", "variation"],
-    ["generate", "edit"],
-  ] {
+  for expected in [["output", "variation"], ["generate", "edit"]] {
     let page = list_requests(dir.path(), &options).unwrap();
     assert_eq!(request_ids(&page.requests), expected);
     options.cursor = page
@@ -226,6 +221,25 @@ fn image_filter_uses_recorded_operations_and_metadata_before_pagination() {
   options.errors_only = true;
   let errors = list_requests(dir.path(), &options).unwrap();
   assert_eq!(request_ids(&errors.requests), ["edit"]);
+  options.errors_only = false;
+  options.has_image_input = true;
+  let edits = list_requests(dir.path(), &options).unwrap();
+  assert_eq!(request_ids(&edits.requests), ["variation", "edit"]);
+  options.images_only = false;
+  let page = list_requests(dir.path(), &options).unwrap();
+  assert_eq!(request_ids(&page.requests), ["vision", "variation"]);
+  assert!(page
+    .requests
+    .iter()
+    .all(|r| r.active_image_input && r.image_input.is_none()));
+  options.cursor = Some(RequestCursor::decode(&page.next_cursor.unwrap()).unwrap());
+  let last = list_requests(dir.path(), &options).unwrap();
+  assert_eq!(request_ids(&last.requests), ["edit"]);
+  assert!(last.next_cursor.is_none());
+  options.cursor = None;
+  options.operation = Some(RequestOperation::Text);
+  let text = list_requests(dir.path(), &options).unwrap();
+  assert_eq!(request_ids(&text.requests), ["vision"]);
 }
 
 #[test]
@@ -257,14 +271,15 @@ fn text_filter_recognizes_routed_paths_and_usage_but_excludes_special_client_ope
     ..Default::default()
   };
   let page = list_requests(dir.path(), &options).unwrap();
-  assert_eq!(request_ids(&page.requests), ["compact", "usage", "routed"]);
-  assert_eq!(page.requests[1].protocol, Some("responses"));
-  assert_eq!(page.requests[2].protocol, Some("chat_completions"));
-  assert_eq!(page.requests[2].endpoint.as_deref(), Some("custom"));
+  assert_eq!(request_ids(&page.requests), ["compact", "vision", "usage"]);
+  assert!(!page.requests[1].active_image_input);
+  assert_eq!(page.requests[2].protocol, Some("responses"));
   options.cursor = Some(RequestCursor::decode(&page.next_cursor.unwrap()).unwrap());
   let second = list_requests(dir.path(), &options).unwrap();
-  assert_eq!(request_ids(&second.requests), ["chat", "messages"]);
-  assert_eq!(second.requests[1].protocol, Some("messages"));
+  assert_eq!(request_ids(&second.requests), ["routed", "chat", "messages"]);
+  assert_eq!(second.requests[0].protocol, Some("chat_completions"));
+  assert_eq!(second.requests[0].endpoint.as_deref(), Some("custom"));
+  assert_eq!(second.requests[2].protocol, Some("messages"));
   assert!(second.next_cursor.is_none());
   options.images_only = true;
   options.cursor = None;

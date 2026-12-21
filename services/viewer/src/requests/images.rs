@@ -1,21 +1,27 @@
 use rusqlite::{functions::FunctionFlags, Connection};
 use serde_json::Value;
-use tokn_core::{endpoint::llm_operation, request_classification::has_image_input_usage};
+use tokn_core::{endpoint::llm_operation, request_classification::ImageInputCounts};
 
 use super::RequestOperation;
 use crate::{schema::RequestSchema, Result};
 
-/// Image tokens include replayed history. Only older recordings without an
-/// active input flag need the usage fallback.
-pub(super) fn is_image_understanding(label: Option<&str>, params: &Value, usage: &Value) -> bool {
-  let purpose = &params["request_classification"]["purpose"];
-  if purpose == "compaction" {
-    return false;
+/// Edits and variations take an image by definition. Conversation token
+/// counts and legacy purpose labels can describe the entire replayed history.
+pub(crate) fn has_image_input(label: Option<&str>, params: &Value) -> bool {
+  matches!(label, Some("images_edits" | "images_variations"))
+    || (label != Some("responses_compact") && confirmed_input(params))
+}
+
+fn confirmed_input(params: &Value) -> bool {
+  params["active_image_input"] == true && params["request_classification"]["purpose"] != "compaction"
+}
+
+pub(super) fn image_input_counts(params: &Value) -> Option<ImageInputCounts> {
+  if !confirmed_input(params) {
+    return None;
   }
-  params["active_image_input"].as_bool().unwrap_or_else(|| {
-    purpose == "image_understanding"
-      || (purpose.is_null() && has_image_input_usage(label, usage["input_image_tokens"].as_u64()))
-  })
+  let counts: ImageInputCounts = serde_json::from_value(params.get("image_input")?.clone()).ok()?;
+  (!counts.is_empty()).then_some(counts)
 }
 
 /// Shared by Trends and Investigate. Only direct image endpoints can recover
@@ -33,12 +39,12 @@ pub(crate) fn image_operation(
     {
       Some(("images_generations", false))
     }
-    _ if is_image_understanding(label, params, usage) => Some(("image_understanding", false)),
     _ => None,
   }
 }
 
 pub(super) enum ContentFilter {
+  Any,
   Image,
   Text,
 }
@@ -50,6 +56,7 @@ pub(super) fn append_content_filter(
   sql: &mut String,
   schema: RequestSchema,
   filter: ContentFilter,
+  require_input: bool,
 ) -> Result<()> {
   let identity = if schema.is_split() {
     "c.endpoint, m.model, m.provider_id, d.inbound_req_url, u.outbound_req_url"
@@ -57,16 +64,18 @@ pub(super) fn append_content_filter(
     "endpoint, model, provider_id, inbound_req_url, outbound_req_url"
   };
   let metadata = if schema.has_params_json() {
-    // Unclassified rows still need the active input flag when usage includes
-    // image input tokens. Skip parsing params on ordinary text requests.
-    "CASE WHEN m.params_json LIKE '%request_classification%' OR m.usage_json LIKE '%input_image_tokens%'
-          THEN m.params_json END,
-     CASE WHEN m.usage_json LIKE '%image%' THEN m.usage_json END"
+    // Skip parsing ordinary usage and params while scanning sparse days.
+    // A compaction can carry image tokens without generating an image.
+    "CASE WHEN m.params_json LIKE '%request_classification%' THEN m.params_json
+          WHEN json_valid(m.params_json) THEN
+            CASE WHEN json_type(m.params_json, '$.active_image_input') = 'true' THEN m.params_json END
+     END,
+     CASE WHEN m.usage_json LIKE '%output_image_tokens%' THEN m.usage_json END"
   } else {
     "NULL, NULL"
   };
   // Older requests may identify the protocol only in usage.kind.
-  let kind = if schema.has_params_json() && matches!(filter, ContentFilter::Text) {
+  let kind = if schema.has_params_json() {
     "CASE WHEN json_valid(m.usage_json) THEN json_extract(m.usage_json, '$.kind') END"
   } else {
     "NULL"
@@ -84,19 +93,17 @@ pub(super) fn append_content_filter(
           .unwrap_or_default()
       };
       let routed = [text(1), text(2)].into_iter().flatten().any(|s| !s.trim().is_empty());
-      let usage = json(6);
-      let label = llm_operation(
-        text(0),
-        text(7).or_else(|| usage["kind"].as_str()),
-        routed,
-        text(3),
-        text(4),
-      );
-      let image = image_operation(label, &json(5), &usage).is_some();
+      let label = llm_operation(text(0), text(7), routed, text(3), text(4));
+      let params = json(5);
+      if require_input && !has_image_input(label, &params) {
+        return Ok(false);
+      }
+      let image = || image_operation(label, &params, &json(6)).is_some();
       Ok(match filter {
-        ContentFilter::Image => image,
+        ContentFilter::Any => true,
+        ContentFilter::Image => image(),
         ContentFilter::Text => {
-          !image
+          !image()
             && matches!(
               label,
               Some("responses" | "responses_compact" | "chat_completions" | "messages")

@@ -75,10 +75,11 @@ export interface TrendModel {
   total_tokens: number | null;
 }
 export interface ImageActivity {
+  requests: number;
   edits: number;
   generations: number;
   variations: number;
-  understanding: number;
+  inputs: number;
   breakdown_reports: number;
   recovered: number;
   total_tokens: number | null;
@@ -99,7 +100,18 @@ export interface StorageSummary {
   }[];
 }
 
-interface TrafficSummary {
+export interface ImageInputCounts {
+  user: number;
+  tool: number;
+}
+
+export interface ImageIndicators {
+  active_image_input?: boolean | null;
+  image_input?: ImageInputCounts | null;
+  output_image_tokens?: number | null;
+}
+
+interface TrafficSummary extends ImageIndicators {
   request_id: string;
   started_at_ms: number;
   elapsed_ms: number | null;
@@ -110,10 +122,8 @@ interface TrafficSummary {
   account_id: string | null;
   model: string | null;
   compaction?: boolean | null;
-  image_understanding?: boolean | null;
   input_image_tokens?: number | null;
   input_text_tokens?: number | null;
-  output_image_tokens?: number | null;
   output_text_tokens?: number | null;
   priority?: boolean | null;
   received_bytes: number | null;
@@ -239,7 +249,7 @@ export interface WebActions {
   fetches: number;
 }
 
-export interface RequestSummary {
+export interface RequestSummary extends ImageIndicators {
   row_id: string;
   day: string;
   request_id: string;
@@ -493,6 +503,7 @@ export interface RequestFilters {
   url_path: string;
   status: string;
   errors_only: boolean;
+  has_image_input: boolean;
   operation?: RequestOperation | "images";
 }
 
@@ -531,6 +542,7 @@ export type InspectQuery =
       status?: number;
       errors_only?: boolean;
       images_only?: boolean;
+      has_image_input?: boolean;
       operation?: RequestOperation;
       query?: string;
     }

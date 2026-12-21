@@ -2,7 +2,7 @@ use rusqlite::types::Value as SqlValue;
 use rusqlite::{functions::FunctionFlags, params_from_iter, Connection};
 use std::path::Path;
 
-use super::images::{append_content_filter, ContentFilter};
+use super::images::{append_content_filter, has_image_input, image_input_counts, ContentFilter};
 use super::url_paths::register_url_path_function;
 use super::{LatestRequests, RequestCursor, RequestListOptions, RequestOperation, RequestPage, RequestSummary};
 use crate::days::{request_day_files, DayFile};
@@ -146,7 +146,7 @@ fn list_split_day_requests(
   schema: RequestSchema,
 ) -> Result<Vec<RequestSummary>> {
   let json_columns = if schema.has_params_json() {
-    "m.params_json, c.ctx_json, CASE WHEN json_valid(m.usage_json) THEN json_extract(m.usage_json, '$.kind') END"
+    "m.params_json, c.ctx_json, m.usage_json"
   } else {
     "NULL, NULL, NULL"
   };
@@ -297,10 +297,15 @@ fn append_operation_filters(
       sql.push_str(" AND 0");
       return Ok(());
     }
-    return append_content_filter(conn, sql, schema, ContentFilter::Text);
+    return append_content_filter(conn, sql, schema, ContentFilter::Text, options.has_image_input);
   }
-  if options.images_only {
-    append_content_filter(conn, sql, schema, ContentFilter::Image)?;
+  if options.images_only || options.has_image_input {
+    let filter = if options.images_only {
+      ContentFilter::Image
+    } else {
+      ContentFilter::Any
+    };
+    append_content_filter(conn, sql, schema, filter, options.has_image_input)?;
   }
   let Some(operation) = options.operation else {
     return Ok(());
@@ -397,24 +402,30 @@ fn request_summary_from_row(
   day: &str,
   schema: RequestSchema,
 ) -> rusqlite::Result<RequestSummary> {
-  let params_json: Option<String> = row.get(14)?;
-  let request_classification = params_json
-    .as_deref()
-    .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
-    .and_then(|params| params.get("request_classification").cloned())
-    .and_then(|classification| serde_json::from_value(classification).ok());
-  let ctx_json: Option<String> = row.get(15)?;
   let text = |index: usize| row.get_ref(index).ok()?.as_str().ok();
+  let json = |index| {
+    text(index)
+      .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+      .unwrap_or_default()
+  };
+  let params = json(14);
+  let usage = json(16);
+  let request_classification = params
+    .get("request_classification")
+    .and_then(|classification| serde_json::from_value(classification.clone()).ok());
   let routed = [text(7), text(8)].into_iter().flatten().any(|s| !s.trim().is_empty());
-  let protocol = tokn_core::endpoint::llm_operation(text(2), text(16), routed, text(10), text(17));
+  let protocol = tokn_core::endpoint::llm_operation(text(2), usage["kind"].as_str(), routed, text(10), text(17));
   Ok(RequestSummary {
-    routing: super::RoutingSummary::from_context(ctx_json.as_deref()),
+    routing: super::RoutingSummary::from_context(text(15)),
     row_id: row.get(13)?,
     day: day.to_string(),
     request_id: row.get(0)?,
     ts: schema.normalized_timestamp(row.get(1)?),
     endpoint: row.get(2)?,
     protocol,
+    active_image_input: has_image_input(protocol, &params),
+    image_input: image_input_counts(&params),
+    output_image_tokens: usage["output_image_tokens"].as_u64(),
     request_classification,
     status: sqlite_status(row.get(3)?),
     request_error: row.get(4)?,
