@@ -88,8 +88,7 @@ pub(super) fn read(
   let Some(row) = rows.next()? else {
     return Ok(None);
   };
-  let text = |column: &str| row.get_ref(column).ok()?.as_str().ok();
-  let operation = RequestOperation::from_metadata(text("endpoint"), text("model"), text("inbound_req_url"));
+  let operation = recorded_operation(row);
   let transcription = operation == Some(RequestOperation::Transcription);
   if transcription != matches!(selection, Selection::Transcript | Selection::Recording) {
     return Ok(None);
@@ -121,6 +120,66 @@ const RESPONSE_SLOTS: [(u8, &str, &str); 2] = [
   (INBOUND_RESPONSE_SLOT, "inbound_resp_headers", "inbound_resp_body"),
   (OUTBOUND_RESPONSE_SLOT, "outbound_resp_headers", "outbound_resp_body"),
 ];
+
+fn recorded_operation(row: &Row<'_>) -> Option<RequestOperation> {
+  let text = |column: &str| row.get_ref(column).ok()?.as_str().ok();
+  RequestOperation::from_metadata(text("endpoint"), text("model"), text("inbound_req_url"))
+}
+
+/// Trends needs just one direction. The other may contain the entire conversation
+/// or a large collection of Web results, even on days with inline captures.
+pub(super) fn operation_body(
+  conn: &DayConnection,
+  id: &str,
+  operation: RequestOperation,
+) -> Result<Option<CapturedBody>> {
+  let (sql, slots) = match operation {
+    RequestOperation::Approval => (
+      "SELECT endpoint, model, inbound_req_url, inbound_resp_headers, inbound_resp_body, outbound_resp_headers, outbound_resp_body
+       FROM requests WHERE request_id = ?1 LIMIT 2",
+      RESPONSE_SLOTS,
+    ),
+    RequestOperation::Web => (
+      "SELECT endpoint, model, inbound_req_url, inbound_req_headers, inbound_req_body, outbound_req_headers, outbound_req_body
+       FROM requests WHERE request_id = ?1 LIMIT 2",
+      REQUEST_SLOTS,
+    ),
+    RequestOperation::Transcription => return Ok(None),
+  };
+  let mut stmt = conn.prepare_cached(sql)?;
+  let mut rows = stmt.query([id])?;
+  let Some(row) = rows.next()? else { return Ok(None) };
+  if recorded_operation(row) != Some(operation) {
+    return Ok(None);
+  }
+  // A corrupt object or missing delta parent should affect only that request.
+  // Surface database and file-access failures so the day can be retried.
+  let body = match read_body(conn, id, row, slots) {
+    Err(error) if corrupt_body(&error) => return Ok(None),
+    result => result?,
+  };
+  // Old schemas allowed duplicate IDs. A usage row cannot disambiguate them.
+  Ok(if rows.next()?.is_none() { body } else { None })
+}
+
+fn corrupt_body(error: &crate::Error) -> bool {
+  use crate::Error::{Database, Io};
+  use std::io::ErrorKind;
+  use tokn_persistence::Error as StoreError;
+
+  match error {
+    Io { source }
+    | Database {
+      source: StoreError::Io { source },
+    } => {
+      matches!(source.kind(), ErrorKind::InvalidData | ErrorKind::UnexpectedEof)
+    }
+    Database {
+      source: StoreError::Sqlite { source },
+    } => matches!(source, rusqlite::Error::QueryReturnedNoRows),
+    _ => false,
+  }
+}
 
 // Trends already knows the request ID and operation. Never load the prompt
 // or source images to recover a missing provider usage report.
@@ -214,7 +273,7 @@ impl CapturedBody {
     serde_json::from_slice(&self.decode()?).map_err(|error| error.to_string())
   }
 
-  pub(super) fn response_bytes(mut self) -> std::result::Result<Vec<u8>, String> {
+  pub(super) fn json_or_stream_bytes(mut self) -> std::result::Result<Vec<u8>, String> {
     // Inline captures from earlier gateways can retain a wire encoding
     // header even when the stored JSON or event stream is already decoded.
     let raw = self.bytes.trim_ascii_start();

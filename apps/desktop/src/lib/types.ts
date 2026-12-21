@@ -50,6 +50,14 @@ export interface TrendDay extends DailyActivity {
   models: TrendModel[];
   approval?: OperationActivity | null;
   web?: OperationActivity | null;
+  operation_cursor?: string;
+}
+export interface OperationBreakdown {
+  accepted: number;
+  rejected: number;
+  queries: number;
+  fetches: number;
+  web_classified: number;
 }
 export interface OperationActivity {
   requests: number;

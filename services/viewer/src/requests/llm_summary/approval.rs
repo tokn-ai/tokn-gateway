@@ -3,7 +3,7 @@
 use serde::Serialize;
 use serde_json::Value;
 
-use super::truncate_text;
+use super::{response_events, truncate_text, ResponseOutput};
 
 const MAX_REVIEW_CHARS: usize = 2_048;
 const START: &str = ">>> APPROVAL REQUEST START";
@@ -55,6 +55,30 @@ impl ApprovalReview {
       if let Some(item) = response["output"].as_array().and_then(|items| items.last()) {
         self.collect_decision(item);
       }
+    }
+  }
+
+  pub(super) fn collect_stream(&mut self, text: &str, indexed: Option<&ResponseOutput>) {
+    // A terminal event supersedes all earlier items. Scanning from the end
+    // lets Trends skip deltas and intermediate reasoning on complete streams.
+    for event in response_events(text).rev() {
+      match event["type"].as_str() {
+        Some("response.completed") => return self.collect_response(&event["response"]),
+        Some("response.failed" | "response.incomplete" | "error") => return,
+        _ => {}
+      }
+    }
+    // A capture can end after output_item.done. Reuse the items indexed by
+    // Investigate or, for Trends, index them only when this fallback is needed.
+    let mut fallback = ResponseOutput::default();
+    let output = indexed.unwrap_or_else(|| {
+      for event in response_events(text).filter(|event| event["type"] == "response.output_item.done") {
+        fallback.record_done(event);
+      }
+      &fallback
+    });
+    if let Some(item) = output.items.values().next_back() {
+      self.collect_decision(item);
     }
   }
 

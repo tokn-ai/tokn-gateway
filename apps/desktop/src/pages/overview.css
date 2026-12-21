@@ -39,6 +39,7 @@
 }
 .trend-title span,
 .trend-card-heading > span,
+.trend-count-progress,
 .trend-empty,
 .trend-sample,
 .trend-storage,
@@ -209,6 +210,12 @@
   font-size: 15px;
   font-weight: 600;
   line-height: 1.4;
+}
+.trend-operation-measures > div:nth-child(-n + 3) dd {
+  font-size: 18px;
+}
+.trend-operation-measures > div:nth-child(-n + 2) dd {
+  color: var(--ui-accent-strong);
 }
 .trend-failures {
   color: var(--ui-error);

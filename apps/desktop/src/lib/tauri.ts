@@ -10,6 +10,7 @@ import type {
   GatewayConfiguration,
   GatewayRuntime,
   TrendDay,
+  OperationBreakdown,
   StorageSummary,
   RecordedRequest,
   LiveSnapshot,
@@ -69,6 +70,8 @@ export const api = {
   usage: () => invoke<UsageSummary[]>("read_usage"),
   trendsPeriod: (end_day: string, days: number) =>
     invoke<TrendDay[]>("read_trends_period", { end_day, days }),
+  operationBreakdown: (day: string, cursor: string) =>
+    invoke<OperationBreakdown>("read_operation_breakdown", { day, cursor }),
   transcriptionActivity: (day: string) =>
     invoke<TranscriptionActivity>("read_transcription_activity", { day }),
   storageSummary: () => invoke<StorageSummary>("read_storage_summary"),

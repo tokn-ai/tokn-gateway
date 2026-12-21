@@ -8,8 +8,10 @@ use super::schema::read_schema_version;
 use crate::{Result, UsageSummary, UsageSummaryError};
 
 mod images;
+mod operations;
 mod period;
 pub use images::{trends_model_usage, ImageActivity};
+pub use operations::{operation_breakdown, OperationBreakdown};
 pub use period::{trends_period, OperationActivity, TrendDay, TrendModel};
 
 /// Report recorded usage without creating or migrating the selected database.

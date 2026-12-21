@@ -2,10 +2,12 @@ mod approval;
 mod capture;
 mod images;
 mod multipart;
+mod operation;
 mod transcription;
 
 pub use approval::ApprovalReview;
 pub use images::{ImageRequestSummary, ImageSettings, ImageUsage};
+pub(crate) use operation::{saved_operation, SavedOperation};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -192,7 +194,7 @@ fn load_request_content(
     }
   }
   if let Some(response) = capture.response {
-    match response.response_bytes() {
+    match response.json_or_stream_bytes() {
       Ok(bytes) => collect_response(&bytes, &mut content),
       Err(error) => content.warning("response summary unavailable", error),
     }
@@ -250,7 +252,7 @@ pub(crate) fn saved_image_usage(
   let conn = archive.take().or_else(|| file.open().ok().flatten())?;
   let response = capture::image_response(&conn, id, operation);
   *archive = (!conn.is_live()).then_some(conn);
-  let bytes = response.ok()??.response_bytes().ok()?;
+  let bytes = response.ok()??.json_or_stream_bytes().ok()?;
   let report = if bytes.trim_ascii_start().starts_with(b"{") {
     serde_json::from_slice::<Report>(&bytes).ok()?
   } else {
@@ -262,6 +264,14 @@ pub(crate) fn saved_image_usage(
       .find(|report| completed_image_event(report.r#type.as_deref()))?
   };
   report.usage.is_object().then(|| ImageUsage::read(&report.usage))
+}
+
+fn response_events(text: &str) -> impl DoubleEndedIterator<Item = Value> + '_ {
+  text
+    .lines()
+    .filter_map(|line| line.strip_prefix("data:").map(str::trim))
+    .filter(|&line| line != "[DONE]")
+    .filter_map(|line| serde_json::from_str(line).ok())
 }
 
 fn collect_response(body: &[u8], content: &mut CollectedContent) {
@@ -282,16 +292,7 @@ fn collect_response(body: &[u8], content: &mut CollectedContent) {
   // Responses streams can contain both output_item.done and response.completed.
   // Index finals by output position so an image is never listed twice.
   let mut output = ResponseOutput::default();
-  for line in text
-    .lines()
-    .filter_map(|line| line.strip_prefix("data:").map(str::trim))
-  {
-    if line == "[DONE]" {
-      continue;
-    }
-    let Ok(event) = serde_json::from_str::<Value>(line) else {
-      continue;
-    };
+  for event in response_events(text) {
     found_event = true;
     if content.image_request.is_some() {
       if completed_image_event(event["type"].as_str()) {
@@ -304,12 +305,8 @@ fn collect_response(body: &[u8], content: &mut CollectedContent) {
   for item in output.items.values() {
     collect_item(item, "output", content);
   }
-  // Some captures end after output_item.done. A terminal event always
-  // takes precedence, including failed and incomplete responses.
-  if !output.terminal {
-    if let (Some(review), Some(item)) = (&mut content.approval_review, output.items.values().next_back()) {
-      review.collect_decision(item);
-    }
+  if let Some(review) = &mut content.approval_review {
+    review.collect_stream(text, Some(&output));
   }
   if !found_event {
     content.warning("response summary unavailable", "body is not JSON or recognized SSE");
@@ -338,12 +335,18 @@ fn collect_response_value(response: &Value, content: &mut CollectedContent) {
 struct ResponseOutput {
   items: BTreeMap<u64, Value>,
   images: HashMap<String, u64>,
-  terminal: bool,
 }
 
 impl ResponseOutput {
   fn next_index(&self) -> u64 {
     self.items.last_key_value().map_or(0, |(key, _)| key.saturating_add(1))
+  }
+
+  fn record_done(&mut self, mut event: Value) {
+    let index = event["output_index"].as_u64().unwrap_or_else(|| self.next_index());
+    if let Some(item) = event.get_mut("item") {
+      self.record(index, item.take());
+    }
   }
 
   fn record(&mut self, mut index: u64, item: Value) {
@@ -372,24 +375,14 @@ impl ResponseOutput {
 
 fn collect_response_event(mut event: Value, output: &mut ResponseOutput, content: &mut CollectedContent) {
   match event.get("type").and_then(Value::as_str) {
-    Some("response.output_item.done") => {
-      let index = event["output_index"].as_u64().unwrap_or_else(|| output.next_index());
-      if let Some(item) = event.get_mut("item") {
-        output.record(index, item.take());
-      }
-    }
+    Some("response.output_item.done") => output.record_done(event),
     Some("response.completed") => {
-      output.terminal = true;
-      if let Some(review) = &mut content.approval_review {
-        review.collect_response(&event["response"]);
-      }
       if let Some(items) = event.pointer_mut("/response/output").and_then(Value::as_array_mut) {
         for (index, item) in items.iter_mut().enumerate() {
           output.record(index as u64, item.take());
         }
       }
     }
-    Some("response.failed" | "response.incomplete" | "error") => output.terminal = true,
     Some("message_stop") => {
       if let Some(message) = event.get("message") {
         collect_item(message, "output", content);

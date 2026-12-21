@@ -7,7 +7,7 @@ import { useResource } from "../lib/useResource";
 import { RequestHistory } from "./overview/RequestHistory";
 import { ImageSummary } from "./overview/ImageSummary";
 import { ModelUsage } from "./overview/ModelUsage";
-import { OperationSummary } from "./overview/OperationSummary";
+import { OperationSummaries } from "./overview/OperationSummaries";
 import { calendarStart } from "./overview/investigation-calendar";
 import { TranscriptionSummary } from "./overview/TranscriptionSummary";
 import {
@@ -197,17 +197,14 @@ function Report({
           storage_error={storage.error}
           onOpenDay={onOpenDay}
         />
-        {(["approval", "web"] as const).map((operation) => (
-          <OperationSummary
-            key={operation}
-            operation={operation}
-            rows={rows}
-            calendar_only={calendar_only}
-            status={status}
-            period={investigation}
-            onOpenDay={onOpenDay}
-          />
-        ))}
+        <OperationSummaries
+          active={active}
+          rows={rows}
+          calendar_only={calendar_only}
+          status={status}
+          period={investigation}
+          onOpenDay={onOpenDay}
+        />
       </div>
       <ModelUsage
         rows={rows}

@@ -3,6 +3,7 @@ import type {
   DailyActivity,
   ImageActivity,
   OperationActivity,
+  OperationBreakdown,
   RequestFilters,
   RequestPage,
   StorageSummary,
@@ -231,7 +232,7 @@ export function operationActivity(
       const { requests, failed, total_tokens } = activity;
       const { median_ms } = latencyPercentiles([activity]);
       return [
-        [row.day, { requests, failed, total_tokens, median_ms }] as const,
+        [row.day, { row, requests, failed, total_tokens, median_ms }] as const,
       ];
     }),
   );
@@ -242,6 +243,70 @@ export function operationActivity(
     active_days: reports.length,
     ...latencyPercentiles(reports),
     days,
+  };
+}
+
+export type OperationResults = Readonly<
+  Record<string, OperationBreakdown | null>
+>;
+
+// Reads arrive one day at a time. Keep this separate from the latency sort.
+export function operationBreakdown(
+  operation: TrendOperation,
+  rows: TrendDay[],
+  results: OperationResults,
+) {
+  let accepted = 0;
+  let rejected = 0;
+  let queries = 0;
+  let fetches = 0;
+  let unknown = 0;
+  let pending = 0;
+  let errors = 0;
+  let classified = 0;
+  let checked = 0;
+  for (const row of rows) {
+    const activity = row[operation];
+    if (!activity?.requests) continue;
+    // A failed review has no decision. A failed Web request can still
+    // contain several attempted queries or fetches.
+    const eligible =
+      activity.requests - (operation === "approval" ? activity.failed : 0);
+    checked += activity.requests - eligible;
+    if (!eligible) continue;
+    const result = results[row.day];
+    if (!row.operation_cursor) {
+      unknown += eligible;
+    } else if (result === undefined) {
+      pending++;
+      continue;
+    } else if (result === null) {
+      errors++;
+      continue;
+    } else if (operation === "approval") {
+      accepted += result.accepted;
+      rejected += result.rejected;
+      classified += result.accepted + result.rejected;
+      unknown += eligible - result.accepted - result.rejected;
+    } else {
+      queries += result.queries;
+      fetches += result.fetches;
+      classified += result.web_classified;
+      unknown += eligible - result.web_classified;
+    }
+    checked += eligible;
+  }
+  const available = classified > 0 || !(pending || errors || unknown);
+  return {
+    accepted,
+    rejected,
+    queries,
+    fetches,
+    unknown,
+    checked,
+    pending,
+    errors,
+    available,
   };
 }
 

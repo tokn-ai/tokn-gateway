@@ -197,11 +197,19 @@ To investigate a routing decision or a failure, use the request context.
   It leaves model usage and token totals unchanged. Use **Refresh** to
   include newly completed requests.
 
-  **Approval requests** and **Web requests** show counts, failures, median
-  and P95 latency, and tokens when reported. These requests already count
-  toward daily and model totals. Failures reflect request errors and non-2xx
-  responses. Trends reads usage metadata only for these two groups. Open a
-  request in Investigate to see the decision or Web actions.
+  **Approval requests** shows accepted, rejected and failed reviews.
+  A request error or non-2xx response counts as a failure even if a decision
+  was recorded. Successful reviews with no saved decision remain unknown.
+
+  **Web requests** counts each search as a query and each open, click or
+  find as a fetch. A batch counts as one request and can include several
+  actions of either kind. Actions include attempts in failed requests.
+  The failed count measures requests.
+
+  Both cards include median and P95 latency and reported tokens. These
+  requests already count toward daily and model totals. Trends reads saved
+  decisions and commands one day at a time, including archived dates.
+  Hover over a date in Investigate's calendar to see that day's counts.
 
 ## Manage the gateway
 

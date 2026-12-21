@@ -7,6 +7,7 @@ import {
   imageActivity,
   modelUsage,
   operationActivity,
+  operationBreakdown,
   trendBatches,
   transcriptionTotals,
 } from "./trends";
@@ -266,7 +267,7 @@ const approval = {
 };
 const web = { requests: 1, failed: 0, total_tokens: null, latency_ms: [] };
 const operation_rows = [
-  { ...history[0], day: most_recent, approval, web },
+  { ...history[0], day: most_recent, approval, web, operation_cursor: "a" },
   {
     ...history[1],
     day: "2024-03-13",
@@ -278,6 +279,7 @@ const calendar_only = [
   {
     ...history[0],
     day: "2024-03-01",
+    operation_cursor: "b",
     approval,
     web: { ...web, total_tokens: 0, latency_ms: [50] },
   },
@@ -290,6 +292,7 @@ assert.equal(reviews.active_days, 2);
 assert.equal(reviews.median_ms, 35);
 assert.equal(reviews.p95_ms, 1000);
 assert.deepEqual(reviews.days.get("2024-03-01"), {
+  row: calendar_only[0],
   requests: 3,
   failed: 1,
   total_tokens: 80,
@@ -304,6 +307,75 @@ assert.equal(searches.median_ms, undefined);
 assert.equal(searches.days.get("2024-03-01")?.total_tokens, 0);
 assert.equal(operationActivity("web", calendar_only).total_tokens, 0);
 assert.equal(operationActivity("approval", history).days.size, 0);
+
+const actions = {
+  accepted: 1,
+  rejected: 1,
+  queries: 4,
+  fetches: 2,
+  web_classified: 1,
+};
+const results = {
+  [most_recent]: actions,
+  "2024-03-01": { ...actions, accepted: 0, rejected: 2, queries: 0 },
+};
+// The older review has no cursor. It remains unknown, including while
+// details for today are still loading or need a retry.
+const pending = operationBreakdown("approval", operation_rows, {});
+assert.equal(pending.pending, 1);
+assert.equal(pending.checked, reviews.requests - 2);
+assert.equal(pending.unknown, 1);
+assert.equal(pending.available, false);
+const unavailable = operationBreakdown("approval", operation_rows, {
+  [most_recent]: null,
+});
+assert.equal(unavailable.errors, 1);
+assert.equal(unavailable.pending, 0);
+assert.equal(unavailable.unknown, 1);
+assert.equal(unavailable.available, false);
+const decisions = operationBreakdown("approval", operation_rows, results);
+assert.equal(decisions.available, true);
+assert.equal(decisions.checked, reviews.requests);
+assert.equal(decisions.accepted, 1);
+assert.equal(decisions.rejected, 1);
+assert.equal(decisions.unknown, 1);
+assert.equal(
+  decisions.accepted + decisions.rejected + decisions.unknown + reviews.failed,
+  reviews.requests,
+);
+const extra = reviews.days.get("2024-03-01")!.row;
+assert.equal(operationBreakdown("approval", [extra], results).rejected, 2);
+assert.equal(
+  operationBreakdown("approval", [extra], { "2024-03-01": null }).errors,
+  1,
+);
+assert.equal(decisions.errors, 0);
+
+// Failures need no decision lookup. Web actions can be batched and
+// can still be counted on a failed request.
+const failed_row = {
+  ...operation_rows[0],
+  approval: { ...approval, failed: approval.requests },
+  web: { ...web, failed: 1 },
+};
+const failed_reviews = operationBreakdown("approval", [failed_row], {});
+assert.equal(failed_reviews.available, true);
+assert.equal(failed_reviews.pending, 0);
+assert.equal(failed_reviews.unknown, 0);
+const attempts = operationBreakdown("web", [failed_row], results);
+assert.equal(attempts.queries, 4);
+assert.equal(attempts.fetches, 2);
+assert.equal(attempts.checked, 1);
+assert.equal(attempts.unknown, 0);
+const only_fetches = operationBreakdown("web", [extra], results);
+assert.equal(only_fetches.available, true);
+assert.equal(only_fetches.queries, 0);
+const missing_log = operationBreakdown("web", operation_rows, {
+  [most_recent]: { ...actions, queries: 0, fetches: 0, web_classified: 0 },
+});
+assert.equal(missing_log.available, false);
+assert.equal(missing_log.unknown, 1);
+assert.equal(missing_log.errors, 0);
 const picker = {
   start: "2024-03-01",
   end: most_recent,

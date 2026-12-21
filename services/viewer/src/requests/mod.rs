@@ -25,4 +25,4 @@ pub use url_paths::list_request_url_paths;
 
 pub(crate) use images::image_operation;
 pub(crate) use list::list_day_requests_best_effort;
-pub(crate) use llm_summary::{saved_image_usage, transcription_text};
+pub(crate) use llm_summary::{saved_image_usage, saved_operation, transcription_text, SavedOperation};
