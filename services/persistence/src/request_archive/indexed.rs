@@ -272,6 +272,26 @@ impl<R: Read + Seek> IndexedPackReader<R> {
 
   /// Read a body and its capture flags, following only its own delta chain.
   pub fn read_body(&self, request_id: &str, slot: u8) -> io::Result<Option<(Vec<u8>, u8)>> {
+    self.read_body_inner(request_id, slot, None)
+  }
+
+  /// Reuse verified objects when reading a batch from this immutable pack.
+  /// Keep the cache local to this reader and always look up each slot's flags.
+  pub fn read_body_cached(
+    &self,
+    request_id: &str,
+    slot: u8,
+    cache: &mut crate::BodyReadCache,
+  ) -> io::Result<Option<(Vec<u8>, u8)>> {
+    self.read_body_inner(request_id, slot, Some(cache))
+  }
+
+  fn read_body_inner(
+    &self,
+    request_id: &str,
+    slot: u8,
+    cache: Option<&mut crate::BodyReadCache>,
+  ) -> io::Result<Option<(Vec<u8>, u8)>> {
     if usize::from(slot) >= FIELDS.len() {
       return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid request body slot"));
     }
@@ -299,7 +319,7 @@ impl<R: Read + Seek> IndexedPackReader<R> {
       .try_borrow_mut()
       .map_err(|_| io::Error::other("request archive reader is already in use"))?;
     let mut objects = self.metadata.prepare(LOOKUP_OBJECT).map_err(invalid_data)?;
-    let body = objects::read_indexed_body(&mut *input, ordinal, MAX_DEPTH, |ordinal| {
+    let body = objects::read_indexed_body(&mut *input, ordinal, MAX_DEPTH, cache, |ordinal| {
       let entry = objects.query_row([sql_int(ordinal)?], read_object)?;
       if entry.offset < HEADER_LEN
         || entry
@@ -689,6 +709,48 @@ mod tests {
     }
     assert_eq!(first_read.get(), HEADER_LEN);
     assert!(reader.read_body("missing", 0)?.is_none());
+    Ok(())
+  }
+
+  #[test]
+  fn cached_reads_skip_verified_bases_and_shared_objects() -> anyhow::Result<()> {
+    use super::super::{INBOUND_REQUEST_SLOT, OUTBOUND_REQUEST_SLOT};
+
+    let (snapshot, target) = fixture()?;
+    let mut bytes = Vec::new();
+    write(&snapshot, &mut bytes, &mut |_| Ok(()))?;
+    let first_read = Cell::new(u64::MAX);
+    let reader = IndexedPackReader::open(
+      ObservedReader {
+        input: Cursor::new(&bytes),
+        first_read: &first_read,
+      },
+      Duration::ZERO,
+    )?;
+    let delta_offset: u64 = reader.connection().query_row(
+      "SELECT logical_offset FROM tokn_archive_objects WHERE depth = 1",
+      [],
+      |row| number(row, 0),
+    )?;
+    let mut cache = crate::BodyReadCache::default();
+    reader
+      .read_body_cached("first", INBOUND_REQUEST_SLOT, &mut cache)?
+      .unwrap();
+    assert_eq!(first_read.replace(u64::MAX), HEADER_LEN);
+
+    let (body, _) = reader
+      .read_body_cached("second", INBOUND_REQUEST_SLOT, &mut cache)?
+      .unwrap();
+    assert_eq!(body, target.as_bytes());
+    assert_eq!(first_read.replace(u64::MAX), delta_offset);
+    let (shared, _) = reader
+      .read_body_cached("second", OUTBOUND_REQUEST_SLOT, &mut cache)?
+      .unwrap();
+    assert_eq!(shared, body);
+    assert_eq!(first_read.get(), u64::MAX);
+
+    reader.read_body("second", INBOUND_REQUEST_SLOT)?.unwrap();
+    assert_eq!(first_read.get(), HEADER_LEN);
     Ok(())
   }
 

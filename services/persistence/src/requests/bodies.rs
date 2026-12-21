@@ -4,7 +4,7 @@
 use crate::request_archive::{
   apply_body_delta, decode_body, encode_body_delta, paired_base_slot, BODY_IS_DECODED, BODY_IS_TEXT, MAX_BODY_BYTES,
 };
-use crate::Result;
+use crate::{BodyReadCache, Result};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
@@ -19,6 +19,8 @@ use cache::{Turn, Update};
 
 type Hash = [u8; 32];
 const PAYLOAD_LOOKUP: &str = "SELECT payload FROM body_objects WHERE hash=?1";
+// A cached full body needs only its metadata. Fetch its BLOB separately on a miss.
+const METADATA_LOOKUP: &str = "SELECT base, depth, size, length(payload), NULL FROM body_objects WHERE hash=?1";
 
 macro_rules! object_lookup {
   ($table:literal) => {
@@ -59,6 +61,23 @@ pub(crate) fn all_objects_reachable(conn: &Connection, schema: &str) -> rusqlite
 /// Read a referenced body and its per-capture flags. An absent reference lets
 /// readers fall back to the inline column in databases with older captures.
 pub fn read(conn: &Connection, id: &str, slot: u8) -> Result<Option<(Vec<u8>, u8)>> {
+  read_slot(conn, id, slot, |hash| read_object(conn, hash))
+}
+
+/// Reuse verified bodies across a batch of reads from the same snapshot.
+/// Flags are still read from the selected capture, never from its body.
+pub fn read_cached(conn: &Connection, id: &str, slot: u8, cache: &mut BodyReadCache) -> Result<Option<(Vec<u8>, u8)>> {
+  read_slot(conn, id, slot, |hash| {
+    load_object(conn, METADATA_LOOKUP, PAYLOAD_LOOKUP, hash, Some(cache))
+  })
+}
+
+fn read_slot(
+  conn: &Connection,
+  id: &str,
+  slot: u8,
+  resolve: impl FnOnce(&Hash) -> Result<Vec<u8>>,
+) -> Result<Option<(Vec<u8>, u8)>> {
   let mut statement =
     conn.prepare_cached("SELECT body_hash, flags FROM request_bodies WHERE request_id=?1 AND slot=?2")?;
   let mut rows = statement.query((id, slot))?;
@@ -69,12 +88,12 @@ pub fn read(conn: &Connection, id: &str, slot: u8) -> Result<Option<(Vec<u8>, u8
   }
   // Keep the reference cursor open during reconstruction, so every SELECT
   // sees the same SQLite read snapshot even if the writer replaces this slot.
-  Ok(Some((read_object(conn, &row.get(0)?)?, flags)))
+  Ok(Some((resolve(&row.get(0)?)?, flags)))
 }
 
 /// The caller pins a read snapshot (or opens an immutable source).
 pub(crate) fn read_object(conn: &Connection, hash: &Hash) -> Result<Vec<u8>> {
-  load_object(conn, object_lookup!("body_objects"), PAYLOAD_LOOKUP, hash)
+  load_object(conn, object_lookup!("body_objects"), PAYLOAD_LOOKUP, hash, None)
 }
 
 /// History import attaches several day databases to a single transaction.
@@ -82,7 +101,7 @@ pub(crate) fn read_attached_object(conn: &Connection, schema: &str, hash: &Hash)
   let schema = crate::migrate::quote_ident(schema);
   let lookup = format!(object_lookup!("{schema}.body_objects"), schema = schema);
   let payload = format!("SELECT payload FROM {schema}.body_objects WHERE hash=?1");
-  load_object(conn, &lookup, &payload, hash)
+  load_object(conn, &lookup, &payload, hash, None)
 }
 
 struct Object {
@@ -93,12 +112,18 @@ struct Object {
   full: Option<Vec<u8>>,
 }
 
-fn load_object(conn: &Connection, lookup: &str, payload_lookup: &str, hash: &Hash) -> Result<Vec<u8>> {
+fn load_object(
+  conn: &Connection,
+  lookup: &str,
+  payload_lookup: &str,
+  hash: &Hash,
+  mut cache: Option<&mut BodyReadCache>,
+) -> Result<Vec<u8>> {
   let mut objects = conn.prepare_cached(lookup)?;
   let mut current = *hash;
   let mut expected_depth = None;
   let mut chain = Vec::new();
-  let mut bytes = loop {
+  let (mut bytes, mut reconstructed_depth) = loop {
     let Object {
       base,
       depth,
@@ -117,28 +142,51 @@ fn load_object(conn: &Connection, lookup: &str, payload_lookup: &str, hash: &Has
     if depth > MAX_DELTA_DEPTH || expected_depth.is_some_and(|expected| expected != depth) {
       return Err(io::Error::new(io::ErrorKind::InvalidData, "inconsistent live body delta depth").into());
     }
-    match (base, depth.checked_sub(1), full) {
-      (None, None, Some(full)) => {
-        validate_hash(&full, &current)?;
-        break full;
-      }
-      (Some(base), Some(parent_depth), None) if size as usize <= MAX_BODY_BYTES && payload_len <= size => {
-        chain.push((current, size as usize));
-        current = base;
-        expected_depth = Some(parent_depth);
+    let parent = match (base, depth.checked_sub(1)) {
+      (None, None) if payload_len == size => None,
+      (Some(base), Some(parent_depth)) if size as usize <= MAX_BODY_BYTES && payload_len <= size => {
+        Some((base, parent_depth))
       }
       _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid live body object").into()),
+    };
+    let depth = usize::from(depth);
+    if let Some(bytes) = cache
+      .as_deref()
+      .and_then(|cache| cache.get(&current, depth, size as usize))
+    {
+      break (bytes, depth);
     }
+    if let Some((base, parent_depth)) = parent {
+      chain.push((current, size as usize));
+      current = base;
+      expected_depth = Some(parent_depth);
+      continue;
+    }
+    let full = match full {
+      Some(bytes) => bytes,
+      None => conn
+        .prepare_cached(payload_lookup)?
+        .query_row([current], |row| row.get(0))?,
+    };
+    validate_hash(&full, &current)?;
+    if let Some(cache) = cache.as_deref_mut() {
+      cache.insert(current, depth, &full);
+    }
+    break (full, depth);
   };
 
-  // Keep at most one patch and the adjacent reconstructed bodies in memory,
-  // even when reading the longest supported chain.
+  // Apart from the optional cache, keep only one patch and its adjacent
+  // reconstructed bodies in memory, even for the longest supported chain.
   if !chain.is_empty() {
     let mut payloads = conn.prepare_cached(payload_lookup)?;
     for (hash, size) in chain.into_iter().rev() {
       let payload: Vec<u8> = payloads.query_row([hash], |row| row.get(0))?;
       bytes = apply_body_delta(&bytes, &payload, size)?;
       validate_hash(&bytes, &hash)?;
+      if let Some(cache) = cache.as_deref_mut() {
+        reconstructed_depth += 1;
+        cache.insert(hash, reconstructed_depth, &bytes);
+      }
     }
   }
   Ok(bytes)
@@ -527,6 +575,10 @@ mod tests {
     assert_eq!(read(&conn, "B", 0)?, Some((b"hello".to_vec(), 0)));
     assert_eq!(read(&conn, "C", 0)?, Some((b"hello".to_vec(), 0)));
     assert_eq!(read(&conn, "D", 0)?, Some((compressed, 0)));
+    let mut cache = BodyReadCache::default();
+    assert_eq!(read_cached(&conn, "A", 0, &mut cache)?, read(&conn, "A", 0)?);
+    assert_eq!(read_cached(&conn, "B", 0, &mut cache)?, read(&conn, "B", 0)?);
+    assert_eq!(read_cached(&conn, "B", 1, &mut cache)?, None);
 
     let mut tx = Writer::new(conn.transaction()?, None, 4, 1);
     tx.write("A", 0, headers, Some(b"hello"))?;
@@ -537,6 +589,41 @@ mod tests {
     tx.write("A", 1, None, None)?;
     drop(tx);
     assert_eq!(read(&conn, "A", 0)?, Some((b"hello".to_vec(), BODY_IS_DECODED)));
+    Ok(())
+  }
+
+  #[test]
+  fn cached_reads_validate_the_link_and_stop_at_a_verified_delta_base() -> anyhow::Result<()> {
+    let mut conn = Connection::open_in_memory()?;
+    conn.execute_batch(super::super::BOOTSTRAP)?;
+    let mut tx = Writer::new(conn.transaction()?, None, 4, 1);
+    let mut body: Vec<_> = (0..8192).map(|i| (i * 7 % 251) as u8).collect();
+    for (i, id) in ["root", "parent", "child"].into_iter().enumerate() {
+      add_request(&tx, id, "session")?;
+      body[1000 + i * 37] ^= 0x7f;
+      tx.write(id, INBOUND_REQUEST_SLOT, None, Some(&body))?;
+    }
+    tx.commit()?;
+    let mut cache = BodyReadCache::default();
+    assert_eq!(read_cached(&conn, "parent", 0, &mut cache)?, read(&conn, "parent", 0)?);
+    // Even a verified parent must have the depth declared by its child.
+    assert_eq!(conn.execute("UPDATE body_objects SET depth=3 WHERE depth=2", [])?, 1);
+    assert!(read_cached(&conn, "child", 0, &mut cache).is_err());
+    conn.execute("UPDATE body_objects SET depth=2 WHERE depth=3", [])?;
+
+    // Make both ancestors unreadable to prove the cached path skips their
+    // payloads and the ordinary reader still checks the root hash.
+    let root: Hash = conn.query_row("SELECT hash FROM body_objects WHERE depth=0", [], |r| r.get(0))?;
+    conn.execute(
+      "UPDATE body_objects SET payload=zeroblob(length(payload)) WHERE depth<2",
+      [],
+    )?;
+    assert!(read(&conn, "child", 0).is_err());
+    let mut fresh = BodyReadCache::default();
+    assert!(read_cached(&conn, "child", 0, &mut fresh).is_err());
+    assert_eq!(fresh.get(&root, 0, body.len()), None);
+    assert_eq!(read_cached(&conn, "child", 0, &mut cache)?, Some((body.clone(), 0)));
+    assert_eq!(cache.get(&Sha256::digest(&body).into(), 2, body.len()), Some(body));
     Ok(())
   }
 
