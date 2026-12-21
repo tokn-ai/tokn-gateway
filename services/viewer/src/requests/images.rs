@@ -2,6 +2,7 @@ use rusqlite::{functions::FunctionFlags, Connection};
 use serde_json::Value;
 use tokn_core::{endpoint::llm_operation, request_classification::has_image_input_usage};
 
+use super::RequestOperation;
 use crate::{schema::RequestSchema, Result};
 
 /// Shared by Trends and Investigate. Only direct image endpoints can recover
@@ -28,8 +29,19 @@ pub(crate) fn image_operation(
   }
 }
 
-/// Filter before LIMIT so sparse image days paginate like any other request list.
-pub(super) fn append_image_filter(conn: &Connection, sql: &mut String, schema: RequestSchema) -> Result<()> {
+pub(super) enum ContentFilter {
+  Image,
+  Text,
+}
+
+/// Keep the image and text predicates disjoint, including image operations
+/// carried over an ordinary conversation endpoint.
+pub(super) fn append_content_filter(
+  conn: &Connection,
+  sql: &mut String,
+  schema: RequestSchema,
+  filter: ContentFilter,
+) -> Result<()> {
   let identity = if schema.is_split() {
     "c.endpoint, m.model, m.provider_id, d.inbound_req_url, u.outbound_req_url"
   } else {
@@ -43,12 +55,18 @@ pub(super) fn append_image_filter(conn: &Connection, sql: &mut String, schema: R
   } else {
     "NULL, NULL"
   };
-  sql.push_str(&format!(" AND tokn_image_request({identity}, {metadata})"));
+  // Older requests may identify the protocol only in usage.kind.
+  let kind = if schema.has_params_json() && matches!(filter, ContentFilter::Text) {
+    "CASE WHEN json_valid(m.usage_json) THEN json_extract(m.usage_json, '$.kind') END"
+  } else {
+    "NULL"
+  };
+  sql.push_str(&format!(" AND tokn_matches_content({identity}, {metadata}, {kind})"));
   conn.create_scalar_function(
-    "tokn_image_request",
-    7,
+    "tokn_matches_content",
+    8,
     FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC | FunctionFlags::SQLITE_INNOCUOUS,
-    |ctx| {
+    move |ctx| {
       let text = |i| ctx.get_raw(i).as_str().ok();
       let json = |i| {
         text(i)
@@ -57,8 +75,25 @@ pub(super) fn append_image_filter(conn: &Connection, sql: &mut String, schema: R
       };
       let routed = [text(1), text(2)].into_iter().flatten().any(|s| !s.trim().is_empty());
       let usage = json(6);
-      let label = llm_operation(text(0), usage["kind"].as_str(), routed, text(3), text(4));
-      Ok(image_operation(label, &json(5), &usage).is_some())
+      let label = llm_operation(
+        text(0),
+        text(7).or_else(|| usage["kind"].as_str()),
+        routed,
+        text(3),
+        text(4),
+      );
+      let image = image_operation(label, &json(5), &usage).is_some();
+      Ok(match filter {
+        ContentFilter::Image => image,
+        ContentFilter::Text => {
+          !image
+            && matches!(
+              label,
+              Some("responses" | "responses_compact" | "chat_completions" | "messages")
+            )
+            && RequestOperation::from_metadata(text(0), text(1), text(3)).is_none()
+        }
+      })
     },
   )?;
   Ok(())

@@ -5,7 +5,13 @@ import sectionStyles from "./request-sections.css?inline";
 import sessionStyles from "./session-detail.css?inline";
 import { LitElement, html, nothing, unsafeCSS, type PropertyValues } from "lit";
 import { guard } from "lit/directives/guard.js";
-import { appendRequestFilters, requestOperation } from "../lib/inspect-query";
+import {
+  appendRequestFilters,
+  requestFamilies,
+  requestOperation,
+  webActionsQuery,
+} from "../lib/inspect-query";
+import { api } from "../lib/tauri";
 import { InspectorError, readInspector, isAbortError } from "./api";
 import {
   eventDetail,
@@ -37,6 +43,7 @@ import type {
   SessionUsage,
   TimezoneMode,
   ViewName,
+  WebActions,
 } from "./types";
 
 const PAGE_LIMIT = 100;
@@ -481,6 +488,7 @@ class InspectApp extends LitElement {
       }
       this.selected_day = page.day ?? undefined;
       this.requests = page.requests;
+      void this.resolveWebActions(page.requests);
       this.next_cursor = page.next_cursor ?? undefined;
       this.request_rows_context = this.requestContext(
         this.selected_day,
@@ -510,6 +518,30 @@ class InspectApp extends LitElement {
     filters = this.applied_filters,
   ): string | undefined {
     return day ? this.requestParams(day, filters).toString() : undefined;
+  }
+
+  private async resolveWebActions(page: RequestSummary[]) {
+    const query = webActionsQuery(page);
+    if (!query) return;
+    // A missing capture or failed lookup leaves the generic Web label.
+    // Selecting the request can still open and retry its full details.
+    const actions = await api
+      .inspect<Record<string, WebActions>>(query)
+      .catch(() => undefined);
+    if (!actions || !this.isConnected) return;
+    // Match the original row objects so appending another page is safe and
+    // a late result cannot overwrite a refreshed list, even for the same day.
+    const updates = new Map<RequestSummary, RequestSummary>();
+    for (const row of page) {
+      if (row.day === query.day && Object.hasOwn(actions, row.request_id)) {
+        updates.set(row, { ...row, web_actions: actions[row.request_id] });
+      }
+    }
+    if (!updates.size || !this.requests.some((row) => updates.has(row))) return;
+    this.requests = this.requests.map((row) => updates.get(row) ?? row);
+    if (this.selected_request && updates.has(this.selected_request)) {
+      this.selected_request = updates.get(this.selected_request);
+    }
   }
 
   private requestParams(
@@ -583,6 +615,7 @@ class InspectApp extends LitElement {
       } else {
         this.requests = page.requests;
       }
+      void this.resolveWebActions(page.requests);
       this.next_cursor = page.next_cursor ?? undefined;
       this.request_rows_context = context;
       this.request_list_state = "ready";
@@ -1810,27 +1843,16 @@ class InspectApp extends LitElement {
                   <option value="" .selected=${!this.operation}>
                     All types
                   </option>
-                  <option
-                    value="approval"
-                    .selected=${this.operation === "approval"}
-                  >
-                    Approval
-                  </option>
-                  <option value="web" .selected=${this.operation === "web"}>
-                    Web
-                  </option>
-                  <option
-                    value="images"
-                    .selected=${this.operation === "images"}
-                  >
-                    Images
-                  </option>
-                  <option
-                    value="transcription"
-                    .selected=${this.operation === "transcription"}
-                  >
-                    Transcriptions
-                  </option>
+                  ${requestFamilies.map(
+                    ({ value, label }) => html`
+                      <option
+                        value=${value}
+                        .selected=${this.operation === value}
+                      >
+                        ${label}
+                      </option>
+                    `,
+                  )}
                 </select>
                 <button
                   type="button"

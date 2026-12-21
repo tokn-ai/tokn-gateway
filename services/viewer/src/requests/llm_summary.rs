@@ -7,7 +7,8 @@ mod transcription;
 
 pub use approval::ApprovalReview;
 pub use images::{ImageRequestSummary, ImageSettings, ImageUsage};
-pub(crate) use operation::{saved_operation, SavedOperation};
+pub use operation::{get_web_actions, WebActions};
+pub(crate) use operation::{operation_store, saved_operation, SavedOperation};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};

@@ -1,6 +1,6 @@
 import { LitElement, html, nothing, type PropertyValues } from "lit";
 import { keyed } from "lit/directives/keyed.js";
-import { detailTabs, requestIdentity } from "./detail-tabs";
+import { detailTabs, requestProtocol } from "./detail-tabs";
 import { payloadUrl, renderMetadata, renderPayloads } from "./request-sections";
 import "./llm-request-overview";
 import "./transcription-detail";
@@ -261,6 +261,7 @@ export class RequestDetailView extends LitElement {
           return keyed(
             detail,
             html`<web-search-detail
+              .web_actions=${this.summary?.web_actions}
               .request_url=${payloadUrl(day, request_id, row_id, "inbound_req_body")}
               .response_url=${payloadUrl(day, request_id, row_id, "inbound_resp_body")}
             ></web-search-detail>`,
@@ -387,11 +388,10 @@ export class RequestDetailView extends LitElement {
       stringField(request, "inbound_req_method") ??
       this.summary?.inbound_req_method ??
       "REQUEST";
-    const endpoint = displayPath(
-      stringField(request, "inbound_req_url") ??
-        this.summary?.inbound_req_url ??
-        stringField(request, "endpoint"),
-    );
+    const endpoint = stringField(request, "endpoint") ?? this.summary?.endpoint;
+    const inbound_req_url =
+      stringField(request, "inbound_req_url") ?? this.summary?.inbound_req_url;
+    const path = `${method} ${displayPath(inbound_req_url ?? endpoint)}`;
     const error =
       stringField(request, "request_error") ??
       this.summary?.request_error ??
@@ -409,22 +409,29 @@ export class RequestDetailView extends LitElement {
         null,
     });
     const timestamp = numberField(request, "ts") ?? this.summary?.ts;
-    const model = recordedModel(
-      stringField(request, "model") ?? this.summary?.model,
-    );
+    const model =
+      recordedModel(stringField(request, "model")?.trim()) ??
+      recordedModel(this.summary?.model?.trim());
     const provider =
       stringField(request, "provider_id") ?? this.summary?.provider_id;
     const account =
       stringField(request, "account_id") ?? this.summary?.account_id;
-    const route = [provider, account].filter(Boolean).join(" / ");
     const kind = requestKind(request);
     const provider_status =
       numberField(request, "outbound_resp_status") ??
       this.summary?.outbound_resp_status;
     const failed = outcome.tone === "error";
     const provider_failed = provider_status != null && provider_status >= 400;
-    const identity = requestIdentity(kind);
-    const title = identity?.label ?? model ?? `${method} ${endpoint}`;
+    const protocol = requestProtocol(kind, {
+      endpoint,
+      inbound_req_url,
+      outbound_req_url: stringField(request, "outbound_req_url"),
+      protocol:
+        this.summary?.protocol ??
+        stringField(jsonRecord(request.usage_json) ?? {}, "kind"),
+      web_actions: this.summary?.web_actions,
+    });
+    const title = model ?? protocol ?? path;
     const failure_title = reason[outcome.label] ?? "Request failed";
     const failure_message =
       error ||
@@ -483,9 +490,10 @@ export class RequestDetailView extends LitElement {
             </button>
           </div>
           <div class="exchange-meta">
-            ${route ? html`<strong title=${route}>${route}</strong>` : nothing}
-            ${identity && model ? html`<code>${model}</code>` : nothing}
-            ${model || identity ? html`<code title=${`${method} ${endpoint}`}>${method} ${endpoint}</code>` : nothing}
+            ${model && protocol ? html`<strong class="exchange-protocol" title=${protocol}>${protocol}</strong>` : nothing}
+            ${provider ? html`<strong title=${`Provider · ${provider}`}>${provider}</strong>` : nothing}
+            ${account ? html`<strong title=${`Account · ${account}`}>${account}</strong>` : nothing}
+            ${model || protocol ? html`<code title=${path}>${path}</code>` : nothing}
             ${timestamp !== undefined ? html`<time>${formatTimestamp(timestamp, this.timezone)}${this.timezone === "utc" ? " UTC" : ""}</time>` : nothing}
             <span class="exchange-id" title=${request_id}>${request_id}</span>
           </div>

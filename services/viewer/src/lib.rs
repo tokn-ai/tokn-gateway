@@ -18,12 +18,12 @@ mod value;
 pub use days::{is_valid_request_day, list_request_days, RequestDay, RequestDayState};
 pub use requests::{
   get_request, get_request_llm_message, get_request_llm_summary, get_request_llm_tool_definition, get_request_payload,
-  get_request_transcription, get_request_transcription_audio, list_latest_requests, list_request_url_paths,
-  list_requests, recent_requests, requests_in_window, ApprovalReview, ImageRequestSummary, ImageSettings, ImageUsage,
-  InvalidRequestCursor, InvalidRequestPayloadField, LatestRequests, LlmItemDetail, LlmMessageSummary,
-  LlmRequestContentSummary, LlmToolDefinitionSummary, RecentRequest, RequestCursor, RequestDetail, RequestListOptions,
-  RequestOperation, RequestPage, RequestPayload, RequestPayloadField, RequestSummary, RequestTranscription,
-  RequestTranscriptionAudio, RequestUrlPath, RoutingSummary,
+  get_request_transcription, get_request_transcription_audio, get_web_actions, list_latest_requests,
+  list_request_url_paths, list_requests, recent_requests, requests_in_window, ApprovalReview, ImageRequestSummary,
+  ImageSettings, ImageUsage, InvalidRequestCursor, InvalidRequestPayloadField, LatestRequests, LlmItemDetail,
+  LlmMessageSummary, LlmRequestContentSummary, LlmToolDefinitionSummary, RecentRequest, RequestCursor, RequestDetail,
+  RequestListOptions, RequestOperation, RequestPage, RequestPayload, RequestPayloadField, RequestSummary,
+  RequestTranscription, RequestTranscriptionAudio, RequestUrlPath, RoutingSummary, WebActions,
 };
 pub use sessions::{
   get_session, get_session_from_db, get_session_node_from_db, list_sessions, list_sessions_from_db, SessionDetail,

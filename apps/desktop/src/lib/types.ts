@@ -234,12 +234,19 @@ export interface RequestClassification {
     | "opencode_prompt";
 }
 
+export interface WebActions {
+  queries: number;
+  fetches: number;
+}
+
 export interface RequestSummary {
   row_id: string;
   day: string;
   request_id: string;
   ts: number;
   endpoint: string | null;
+  protocol?: string;
+  web_actions?: WebActions;
   request_classification: RequestClassification | null;
   status: number | null;
   request_error: string | null;
@@ -478,7 +485,7 @@ export type LoadState = "idle" | "loading" | "ready" | "error";
 export type DetailTab = "overview" | "tools" | "payloads" | "metadata";
 export type TimezoneMode = "local" | "utc";
 
-export type RequestOperation = "approval" | "web" | "transcription";
+export type RequestOperation = "text" | "approval" | "web" | "transcription";
 
 export interface RequestFilters {
   query: string;
@@ -528,6 +535,7 @@ export type InspectQuery =
       query?: string;
     }
   | { kind: "latest_requests"; limit?: number; cursor?: string }
+  | { kind: "web_actions"; day: string; request_ids: string[] }
   | ({
       kind:
         | "request"

@@ -7,10 +7,12 @@ use tokn_core::request_event::RoutingOutcome;
 use super::RequestCursor;
 use crate::{effective_limit, value::serialize_i64_as_string};
 
-/// A recorded client operation, independent of the free-text search.
+/// An operation filter, independent of the free-text search.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RequestOperation {
+  /// Ordinary text generations, determined from route and image metadata.
+  Text,
   Approval,
   Web,
   Transcription,
@@ -107,6 +109,9 @@ pub struct RequestSummary {
   pub request_id: String,
   pub ts: i64,
   pub endpoint: Option<String>,
+  /// Normalized operation inferred from the route or usage when available.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub protocol: Option<&'static str>,
   pub request_classification: Option<RequestClassification>,
   pub status: Option<u16>,
   pub request_error: Option<String>,

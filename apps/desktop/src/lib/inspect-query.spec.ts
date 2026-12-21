@@ -1,5 +1,11 @@
 import assert from "node:assert/strict";
-import { appendRequestFilters, inspectQuery } from "./inspect-query";
+import {
+  appendRequestFilters,
+  inspectQuery,
+  requestFamilies,
+  webActionsQuery,
+} from "./inspect-query";
+import { WEB_PATH } from "./llm-endpoint";
 assert.deepEqual(
   inspectQuery(
     "/api/request?day=2026-09-25&request_id=req%2Fone&row_id=9223372036854775807",
@@ -53,7 +59,7 @@ const default_query = inspectQuery("/api/requests");
 assert.equal(default_query.kind, "requests");
 assert.equal(default_query.images_only, false);
 assert.equal(default_query.errors_only, false);
-for (const operation of ["approval", "web", "transcription"] as const) {
+for (const operation of ["text", "approval", "web", "transcription"] as const) {
   const params = new URLSearchParams({ day: "2026-01-02" });
   appendRequestFilters(params, { operation, errors_only: true });
   params.set("cursor", "page+two");
@@ -66,6 +72,43 @@ for (const operation of ["approval", "web", "transcription"] as const) {
   assert.equal(page.cursor, "page+two");
 }
 assert.throws(() => inspectQuery("/api/requests?operation=other"));
+assert.deepEqual(
+  requestFamilies.map(({ label }) => label),
+  ["Text", "Image", "Web", "Audio", "Approval"],
+);
+for (const endpoint of [
+  "messages",
+  "web_query",
+  "web_fetch",
+  "chat_completions",
+  "responses",
+]) {
+  assert.throws(() => inspectQuery(`/api/requests?operation=${endpoint}`));
+}
+const message = {
+  day: "2026-01-02",
+  request_id: "message",
+  endpoint: "messages",
+  inbound_req_url: "/v1/messages",
+};
+const web = { ...message, request_id: "search", endpoint: "web" };
+assert.equal(webActionsQuery([]), undefined);
+assert.equal(webActionsQuery([message]), undefined);
+assert.deepEqual(
+  webActionsQuery([
+    message,
+    web,
+    { ...web },
+    { ...message, request_id: "fetch:2", inbound_req_url: WEB_PATH },
+    {
+      ...message,
+      request_id: "other",
+      inbound_req_url: `/status?target=${WEB_PATH}`,
+    },
+    { ...web, day: "2026-01-01", request_id: "old" },
+  ]),
+  { kind: "web_actions", day: message.day, request_ids: ["search", "fetch:2"] },
+);
 for (const [route, kind] of [
   ["request-transcription", "request_transcription"],
   ["request-transcription-audio", "request_transcription_audio"],

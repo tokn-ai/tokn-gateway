@@ -1,15 +1,54 @@
 //! Read only the requested Web commands or the reviewer's decision. Trends
 //! never needs the prompt, result list, command text or reviewer rationale.
 use super::{capture, ApprovalReview};
-use crate::{database::DayConnection, requests::RequestOperation, Result};
-use serde::Deserialize;
+use crate::{database::DayConnection, days::DayFile, requests::RequestOperation, schema::RequestSchema, Result};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::{collections::BTreeMap, path::Path};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct WebActions {
+  pub queries: u64,
+  pub fetches: u64,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SavedOperation {
   Accepted,
   Rejected,
-  Web { queries: u64, fetches: u64 },
+  Web(WebActions),
+}
+
+pub(crate) fn operation_store(requests_dir: &Path, day: &str) -> Result<Option<DayConnection>> {
+  if !crate::is_valid_request_day(day) {
+    return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "Invalid UTC day").into());
+  }
+  let file = DayFile {
+    day: day.to_owned(),
+    path: requests_dir.join(format!("{day}.db")),
+  };
+  let Some(mut conn) = file.open()? else { return Ok(None) };
+  if !RequestSchema::read(&conn)?.has_request_id() {
+    return Ok(None);
+  }
+  conn.prepare_body_scan()?;
+  Ok(Some(conn))
+}
+
+/// Resolve a page of Web labels after the request list is visible. The
+/// newest-first list is scanned in reverse to reuse earlier body data.
+/// Missing or ambiguous recordings keep the generic Web label.
+pub fn get_web_actions(requests_dir: &Path, day: &str, request_ids: &[String]) -> Result<BTreeMap<String, WebActions>> {
+  let mut results = BTreeMap::new();
+  let Some(conn) = operation_store(requests_dir, day)? else {
+    return Ok(results);
+  };
+  for id in request_ids.iter().rev() {
+    if let Some(SavedOperation::Web(actions)) = saved_operation(&conn, id, RequestOperation::Web)? {
+      results.insert(id.clone(), actions);
+    }
+  }
+  Ok(results)
 }
 
 pub(crate) fn saved_operation(
@@ -26,7 +65,7 @@ pub(crate) fn saved_operation(
   Ok(match operation {
     RequestOperation::Web => web_actions(&bytes),
     RequestOperation::Approval => approval_decision(&bytes),
-    RequestOperation::Transcription => None,
+    RequestOperation::Transcription | RequestOperation::Text => None,
   })
 }
 
@@ -75,7 +114,7 @@ fn web_actions(bytes: &[u8]) -> Option<SavedOperation> {
         .count() as u64
     })
     .sum();
-  (queries > 0 || fetches > 0).then_some(SavedOperation::Web { queries, fetches })
+  (queries > 0 || fetches > 0).then_some(SavedOperation::Web(WebActions { queries, fetches }))
 }
 
 #[cfg(test)]
@@ -97,7 +136,7 @@ mod tests {
     });
     assert_eq!(
       web_actions(&serde_json::to_vec(&request).unwrap()),
-      Some(SavedOperation::Web { queries: 2, fetches: 4 })
+      Some(SavedOperation::Web(WebActions { queries: 2, fetches: 4 }))
     );
     for body in [
       "invalid",

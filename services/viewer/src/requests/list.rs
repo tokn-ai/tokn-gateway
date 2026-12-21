@@ -2,7 +2,7 @@ use rusqlite::types::Value as SqlValue;
 use rusqlite::{functions::FunctionFlags, params_from_iter, Connection};
 use std::path::Path;
 
-use super::images::append_image_filter;
+use super::images::{append_content_filter, ContentFilter};
 use super::url_paths::register_url_path_function;
 use super::{LatestRequests, RequestCursor, RequestListOptions, RequestOperation, RequestPage, RequestSummary};
 use crate::days::{request_day_files, DayFile};
@@ -146,14 +146,14 @@ fn list_split_day_requests(
   schema: RequestSchema,
 ) -> Result<Vec<RequestSummary>> {
   let json_columns = if schema.has_params_json() {
-    "m.params_json, c.ctx_json"
+    "m.params_json, c.ctx_json, CASE WHEN json_valid(m.usage_json) THEN json_extract(m.usage_json, '$.kind') END"
   } else {
-    "NULL, NULL"
+    "NULL, NULL, NULL"
   };
   let mut sql = format!(
     "SELECT c.request_id, c.ts, c.endpoint, c.status, c.request_error, m.session_id, m.account_id,
             m.provider_id, m.model, d.inbound_req_method, d.inbound_req_url, u.outbound_resp_status,
-            d.inbound_resp_status, c.rowid, {json_columns}
+            d.inbound_resp_status, c.rowid, {json_columns}, u.outbound_req_url
      FROM request_connection c
      LEFT JOIN request_metadata m ON m.request_id = c.request_id
      LEFT JOIN request_downstream d ON d.request_id = c.request_id
@@ -230,7 +230,8 @@ fn list_legacy_day_requests(
   };
   let mut sql = format!(
     "SELECT {request_id}, ts, endpoint, status, {request_error}, session_id, account_id, provider_id,
-            model, inbound_req_method, inbound_req_url, outbound_resp_status, inbound_resp_status, id, NULL, NULL
+            model, inbound_req_method, inbound_req_url, outbound_resp_status, inbound_resp_status, id, NULL, NULL,
+            NULL, outbound_req_url
      FROM requests
      WHERE 1 = 1"
   );
@@ -283,7 +284,7 @@ fn list_legacy_day_requests(
   Ok(rows)
 }
 
-// Filter before LIMIT, using only client metadata. In particular a tool
+// Filter before LIMIT, using only recorded metadata. In particular a tool
 // declaration or a previous turn in a payload cannot match this predicate.
 fn append_operation_filters(
   conn: &Connection,
@@ -291,8 +292,15 @@ fn append_operation_filters(
   schema: RequestSchema,
   options: &RequestListOptions,
 ) -> Result<()> {
+  if options.operation == Some(RequestOperation::Text) {
+    if options.images_only {
+      sql.push_str(" AND 0");
+      return Ok(());
+    }
+    return append_content_filter(conn, sql, schema, ContentFilter::Text);
+  }
   if options.images_only {
-    append_image_filter(conn, sql, schema)?;
+    append_content_filter(conn, sql, schema, ContentFilter::Image)?;
   }
   let Some(operation) = options.operation else {
     return Ok(());
@@ -396,6 +404,9 @@ fn request_summary_from_row(
     .and_then(|params| params.get("request_classification").cloned())
     .and_then(|classification| serde_json::from_value(classification).ok());
   let ctx_json: Option<String> = row.get(15)?;
+  let text = |index: usize| row.get_ref(index).ok()?.as_str().ok();
+  let routed = [text(7), text(8)].into_iter().flatten().any(|s| !s.trim().is_empty());
+  let protocol = tokn_core::endpoint::llm_operation(text(2), text(16), routed, text(10), text(17));
   Ok(RequestSummary {
     routing: super::RoutingSummary::from_context(ctx_json.as_deref()),
     row_id: row.get(13)?,
@@ -403,6 +414,7 @@ fn request_summary_from_row(
     request_id: row.get(0)?,
     ts: schema.normalized_timestamp(row.get(1)?),
     endpoint: row.get(2)?,
+    protocol,
     request_classification,
     status: sqlite_status(row.get(3)?),
     request_error: row.get(4)?,

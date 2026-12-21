@@ -92,6 +92,10 @@ async fn get_response(requests_dir: &std::path::Path, sessions_db: &std::path::P
       _ => text.to_string().into(),
     };
   }
+  query_response(requests_dir, sessions_db, value).await
+}
+
+async fn query_response(requests_dir: &Path, sessions_db: &Path, value: serde_json::Value) -> Response {
   let query = match serde_json::from_value(value) {
     Ok(query) => query,
     Err(error) => {
@@ -525,7 +529,7 @@ async fn requests_endpoint_filters_images_only_when_requested() {
 async fn request_operations_filter_the_selected_day_and_reject_unknown_values() {
   let dir = tempfile::tempdir().unwrap();
   let sessions = dir.path().join("sessions.db");
-  for id in ["approval", "web", "transcription", "plain"] {
+  for id in ["approval", "web", "transcription", "text"] {
     write_request(dir.path(), "2026-07-14", id, "session");
   }
   let conn = open_day_db(&dir.path().join("2026-07-14.db")).unwrap();
@@ -536,7 +540,7 @@ async fn request_operations_filter_the_selected_day_and_reject_unknown_values() 
      UPDATE request_connection SET endpoint = '/backend-api/transcribe' WHERE request_id = 'transcription';",
     )
     .unwrap();
-  for operation in ["approval", "web", "transcription"] {
+  for operation in ["approval", "web", "transcription", "text"] {
     let uri = format!("/api/requests?day=2026-07-14&operation={operation}");
     let response = get_response(dir.path(), &sessions, &uri).await;
     assert_eq!(response.status(), 200);
@@ -547,6 +551,85 @@ async fn request_operations_filter_the_selected_day_and_reject_unknown_values() 
   }
   let invalid = get_response(dir.path(), &sessions, "/api/requests?operation=other").await;
   assert_eq!(invalid.status(), 400);
+}
+
+#[tokio::test]
+async fn web_actions_return_only_counts_for_requested_web_inputs() {
+  let dir = tempfile::tempdir().unwrap();
+  let sessions = dir.path().join("sessions.db");
+  let db = open_day_db(&dir.path().join("2026-07-14.db")).unwrap();
+  let mixed = serde_json::json!({
+    "commands": {
+      "search_query": [{"q":"first search"}, {"q":"second search"}],
+      "open": [{"ref_id":"page"}],
+      "click": [{"ref_id":"page","id":3}],
+      "find": [{"ref_id":"page","pattern":"needle"}]
+    },
+    "input": [{"commands":{"search_query":[{"q":"prior search"}]}}]
+  })
+  .to_string();
+  let fetch = r#"{"commands":{"open":[{"ref_id":"another page"}]}}"#;
+  let web = "/backend-api/codex/alpha/search";
+  for (id, endpoint, input) in [
+    ("batch", web, Some(mixed.as_str())),
+    ("fetch", web, Some(fetch)),
+    ("response-only", web, None),
+    ("other", "responses", Some(fetch)),
+    ("unrequested", web, Some(fetch)),
+  ] {
+    db.execute(
+      "INSERT INTO request_connection(request_id, ts, endpoint) VALUES (?1, 1783987200000, ?2)",
+      params![id, endpoint],
+    )
+    .unwrap();
+    db.execute(
+      "INSERT INTO request_downstream(request_id, inbound_req_body, inbound_resp_body) VALUES (?1, ?2, ?3)",
+      params![id, input, mixed],
+    )
+    .unwrap();
+  }
+  drop(db);
+  let response = query_response(
+    dir.path(),
+    &sessions,
+    serde_json::json!({
+      "kind":"web_actions","day":"2026-07-14",
+      "request_ids":["batch","fetch","response-only","other","missing"]
+    }),
+  )
+  .await;
+  assert_eq!(response.status(), 200);
+  assert_eq!(
+    serde_json::from_str::<serde_json::Value>(&response.body).unwrap(),
+    serde_json::json!({
+      "batch": {"queries":2,"fetches":3},
+      "fetch": {"queries":0,"fetches":1}
+    })
+  );
+}
+
+#[tokio::test]
+async fn web_actions_validate_the_day_and_request_id_batch() {
+  let dir = tempfile::tempdir().unwrap();
+  let sessions = dir.path().join("sessions.db");
+  let day = "2026-07-14";
+  write_request(dir.path(), day, "ordinary", "session");
+  let ids = |count| (0..count).map(|i| format!("request-{i}")).collect::<Vec<_>>();
+  for (day, request_ids, expected) in [
+    (day, ids(100), 200),
+    (day, ids(101), 400),
+    (day, vec![], 400),
+    (day, vec!["ordinary".to_owned(), String::new()], 400),
+    ("2026-02-30", ids(1), 400),
+  ] {
+    let response = query_response(
+      dir.path(),
+      &sessions,
+      serde_json::json!({"kind":"web_actions","day":day,"request_ids":request_ids}),
+    )
+    .await;
+    assert_eq!(response.status(), expected, "{}", response.body);
+  }
 }
 
 #[tokio::test]

@@ -112,6 +112,11 @@
   font-weight: 540;
   max-width: 38%;
 }
+.exchange-meta .exchange-protocol {
+  color: var(--ui-accent-strong);
+  font-weight: 620;
+  max-width: 100%;
+}
 .exchange-meta code,
 .exchange-id {
   font: var(--font-label) var(--mono);

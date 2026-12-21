@@ -171,6 +171,7 @@ pub enum InspectQuery {
   RequestUrlPaths(RequestDayQuery),
   Requests(RequestsQuery),
   LatestRequests(RequestPageQuery),
+  WebActions { day: String, request_ids: Vec<String> },
   Request(RequestDetailQuery),
   RequestPayload(RequestPayloadQuery),
   RequestLlmSummary(RequestDetailQuery),
@@ -206,6 +207,7 @@ async fn dispatch(paths: DbPaths, query: InspectQuery) -> Result<serde_json::Val
     InspectQuery::RequestUrlPaths(query) => request_url_paths(paths.requests_dir, query).await,
     InspectQuery::Requests(query) => requests(paths.requests_dir, query).await,
     InspectQuery::LatestRequests(query) => latest_requests(paths.requests_dir, query).await,
+    InspectQuery::WebActions { day, request_ids } => web_actions(paths.requests_dir, day, request_ids).await,
     InspectQuery::Request(query) => request_detail(paths.requests_dir, query, "request", get_request).await,
     InspectQuery::RequestPayload(query) => request_payload(paths.requests_dir, query).await,
     InspectQuery::RequestLlmSummary(query) => {
@@ -291,6 +293,23 @@ async fn requests(requests_dir: PathBuf, query: RequestsQuery) -> Result<serde_j
     }
   })?;
   json_response(requests)
+}
+
+async fn web_actions(
+  requests_dir: PathBuf,
+  day: String,
+  request_ids: Vec<String>,
+) -> Result<serde_json::Value, ApiError> {
+  validate_request_day(&day)?;
+  // Bound the read to one Investigate page even if invoked outside the list.
+  if !(1..=100).contains(&request_ids.len()) || request_ids.iter().any(String::is_empty) {
+    return Err(ApiError::bad_request("Expected 1 to 100 nonempty request IDs"));
+  }
+  let actions = tokio::task::spawn_blocking(move || tokn_viewer::get_web_actions(&requests_dir, &day, &request_ids))
+    .await
+    .map_err(ApiError::internal)?
+    .map_err(|_| ApiError::unavailable("Web actions"))?;
+  json_response(actions)
 }
 
 async fn latest_requests(requests_dir: PathBuf, query: RequestPageQuery) -> Result<serde_json::Value, ApiError> {

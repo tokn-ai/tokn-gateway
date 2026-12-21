@@ -857,10 +857,34 @@ session-detail-view {
 
 .request-row {
   scroll-margin-top: 0;
+  padding: 8px 12px;
+  row-gap: 3px;
+  line-height: 1.35;
+}
+
+.request-protocol {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  grid-column: 1 / -1;
+  color: var(--ui-accent-strong);
+  font-size: var(--font-label);
+  font-weight: 530;
 }
 
 .request-row .row-context {
   grid-column: 1;
+  gap: 5px;
+}
+
+.request-row .row-context > span:first-child:not(:only-child) {
+  flex: none;
+  max-width: 45%;
+}
+
+.request-row .row-context > span[aria-hidden] {
+  flex: none;
+  color: var(--faint);
 }
 
 .request-row:hover,
@@ -948,12 +972,13 @@ session-detail-view {
 
 .request-title,
 .session-row-title,
+.request-protocol > span,
 .row-context > span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.request-title svg {
+.request-row svg {
   vertical-align: -2px;
   margin-right: 5px;
   color: var(--accent);
@@ -1408,6 +1433,9 @@ dd {
 
 .web-search-heading h3 {
   font-size: 1rem;
+  width: max-content;
+  max-width: 100%;
+  font-variant-numeric: tabular-nums;
 }
 
 .web-search-metrics {

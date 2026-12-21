@@ -86,9 +86,16 @@ display as a dash. No archives are unpacked for Live.
 newest request if none failed. An explicit request or session link takes
 precedence. Pick a UTC day, search, or jump to a time on the request timeline.
 The timeline and summary cover the entries loaded so far. Use **All types**
-to narrow the history to Approval, Web, Images or Transcriptions. **Images**
-includes edits, generations, variations and image understanding. Combine
-any type with **Errors only** to find failed requests.
+to filter by **Text**, **Image**, **Web**, **Audio** or **Approval**.
+Text includes ordinary conversations and compaction. Image includes edits,
+generations, variations and image understanding. Audio includes Codex
+transcriptions. Combine any type with **Errors only** to find failed requests.
+
+Each row shows the endpoint, model, provider and account when recorded.
+Web rows initially show **Web**. Investigate reads the saved commands for
+that page in the background and labels each request **Web query**, **Web
+fetch** or **Web query + fetch**. If the commands are unavailable, the
+label stays **Web**.
 
 The request header shows the outcome, timing and available token counts.
 A dash indicates a missing measurement. **Open session** jumps to the
@@ -102,7 +109,7 @@ request in the session tree when available.
   conversation. The recorded reply supplies the decision, risk, user
   authorization and rationale when available. A successful HTTP response
   can still contain a denial. Missing decisions stay unknown.
-- **Web** lists each action in the selected request along with recorded
+- **Web** shows query and fetch counts, individual actions and recorded
   results. A request that searches and opens several pages counts once.
 - Direct image requests open on the **Image edit**, **Image generation**
   or **Image variation** tab. Compare the source and result side by side.

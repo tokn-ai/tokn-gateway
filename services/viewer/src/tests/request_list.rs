@@ -135,6 +135,7 @@ fn operation_filters_combine_with_errors_and_paginate_only_matching_requests() {
     )
     .unwrap();
   for (operation, failed, success) in [
+    (RequestOperation::Text, "compact", "other-model"),
     (RequestOperation::Approval, "review-error", "review"),
     (RequestOperation::Web, "web-error", "web"),
   ] {
@@ -214,6 +215,77 @@ fn image_filter_uses_recorded_operations_and_metadata_before_pagination() {
   options.errors_only = true;
   let errors = list_requests(dir.path(), &options).unwrap();
   assert_eq!(request_ids(&errors.requests), ["edit"]);
+}
+
+#[test]
+fn text_filter_recognizes_routed_paths_and_usage_but_excludes_special_client_operations() {
+  let dir = tempfile::tempdir().unwrap();
+  let day = "2026-07-14";
+  let conn = open_day_db(&dir.path().join(format!("{day}.db"))).unwrap();
+  conn
+    .execute_batch(
+      r#"INSERT INTO request_connection(request_id, ts, endpoint) VALUES
+         ('messages', 1, 'messages'), ('chat', 2, 'chat_completions'), ('routed', 3, 'custom'),
+         ('usage', 4, NULL), ('unknown', 5, '/status'), ('unrouted', 6, '/v1/responses'),
+         ('search', 7, 'responses'), ('audio', 8, 'responses'), ('edit', 9, '/v1/images/edits'),
+         ('vision', 10, 'responses'), ('generation', 11, 'messages'), ('compact', 12, 'responses_compact');
+       INSERT INTO request_metadata(request_id, provider_id, usage_json) VALUES
+         ('routed', 'test', NULL), ('usage', NULL, '{"kind":"responses"}'),
+         ('unknown', 'test', '{"total":123}'), ('edit', 'test', '{"kind":"responses"}'),
+         ('vision', 'test', '{"input_image_tokens":6}'), ('generation', 'test', '{"output_image_tokens":2}');
+       INSERT INTO request_downstream(request_id, inbound_req_url) VALUES
+         ('search', '/backend-api/codex/alpha/search'), ('audio', '/backend-api/transcribe');
+       INSERT INTO request_upstream(request_id, outbound_req_url) VALUES
+         ('routed', '/v1/chat/completions?stream=true');"#,
+    )
+    .unwrap();
+  let mut options = RequestListOptions {
+    day: Some(day.into()),
+    operation: Some(RequestOperation::Text),
+    limit: Some(3),
+    ..Default::default()
+  };
+  let page = list_requests(dir.path(), &options).unwrap();
+  assert_eq!(request_ids(&page.requests), ["compact", "usage", "routed"]);
+  assert_eq!(page.requests[1].protocol, Some("responses"));
+  assert_eq!(page.requests[2].protocol, Some("chat_completions"));
+  assert_eq!(page.requests[2].endpoint.as_deref(), Some("custom"));
+  options.cursor = Some(RequestCursor::decode(&page.next_cursor.unwrap()).unwrap());
+  let second = list_requests(dir.path(), &options).unwrap();
+  assert_eq!(request_ids(&second.requests), ["chat", "messages"]);
+  assert_eq!(second.requests[1].protocol, Some("messages"));
+  assert!(second.next_cursor.is_none());
+  options.images_only = true;
+  options.cursor = None;
+  assert!(list_requests(dir.path(), &options).unwrap().requests.is_empty());
+}
+
+#[test]
+fn text_filter_handles_legacy_days_without_json_metadata() {
+  let dir = tempfile::tempdir().unwrap();
+  let day = "2026-07-14";
+  let conn = rusqlite::Connection::open(dir.path().join(format!("{day}.db"))).unwrap();
+  conn
+    .execute_batch(tokn_persistence::requests::MIGRATIONS[0].sql)
+    .unwrap();
+  conn
+    .execute_batch(
+      "INSERT INTO requests (ts, session_id, endpoint, account_id, provider_id, model, initiator,
+                           status, stream, latency_ms, inbound_req_headers, inbound_req_body) VALUES
+       (1, 's', '/v1/messages', 'a', 'test', 'model', 'test', 200, 0, 1, '{}', '{}'),
+       (2, 's', 'responses', 'a', 'test', 'codex-auto-review', 'test', 200, 0, 1, '{}', '{}'),
+       (3, 's', 'images_edits', 'a', 'test', 'model', 'test', 200, 0, 1, '{}', '{}');",
+    )
+    .unwrap();
+  let options = RequestListOptions {
+    day: Some(day.into()),
+    operation: Some(RequestOperation::Text),
+    limit: Some(1),
+    ..Default::default()
+  };
+  let page = list_requests(dir.path(), &options).unwrap();
+  assert_eq!(request_ids(&page.requests), ["legacy:1"]);
+  assert!(page.next_cursor.is_none());
 }
 
 #[test]

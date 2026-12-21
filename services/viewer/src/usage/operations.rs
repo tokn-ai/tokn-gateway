@@ -4,9 +4,7 @@ use tokn_core::endpoint::{APPROVAL_MODEL, WEB_PATH};
 
 use super::{add, open_readonly, optional_nonnegative, period::parse_day, total_tokens, TrendDay, MILLIS_PER_DAY};
 use crate::{
-  days::DayFile,
-  requests::{saved_operation, SavedOperation},
-  schema::RequestSchema,
+  requests::{operation_store, saved_operation, SavedOperation},
   DbPaths, RequestOperation, Result,
 };
 
@@ -136,25 +134,17 @@ pub fn operation_breakdown(paths: &DbPaths, day: &str, cursor: &str) -> Result<O
   if ids.is_empty() {
     return Ok(counts);
   }
-  let file = DayFile {
-    day: day.to_owned(),
-    path: paths.requests_dir.join(format!("{day}.db")),
-  };
-  let Some(mut conn) = file.open()? else {
+  let Some(conn) = operation_store(&paths.requests_dir, day)? else {
     return Ok(counts);
   };
-  if !RequestSchema::read(&conn)?.has_request_id() {
-    return Ok(counts);
-  }
-  conn.prepare_body_scan()?;
   for (id, operation) in ids {
     match saved_operation(&conn, &id, operation)? {
       Some(SavedOperation::Accepted) => counts.accepted += 1,
       Some(SavedOperation::Rejected) => counts.rejected += 1,
-      Some(SavedOperation::Web { queries, fetches }) => {
+      Some(SavedOperation::Web(actions)) => {
         counts.web_classified += 1;
-        counts.queries += queries;
-        counts.fetches += fetches;
+        counts.queries += actions.queries;
+        counts.fetches += actions.fetches;
       }
       None => {}
     }

@@ -144,7 +144,7 @@ pub(super) fn operation_body(
        FROM requests WHERE request_id = ?1 LIMIT 2",
       REQUEST_SLOTS,
     ),
-    RequestOperation::Transcription => return Ok(None),
+    RequestOperation::Transcription | RequestOperation::Text => return Ok(None),
   };
   let mut stmt = conn.prepare_cached(sql)?;
   let mut rows = stmt.query([id])?;

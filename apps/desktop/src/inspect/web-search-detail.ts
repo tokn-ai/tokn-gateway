@@ -2,7 +2,7 @@ import { LitElement, html, nothing } from "lit";
 import type { PropertyValues } from "lit";
 import { readInspector, isAbortError } from "./api";
 import "./payload-panel";
-import type { LoadState, RequestPayload } from "./types";
+import type { LoadState, RequestPayload, WebActions } from "./types";
 import type { WebSearchOperation } from "./web-search";
 import {
   inspectWebSearch,
@@ -54,6 +54,7 @@ function operationDetail(operation: WebSearchOperation): string | undefined {
 
 export class WebSearchDetail extends LitElement {
   static properties = {
+    web_actions: { attribute: false },
     request_url: { type: String },
     response_url: { type: String },
     load_state: { type: String, state: true },
@@ -62,6 +63,7 @@ export class WebSearchDetail extends LitElement {
     error_message: { type: String, state: true },
   };
 
+  declare web_actions: WebActions | undefined;
   declare request_url: string;
   declare response_url: string;
   declare load_state: LoadState;
@@ -182,7 +184,9 @@ export class WebSearchDetail extends LitElement {
         <header class="web-search-heading">
           <div>
             <p class="eyebrow">Codex web request</p>
-            <h3>${webSearchOperationSummary(inspection.operations)}</h3>
+            <h3 title="Fetches include page opens, link clicks and finds">
+              ${webSearchOperationSummary(inspection.operations, this.web_actions)}
+            </h3>
           </div>
           <div class="web-search-metrics">
             <span
@@ -214,7 +218,8 @@ export class WebSearchDetail extends LitElement {
           ${
             inspection.operations.length === 0
               ? html`<p class="web-search-empty">
-                  No recognized web operations were recorded.
+                  Individual actions are unavailable in the saved client
+                  request.
                 </p>`
               : inspection.operations.map((operation, index) => {
                   const detail = operationDetail(operation);

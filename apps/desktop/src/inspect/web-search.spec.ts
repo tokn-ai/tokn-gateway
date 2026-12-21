@@ -3,6 +3,7 @@ import {
   decodedBase64ByteLength,
   inspectWebSearch,
   safeHttpUrl,
+  webActionSummary,
   webSearchOperationSummary,
 } from "./web-search.js";
 
@@ -99,13 +100,47 @@ assertEqual(
 );
 assertEqual(
   webSearchOperationSummary(open_inspection.operations),
-  "2 page opens",
+  "0 queries · 2 fetches",
   "open requests need an accurate heading",
 );
 assertEqual(
-  webSearchOperationSummary([]),
-  "No operations",
-  "missing commands should not be described as zero queries",
+  webSearchOperationSummary(inspection.operations),
+  "1 query · 0 fetches",
+  "one query has no fetches",
+);
+for (const request of [
+  null,
+  {},
+  { commands: { unknown: [{}] } },
+  { commands: { search_query: [{ q: "" }], click: [{ ref_id: "item" }] } },
+  { input: [{ commands: { open: [{ ref_id: "item" }] } }] },
+]) {
+  assertEqual(
+    webSearchOperationSummary(inspectWebSearch(request, {}).operations),
+    "Actions unavailable",
+    "missing or unrecognized commands have no known counts",
+  );
+}
+assertEqual(webActionSummary(undefined), undefined, "pending web actions");
+assertEqual(
+  webSearchOperationSummary([], { queries: 1, fetches: 2 }),
+  "1 query · 2 fetches",
+  "keep counts recovered from the provider request when client actions are unavailable",
+);
+assertEqual(
+  webSearchOperationSummary(inspection.operations, { queries: 1, fetches: 2 }),
+  "1 query · 0 fetches",
+  "the detail heading counts the client actions shown when present",
+);
+assertEqual(
+  webActionSummary({ queries: 0, fetches: 0 }),
+  undefined,
+  "unavailable web actions",
+);
+assertEqual(
+  webActionSummary({ queries: 2, fetches: 1 }),
+  "2 queries · 1 fetch",
+  "batched queries and one fetch",
 );
 const mixed = inspectWebSearch(
   {
@@ -130,8 +165,8 @@ assertEqual(
 );
 assertEqual(
   webSearchOperationSummary(mixed.operations),
-  "4 operations",
-  "mixed web operations",
+  "1 query · 3 fetches",
+  "opens, clicks and finds count separately from searches",
 );
 
 assertEqual(

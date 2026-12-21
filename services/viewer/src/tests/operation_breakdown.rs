@@ -128,6 +128,11 @@ fn reviews_and_batched_web_commands_are_counted_from_live_and_archived_captures(
     let result = operation_breakdown(&paths, DAY, &cursor).unwrap();
     assert_eq!((result.accepted, result.rejected), (1, 1));
     assert_eq!((result.queries, result.fetches, result.web_classified), (4, 3, 2));
+    let ids = ["rate-limited", "batch", "malformed", "allowed", "missing"].map(str::to_owned);
+    let labels = crate::get_web_actions(&paths.requests_dir, DAY, &ids).unwrap();
+    assert_eq!(labels.len(), 2);
+    assert_eq!((labels["batch"].queries, labels["batch"].fetches), (3, 3));
+    assert_eq!((labels["rate-limited"].queries, labels["rate-limited"].fetches), (1, 0));
   };
   let before = std::fs::read(&path).unwrap();
   check();
