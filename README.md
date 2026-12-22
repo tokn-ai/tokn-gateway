@@ -204,8 +204,10 @@ When `service.persistence.enabled` is true, the gateway writes local SQLite stat
 - `requests/` stores day-rotated request databases named like
   `2026-06-09.db`.
 
-When a client supplies thread identifiers, session nodes reduce against the
-previous request in the same thread. Root and subagent thread relationships
+The session writer hashes the input and response messages in order. It reuses
+the longest matching prefix in the database, even across threads and sessions,
+and writes only the new messages. Recording trusts stored hashes without
+rereading or repairing the associated content. Root and subagent threads
 remain grouped under their shared session.
 
 Set `record_sessions = false` to disable live semantic capture without disabling request or usage persistence.
