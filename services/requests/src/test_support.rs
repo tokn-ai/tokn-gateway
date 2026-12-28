@@ -124,7 +124,7 @@ impl Provider for MockProvider {
   fn input_transformer(&self) -> Option<&dyn InputTransformer> {
     self.transformer.as_deref()
   }
-  fn patch_headers(
+  fn inject_credentials(
     &self,
     headers: &mut HeaderMap,
     _ctx: &tokn_core::provider::HeaderPatchCtx<'_>,

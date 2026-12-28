@@ -567,6 +567,13 @@ pub struct Resolved {
   opaque: bool,
   continuation_compatible: bool,
 }
+
+impl Resolved {
+  fn is_switch(&self) -> bool {
+    self.opaque && matches!(self.target, Target::Account { .. })
+  }
+}
+
 pub struct Converted {
   prepared: PreparedRequest,
   shaped_body: Value,
@@ -889,33 +896,27 @@ impl<T: Transport, C: Clock, E: Events> crate::driver::Session for Session<T, C,
   }
   async fn build_headers(&mut self, _: &RequestInterpretation, resolved: &Resolved) -> Result<HeaderMap, Error> {
     self.stage = Stage::BuildHeaders;
-    if matches!(resolved.target, Target::Client) {
-      let mut headers = crate::header_policy::passthrough_headers(&self.input.headers, false, true);
+    if resolved.opaque {
+      let mut headers = crate::header_policy::passthrough_headers(&self.input.headers, false, !resolved.is_switch());
       headers.remove("content-length");
       headers.insert("x-request-id", self.input.request_id.clone());
       self.emit_headers(&headers, resolved);
       return Ok(headers);
     }
     let Target::Account { binding, .. } = resolved.target else {
-      unreachable!("client relay returned above")
+      unreachable!("relays returned above")
     };
     let binding = &self.state.bindings[binding];
     let inbound = &self.input.headers;
     let mut vars = self.template_vars();
     let identity = self.wire_identity(resolved);
-    let mut headers = if resolved.opaque {
-      let mut headers = crate::header_policy::passthrough_headers(inbound, false, false);
-      headers.remove("content-length");
-      headers
-    } else {
-      crate::preparation::identity_headers(
-        binding.driver.as_str(),
-        identity.as_ref(),
-        &mut vars,
-        inbound,
-        &self.input.request_id,
-      )
-    };
+    let mut headers = crate::preparation::identity_headers(
+      binding.driver.as_str(),
+      identity.as_ref(),
+      &mut vars,
+      inbound,
+      &self.input.request_id,
+    );
     for (name, value) in &binding.account.headers {
       headers.insert(HeaderName::new(name.as_str()), HeaderValue::from_string(value.clone()));
     }
@@ -983,7 +984,9 @@ impl<T: Transport, C: Clock, E: Events> crate::driver::Session for Session<T, C,
       )
       .map_err(|error| Error::new("convert_request", error))?;
     }
-    crate::preparation::apply_compaction_priority(&driver, extracted.request_classification, &mut shaped);
+    if !resolved.is_switch() {
+      crate::preparation::apply_compaction_priority(&driver, extracted.request_classification, &mut shaped);
+    }
     if let Some(request) = &self.input.continuation {
       if let Some(state) = &request.state {
         let bytes = serde_json::to_vec(state).map_err(|error| Error::new("convert_request", error))?;
@@ -1057,12 +1060,14 @@ impl<T: Transport, C: Clock, E: Events> crate::driver::Session for Session<T, C,
     if prepared.body != self.input.raw_body {
       crate::header_policy::remove_body_digests(&mut prepared.headers);
     }
-    crate::preparation::apply_compaction_priority_routing_hint(
-      &driver,
-      extracted.request_classification,
-      &decoded,
-      &mut prepared.headers,
-    );
+    if !resolved.is_switch() {
+      crate::preparation::apply_compaction_priority_routing_hint(
+        &driver,
+        extracted.request_classification,
+        &decoded,
+        &mut prepared.headers,
+      );
+    }
     let upstream_stream = shaped.get("stream").and_then(Value::as_bool).unwrap_or(false);
     self.emit_converted_request(&prepared, &shaped, &decoded);
     Ok(Converted {
@@ -1103,8 +1108,12 @@ impl<T: Transport, C: Clock, E: Events> crate::driver::Session for Session<T, C,
         vars: &vars,
         agent_id: &agent_id,
       };
-      native::patch_headers(driver, &mut prepared.headers, &context, &account)
-        .map_err(|error| Error::new("send", error))?;
+      if resolved.is_switch() {
+        native::inject_credentials(driver, &mut prepared.headers, &context, &account)
+      } else {
+        native::patch_headers(driver, &mut prepared.headers, &context, &account)
+      }
+      .map_err(|error| Error::new("send", error))?;
     }
     let transport = self.transport.as_mut().expect("session owns transport");
     transport.configure_body_mode(resolved.opaque);

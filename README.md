@@ -616,6 +616,14 @@ and has no account pool. Top-level `[[bindings]]` entries are for forward
 proxies only. Profiles own pools and API bindings. Routes own provider
 restrictions.
 
+A relay with `credentials = { kind = "account_pool" }` runs in `switch` mode.
+The gateway replaces client credentials with the selected account's key and
+any required account identifier. It removes proxy, connection and internal
+routing headers, along with client cookies and account selectors. The client
+keeps control of its version, protocol headers, routing hints and request
+body, including the service tier on Codex compactions. Managed routes still
+apply provider-specific request and header transformations.
+
 `[service.logging]` supports `level`, `format`, `target`, `dir`, `ansi` and
 `include_spans`. Logging defaults to compact stderr and daily files under the
 gateway logs directory. `RUST_LOG` takes precedence over the configured level.

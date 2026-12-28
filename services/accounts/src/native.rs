@@ -108,7 +108,7 @@ pub fn prepare_with_metadata(
   let segments = operation_segments(driver, endpoint, base_url)
     .ok_or(Error::Prepare(PrepareError::UnsupportedEndpoint(endpoint)))?;
   let mut headers = headers;
-  inject_driver_credentials(driver, endpoint, &mut headers, credential)?;
+  inject_driver_credentials(driver, endpoint, &mut headers, credential, None)?;
   headers.insert("content-type", "application/json");
   headers.insert(
     "accept",
@@ -148,12 +148,17 @@ fn inject_driver_credentials(
   endpoint: Endpoint,
   headers: &mut HeaderMap,
   token: &str,
+  account: Option<&tokn_core::account::AccountConfig>,
 ) -> Result<(), Error> {
   if driver != "llama-cpp" || !token.is_empty() {
     tokn_core::provider::validate_credential(token).map_err(Error::Prepare)?;
   }
   match driver {
-    "openai" | "codex" => tokn_provider_openai::native::inject_credentials(headers, endpoint, token),
+    "openai" => tokn_provider_openai::native::inject_credentials(headers, endpoint, token),
+    "codex" => {
+      let account_id = account.and_then(tokn_provider_openai::jwt::account_id);
+      tokn_provider_openai::native::inject_codex_credentials(headers, token, account_id.as_deref());
+    }
     "github-copilot" => tokn_provider_copilot::native::inject_credentials(headers, endpoint, token),
     "deepseek" => tokn_provider_deepseek::native::inject_credentials(headers, endpoint, token),
     "llama-cpp" => tokn_provider_llama_cpp::native::inject_credentials(headers, endpoint, token),
@@ -214,7 +219,7 @@ pub fn supports_model_endpoint(driver: &str, model: &str, endpoint: Endpoint, ba
 
 /// Enforce the driver's shared header normalization after credential injection.
 /// The pipeline's request id remains authoritative when a driver rebuilds an
-/// allowlisted header map. Codex also needs its account context from credentials.
+/// allowlisted header map.
 pub fn normalize_headers(
   driver: &str,
   headers: &mut HeaderMap,
@@ -224,15 +229,7 @@ pub fn normalize_headers(
   let request_id = headers.get("x-request-id").cloned();
   let normalized = match driver {
     "openai" => tokn_provider_openai::native::normalize_headers(headers, ctx),
-    "codex" => {
-      let account_id = tokn_provider_openai::jwt::account_id(account);
-      tokn_provider_openai::native::inject_codex_credentials(
-        headers,
-        ctx.bearer_token.or_else(|| credential(driver, account)).unwrap_or(""),
-        account_id.as_deref(),
-      );
-      tokn_provider_openai::native::normalize_codex_headers(headers, ctx)
-    }
+    "codex" => tokn_provider_openai::native::normalize_codex_headers(headers, ctx),
     "github-copilot" => {
       let identity = tokn_provider_copilot::config::CopilotHeaders::from_account(account)
         .map_err(CredentialError::Settings)
@@ -275,10 +272,8 @@ pub fn normalize_headers(
   Ok(())
 }
 
-/// Apply account credentials and the driver's final wire header contract.
-/// Relays call this without transforming their payload; managed requests call
-/// it after body preparation so both paths use identical credential authority.
-pub fn patch_headers(
+/// Install the selected account's credentials without rebuilding client headers.
+pub fn inject_credentials(
   driver: &str,
   headers: &mut HeaderMap,
   ctx: &tokn_core::provider::HeaderPatchCtx<'_>,
@@ -290,7 +285,18 @@ pub fn patch_headers(
     ctx.endpoint().unwrap_or(Endpoint::ChatCompletions),
     headers,
     token,
-  )?;
+    Some(account),
+  )
+}
+
+/// Managed requests also apply the driver's final wire header contract.
+pub fn patch_headers(
+  driver: &str,
+  headers: &mut HeaderMap,
+  ctx: &tokn_core::provider::HeaderPatchCtx<'_>,
+  account: &tokn_core::account::AccountConfig,
+) -> Result<(), Error> {
+  inject_credentials(driver, headers, ctx, account)?;
   normalize_headers(driver, headers, ctx, account)
 }
 
@@ -563,13 +569,24 @@ mod tests {
         vars: &vars,
         agent_id: &identity,
       };
-      patch_headers(driver, &mut headers, &context, &account).unwrap();
+      headers.insert("version", "0.180.0");
+      let mut managed = headers.clone();
+      inject_credentials(driver, &mut headers, &context, &account).unwrap();
+      assert_eq!(headers.get("version").unwrap().as_str(), "0.180.0", "{driver}");
+      assert_eq!(
+        headers.get("chatgpt-account-id").map(|value| value.as_str()),
+        (driver == "codex").then_some("codex-account"),
+        "{driver}"
+      );
       assert_eq!(
         headers.get("authorization").unwrap().as_str(),
         "Bearer account-key",
         "{driver}"
       );
       assert_eq!(headers.get("x-request-id").unwrap().as_str(), "request", "{driver}");
+      patch_headers(driver, &mut managed, &context, &account).unwrap();
+      assert_eq!(managed.get("authorization"), headers.get("authorization"), "{driver}");
+      assert_eq!(managed.get("x-request-id"), headers.get("x-request-id"), "{driver}");
       assert_eq!(body["unknown_provider_field"], 7);
     }
     let mut headers = HeaderMap::new();
@@ -585,7 +602,11 @@ mod tests {
       vars: &vars,
       agent_id: &identity,
     };
-    patch_headers("opencode-go", &mut headers, &context, &account).unwrap();
+    let mut managed = headers.clone();
+    inject_credentials("opencode-go", &mut headers, &context, &account).unwrap();
+    patch_headers("opencode-go", &mut managed, &context, &account).unwrap();
+    assert!(!managed.contains_key("authorization"));
+    assert_eq!(managed.get("x-api-key"), headers.get("x-api-key"));
     assert!(!headers.contains_key("authorization"));
     assert_eq!(headers.get("x-api-key").unwrap().as_str(), "account-key");
   }
