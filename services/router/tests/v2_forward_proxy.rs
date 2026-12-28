@@ -71,6 +71,9 @@ hosts = ["blocked.example"]
 
   let unauthenticated = connect(proxy_addr, "blocked.example:443", None).await;
   assert!(unauthenticated.starts_with("HTTP/1.1 407 Proxy Authentication Required"));
+  let challenges = unauthenticated.to_ascii_lowercase();
+  assert!(challenges.contains("proxy-authenticate: bearer\r\n"));
+  assert!(challenges.contains("proxy-authenticate: basic realm=\"tokn\"\r\n"));
 
   let invalid = connect(proxy_addr, "blocked.example:443", Some("not-a-key")).await;
   assert!(invalid.starts_with("HTTP/1.1 407 Proxy Authentication Required"));
@@ -123,6 +126,13 @@ hosts = ["blocked.example"]
   assert_eq!(request.request_id, rejected_request_id);
   assert_eq!(rejection.method, "CONNECT");
   assert_eq!(rejection.user.as_deref(), Some("proxy test"));
+
+  // Standard proxy URL credentials must still obey CONNECT rules.
+  use base64::Engine;
+  let encoded = base64::engine::general_purpose::STANDARD.encode(format!("tokn:{}", key.token));
+  let basic = connect_with_authorization(proxy_addr, "blocked.example:443", &[&format!("Basic {encoded}")]).await;
+  assert!(basic.starts_with("HTTP/1.1 403 Forbidden"));
+  event_rx.try_recv().expect("record the blocked Basic request");
 
   let mut tunnel = TcpStream::connect(proxy_addr).await.unwrap();
   tunnel

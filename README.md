@@ -134,13 +134,21 @@ tokn-gateway api-key revoke KEY_ID
 Enabling authentication with no active keys fails closed. Managed upstream
 requests omit the gateway credential. On a `forward_proxy` listener configured
 with `local_keys`, every proxy request, including CONNECT, requires exactly
-one `Proxy-Authorization: Bearer <key>` header.
+one `Proxy-Authorization` header. Clients can send `Bearer <key>` or use
+HTTP Basic with username `tokn` and the local key as the password. Both
+schemes enforce the same provider permissions and revocation checks. The
+username cannot select a route.
 
 ```sh
 curl --proxy http://127.0.0.1:4142 \
   --proxy-header "Proxy-Authorization: Bearer $TOKN_API_KEY" \
   https://api.openai.com/v1/models
 ```
+
+For a client that reads proxy URLs from a private environment file, use
+`https_proxy=http://tokn:<key>@127.0.0.1:4142`. Protect the file and use a
+dedicated key. The proxy header travels before the destination TLS handshake,
+so use loopback or an encrypted network for the connection to the proxy.
 
 For authenticated managed requests, persistence records the key name as the
 request `user` and its non-secret key id as `ctx_json.api_key_id` in request and

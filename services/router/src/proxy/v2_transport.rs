@@ -406,6 +406,10 @@ fn proxy_auth_required() -> Response<Body> {
   response
     .headers_mut()
     .insert(header::PROXY_AUTHENTICATE, header::HeaderValue::from_static("Bearer"));
+  response.headers_mut().append(
+    header::PROXY_AUTHENTICATE,
+    header::HeaderValue::from_static(r#"Basic realm="tokn""#),
+  );
   response
 }
 
