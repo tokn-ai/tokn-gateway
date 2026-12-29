@@ -131,6 +131,37 @@ impl AbTest {
 }
 
 impl RoutingTable {
+  fn push_worker(
+    &mut self,
+    worker: WorkerEndpoint,
+    info: WorkerInfo,
+    lease: Option<Arc<GenerationLease>>,
+    mode: RegistrationMode,
+    initial_percent: u32,
+  ) {
+    let candidate = mode == RegistrationMode::Candidate;
+    let stats = Arc::new(WorkerStats::default());
+    *stats.version.write() = Some(info.version);
+    *stats.generation.write() = lease;
+    *stats.state.write() = if candidate {
+      WorkerState::Stale
+    } else {
+      WorkerState::Current
+    };
+    stats.keep_alive.store(candidate, Ordering::Release);
+    if !candidate {
+      self.main_worker_id = Some(worker.worker_id.clone());
+      self.total_weight = if mode == RegistrationMode::AbTest { 100 } else { 1 };
+    }
+    self.workers.push(worker);
+    self.stats.push(stats);
+    self.weights.push(match mode {
+      RegistrationMode::Current => 1,
+      RegistrationMode::Candidate => 0,
+      RegistrationMode::AbTest => initial_percent,
+    });
+  }
+
   fn report(&self, now: Instant) -> RoutingReport {
     RoutingReport {
       generation: self.generation,
@@ -446,28 +477,7 @@ impl WorkerPool {
       });
       routing.stats[baseline].changed.notify_waiters();
     }
-    let stats = Arc::new(WorkerStats::default());
-    *stats.version.write() = Some(info.version);
-    *stats.generation.write() = lease;
-    *stats.state.write() = if candidate {
-      WorkerState::Stale
-    } else {
-      WorkerState::Current
-    };
-    stats.keep_alive.store(candidate, Ordering::Release);
-    if !candidate {
-      routing.main_worker_id = Some(worker.worker_id.clone());
-    }
-    routing.workers.push(worker);
-    routing.stats.push(stats);
-    routing.weights.push(match mode {
-      RegistrationMode::Current => 1,
-      RegistrationMode::Candidate => 0,
-      RegistrationMode::AbTest => initial_percent,
-    });
-    if !candidate {
-      routing.total_weight = if baseline.is_some() { 100 } else { 1 };
-    }
+    routing.push_worker(worker, info, lease, mode, initial_percent);
     routing.generation += 1;
     Ok(())
   }
@@ -566,25 +576,60 @@ impl WorkerPool {
     service: &tokn_config::v2::ServiceSettings,
     revision: &str,
   ) -> Result<ReloadReport, ReloadError> {
+    self.reload_inner(frontend, plan, service, revision, None).await
+  }
+
+  /// If a policy changed while the frontend was waiting for its first worker,
+  /// verify and publish the new policy and worker together. Never displace an
+  /// existing worker or publish a policy with no matching execution target.
+  pub async fn register_and_reload(
+    self: &Arc<Self>,
+    worker: WorkerEndpoint,
+    frontend: &FrontendReloadHandle,
+    plan: GatewayPlan,
+    service: &tokn_config::v2::ServiceSettings,
+    revision: &str,
+  ) -> Result<ReloadReport, ReloadError> {
+    self.reload_inner(frontend, plan, service, revision, Some(worker)).await
+  }
+
+  async fn reload_inner(
+    self: &Arc<Self>,
+    frontend: &FrontendReloadHandle,
+    plan: GatewayPlan,
+    service: &tokn_config::v2::ServiceSettings,
+    revision: &str,
+    joining: Option<WorkerEndpoint>,
+  ) -> Result<ReloadReport, ReloadError> {
     let _update = self.update_lock.lock().await;
     let (worker, owner, generation) = {
       let routing = self.routing.read();
-      if routing.workers.len() != 1
-        || routing.ab_test.is_some()
-        || routing.total_weight == 0
-        || *routing.stats[0].state.read() != WorkerState::Current
+      if let Some(worker) = joining {
+        if worker.worker_id.trim().is_empty() {
+          return Err(invalid("worker id must not be empty"));
+        }
+        if !routing.workers.is_empty() {
+          return Err(ReloadError::Conflict("a worker is already registered".into()));
+        }
+        (worker, None, routing.generation)
+      } else if routing.workers.len() == 1
+        && routing.ab_test.is_none()
+        && routing.total_weight > 0
+        && *routing.stats[0].state.read() == WorkerState::Current
       {
+        let owner = routing.stats[0].clone();
+        if owner.generation.read().is_none() {
+          return Err(ReloadError::RestartRequired(
+            "the active worker does not support configuration reload".into(),
+          ));
+        }
+        (routing.workers[0].clone(), Some(owner), routing.generation)
+      } else {
         return Err(ReloadError::Conflict(
           "configuration reload requires one current worker and no rollout".into(),
         ));
       }
-      (routing.workers[0].clone(), routing.stats[0].clone(), routing.generation)
     };
-    if owner.generation.read().is_none() {
-      return Err(ReloadError::RestartRequired(
-        "the active worker does not support configuration reload".into(),
-      ));
-    }
     let mut expected = WorkerInfo::new(&plan, "frontend").map_err(invalid)?;
     let lease = GenerationLease::prepare(&worker.socket_path, revision).await?;
     if lease.frontend_policy.is_none()
@@ -601,7 +646,7 @@ impl WorkerPool {
       expected.api_admission = admission.to_vec();
     }
     // Independently verify the runtime that will execute the newly admitted requests.
-    verify_generation(&worker, &expected, Some(&lease))
+    let (info, _) = verify_generation(&worker, &expected, Some(&lease))
       .await
       .map_err(invalid)?;
     let next = Arc::new(DispatchGeneration::default());
@@ -617,23 +662,27 @@ impl WorkerPool {
           "worker changed during configuration reload, retry the request".into(),
         ));
       }
-      // An upload may still be reading its body, before it has a worker request lease.
-      // Its frozen dispatcher keeps this worker from retiring during that interval.
-      owner.admission_generations.fetch_add(1, Ordering::Relaxed);
-      let previous = &routing.dispatch_generation;
-      let old_lease = owner
-        .generation
-        .write()
-        .replace(lease.clone())
-        .expect("reloadable worker holds a generation lease");
-      previous
-        .frozen
-        .set(FrozenWorker {
-          endpoint: worker,
-          owner,
-          lease: old_lease,
-        })
-        .unwrap_or_else(|_| unreachable!("only the current generation can be frozen"));
+      if let Some(owner) = owner {
+        // An upload may still be reading its body, before it has a worker request lease.
+        // Its frozen dispatcher keeps this worker from retiring during that interval.
+        owner.admission_generations.fetch_add(1, Ordering::Relaxed);
+        let old_lease = owner
+          .generation
+          .write()
+          .replace(lease.clone())
+          .expect("reloadable worker holds a generation lease");
+        routing
+          .dispatch_generation
+          .frozen
+          .set(FrozenWorker {
+            endpoint: worker,
+            owner,
+            lease: old_lease,
+          })
+          .unwrap_or_else(|_| unreachable!("only the current generation can be frozen"));
+      } else {
+        routing.push_worker(worker, info, Some(lease.clone()), RegistrationMode::Current, 0);
+      }
       routing.dispatch_generation = next;
       routing.config_generation += 1;
       routing.generation += 1;
@@ -666,6 +715,12 @@ impl WorkerPool {
     let (worker, stats, target) = if let Some(frozen) = generation.frozen.get() {
       (&frozen.endpoint, &frozen.owner, Some(frozen.lease.clone()))
     } else {
+      // A superseded generation with no worker had no target to freeze. Its
+      // pending uploads must never run against a different admission policy.
+      anyhow::ensure!(
+        std::ptr::eq(generation, routing.dispatch_generation.as_ref()),
+        "no worker was available for this configuration generation"
+      );
       anyhow::ensure!(
         routing.total_weight > 0,
         "frontend has no active worker; run tokn-gateway worker start"

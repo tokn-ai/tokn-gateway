@@ -3,6 +3,7 @@
 use crate::events::{EventObservers, RuntimeEvents};
 #[cfg(unix)]
 use crate::progress::ProgressTracker;
+use crate::reload::{ConfigWatch, Reloads};
 use anyhow::{Context, Result};
 use futures::future::BoxFuture;
 use futures::stream::{FuturesUnordered, StreamExt};
@@ -34,7 +35,10 @@ pub struct BindOptions {
 }
 
 pub enum RuntimeMode {
-  InProcess(BindOptions),
+  InProcess {
+    bind: BindOptions,
+    watch: Option<ConfigWatch>,
+  },
   #[cfg(unix)]
   Worker {
     socket_path: PathBuf,
@@ -45,7 +49,7 @@ pub enum RuntimeMode {
 impl RuntimeMode {
   fn is_worker(&self) -> bool {
     match self {
-      Self::InProcess(_) => false,
+      Self::InProcess { .. } => false,
       #[cfg(unix)]
       Self::Worker { .. } => true,
     }
@@ -83,7 +87,7 @@ pub async fn serve(
     .any(|listener| listener.client_auth() == ClientAuthPlan::LocalKeys);
   let access = load_access_store(needs_access)?;
   let frontend_maintenance_dir = match &mode {
-    RuntimeMode::InProcess(_) => None,
+    RuntimeMode::InProcess { .. } => None,
     #[cfg(unix)]
     RuntimeMode::Worker {
       frontend_maintenance_dir,
@@ -148,9 +152,12 @@ async fn serve_runtime(
   };
   let result = async {
     match mode {
-      RuntimeMode::InProcess(bind) => {
-        reload.install_admin_reloader(&live)?;
-        serve_listeners(&live, bind, shutdown).await
+      RuntimeMode::InProcess { bind, watch } => {
+        let reloads = Reloads::new(reload.admin_reloader(&live), watch);
+        live
+          .set_admin_reloader(reloads.manual())
+          .map_err(|_| anyhow::anyhow!("admin config reloader is already installed"))?;
+        serve_listeners(&live, bind, reloads.until(shutdown)).await
       }
       #[cfg(unix)]
       RuntimeMode::Worker { socket_path, .. } => serve_worker(live, socket_path, reload, progress, shutdown).await,
@@ -206,32 +213,27 @@ impl RuntimeReload {
     build_states(candidate.config, self.worker, self.access, self.events).map_err(invalid_reload)
   }
 
-  fn install_admin_reloader(self, live: &Arc<LiveRuntime>) -> Result<()> {
-    let lock = Arc::new(tokio::sync::Mutex::new(()));
+  fn admin_reloader(self, live: &Arc<LiveRuntime>) -> AdminReloader {
     let runtime = Arc::downgrade(live);
-    live
-      .set_admin_reloader(AdminReloader::new(move || {
-        let candidate = self.clone();
-        let runtime = runtime.clone();
-        let lock = lock.clone();
-        async move {
-          let _guard = lock.lock().await;
-          // The runtime stores this callback. A weak reference lets the
-          // runtime and its state drop once the listener tasks have drained.
-          let live = runtime
-            .upgrade()
-            .ok_or_else(|| ReloadError::Conflict("gateway is shutting down".into()))?;
-          let (states, accounts) = candidate.prepare(&live, ReloadRequest::InProcess, None).await?;
-          let report = live.replace(states, accounts)?;
-          tracing::info!(
-            generation = report.generation,
-            accounts = report.accounts,
-            "v2 runtime configuration reloaded"
-          );
-          Ok(report)
-        }
-      }))
-      .map_err(|_| anyhow::anyhow!("admin config reloader is already installed"))
+    AdminReloader::new(move || {
+      let candidate = self.clone();
+      let runtime = runtime.clone();
+      async move {
+        // The runtime stores this callback. A weak reference lets the
+        // runtime and its state drop once the listener tasks have drained.
+        let live = runtime
+          .upgrade()
+          .ok_or_else(|| ReloadError::Conflict("gateway is shutting down".into()))?;
+        let (states, accounts) = candidate.prepare(&live, ReloadRequest::InProcess, None).await?;
+        let report = live.replace(states, accounts)?;
+        tracing::info!(
+          generation = report.generation,
+          accounts = report.accounts,
+          "v2 runtime configuration reloaded"
+        );
+        Ok(report)
+      }
+    })
   }
 }
 

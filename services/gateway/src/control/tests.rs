@@ -1,5 +1,6 @@
 use super::*;
 use crate::status::read_runtime_status;
+use tokn_router::v2::AdminReloader;
 
 #[tokio::test]
 async fn runtime_status_distinguishes_missing_and_stale_sockets() {
@@ -59,6 +60,15 @@ async fn reload_reports_generation_and_sanitizes_invalid_config_errors() {
   )
   .unwrap();
   let pool = Arc::new(WorkerPool::empty(compiled.gateway()).unwrap());
+  let (plan, service) = compiled.into_parts();
+  let frontend = tokn_router::frontend::Frontend::new(
+    plan,
+    service,
+    Arc::new(tokn_access::AccessStore::disabled()),
+    pool.dispatcher(),
+  )
+  .unwrap();
+  let source = FrontendSource::new(pool, frontend.reload_handle(), || unreachable!());
   let attempts = std::sync::atomic::AtomicUsize::new(0);
   let reloader = AdminReloader::new(move || {
     let attempt = attempts.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -76,7 +86,7 @@ async fn reload_reports_generation_and_sanitizes_invalid_config_errors() {
   });
   let host = ControlHost::new(
     (),
-    pool,
+    source,
     None,
     RolloutPolicy {
       initial_percent: 10,
@@ -87,7 +97,7 @@ async fn reload_reports_generation_and_sanitizes_invalid_config_errors() {
       completion_percent: 100,
     },
     None,
-    reloader,
+    Reloads::new(reloader, None),
   )
   .unwrap();
   let (stop, shutdown) = watch::channel(false);

@@ -237,6 +237,25 @@ impl ManagedRoute {
     &self.target
   }
 
+  /// Resolve automatic eligibility once, before discovery or account selection.
+  /// A named allowlist or fixed target is an explicit choice of providers.
+  pub(crate) fn apply_provider_defaults(&mut self, providers: &BTreeMap<ProviderId, crate::ProviderPlan>) {
+    if self.providers.is_some() || !matches!(self.target.provider(), ProviderSelector::Any) {
+      return;
+    }
+    let eligible: BTreeSet<_> = providers
+      .iter()
+      .filter(|(_, provider)| {
+        tokn_core::provider::official_provider_preset(provider.driver().as_str())
+          .is_none_or(|protocol| protocol.managed_by_default)
+      })
+      .map(|(id, _)| id.clone())
+      .collect();
+    if eligible.len() != providers.len() {
+      self.providers = Some(eligible);
+    }
+  }
+
   pub fn operation(&self) -> OperationPolicy {
     self.operation
   }

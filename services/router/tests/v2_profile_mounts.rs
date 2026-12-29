@@ -10,6 +10,85 @@ use tokn_core::event::EventBus;
 use tower::ServiceExt;
 
 #[tokio::test]
+async fn default_routing_excludes_switch_accounts_from_discovery_and_generation() {
+  let config = r#"
+schema_version = 2
+[defaults]
+[listeners.api]
+kind = "llm_api"
+bind = "127.0.0.1:4141"
+client_auth = "none"
+[providers.work]
+driver = "codex"
+base_url = "http://127.0.0.1:1"
+[providers.github-copilot]
+base_url = "http://127.0.0.1:1"
+[profiles.codex]
+route = "codex"
+[routes.codex]
+kind = "relay"
+destination = { kind = "fixed_provider", provider = "work" }
+credentials = { kind = "account_pool" }
+[profiles.copilot]
+route = "copilot"
+[routes.copilot]
+kind = "relay"
+destination = { kind = "fixed_provider", provider = "github-copilot" }
+credentials = { kind = "account_pool" }
+"#;
+  let accounts = ["work", "github-copilot"].map(|provider| {
+    serde_json::from_value(serde_json::json!({
+      "id": provider, "provider": provider, "access_token": "test", "refresh_token": "test",
+      "access_token_expires_at": 4102444800_i64
+    }))
+    .unwrap()
+  });
+  let plan = tokn_config::v2::parse(config, Path::new("mounts.toml")).unwrap();
+  let state = tokn_router::v2::build_states(
+    plan,
+    &accounts,
+    Arc::new(AccessStore::disabled()),
+    Arc::new(EventBus::noop()),
+  )
+  .unwrap()
+  .pop()
+  .unwrap();
+  let app = tokn_router::v2::router(state);
+  for (path, expected) in [
+    ("/v1/providers", None),
+    ("/v1/models", None),
+    ("/codex/v1/providers", Some("work")),
+    ("/copilot/v1/providers", Some("github-copilot")),
+  ] {
+    let response = app
+      .clone()
+      .oneshot(Request::get(path).body(Body::empty()).unwrap())
+      .await
+      .unwrap();
+    assert_eq!(response.status(), StatusCode::OK, "{path}");
+    let body: serde_json::Value =
+      serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+    let data = body["data"].as_array().unwrap();
+    assert_eq!(data.len(), usize::from(expected.is_some()), "{path}");
+    if let Some(provider) = expected {
+      assert_eq!(data[0]["id"], provider);
+      assert_eq!(data[0]["accounts"], 1);
+      assert_eq!(data[0]["route_modes"], serde_json::json!(["switch"]));
+    }
+  }
+  let response = app
+    .oneshot(
+      Request::post("/v1/responses")
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"model":"unlisted","input":"hello"}"#))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+  assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
+}
+
+#[tokio::test]
 async fn custom_mount_dispatches_all_generation_operations_without_forwarding_the_mount_path() {
   let (sender, mut receiver) = tokio::sync::mpsc::channel(8);
   let upstream = Router::new()

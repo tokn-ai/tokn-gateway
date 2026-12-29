@@ -88,9 +88,14 @@ async fn cors_reload_preserves_permissions_after_invalid_edits() {
 
   cors.allowed_origins = vec![SECOND.into()];
   write_config(&config_path, address, &cors);
-  let (status, body) = reload_config(&client, address).await;
-  assert_eq!(status, StatusCode::OK);
-  assert_eq!(body["generation"], 2);
+  // Exercise the in-process watcher without invoking the admin endpoint.
+  tokio::time::timeout(Duration::from_secs(10), async {
+    while !preflight_allowed(&client, address, SECOND).await {
+      tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+  })
+  .await
+  .expect("automatic CORS reload");
   assert!(!preflight_allowed(&client, address, FIRST).await);
   assert!(preflight_allowed(&client, address, SECOND).await);
 

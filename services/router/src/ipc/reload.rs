@@ -154,8 +154,10 @@ impl WorkerGenerations {
       Ok(value) => value,
       Err(ReloadError::Conflict(reason)) => return (StatusCode::PRECONDITION_FAILED, reason).into_response(),
       Err(ReloadError::RestartRequired(reason)) => return (StatusCode::CONFLICT, reason).into_response(),
-      Err(error) => {
-        tracing::warn!(%error, "cannot prepare worker configuration");
+      Err(_) => {
+        // A background reload may encounter a partially edited credential
+        // file. Parser diagnostics can include the offending source line.
+        tracing::warn!("cannot prepare worker configuration");
         return StatusCode::UNPROCESSABLE_ENTITY.into_response();
       }
     };

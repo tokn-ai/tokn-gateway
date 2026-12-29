@@ -137,9 +137,11 @@ pub async fn frontend(config: Option<PathBuf>, args: ServeArgs) -> Result<()> {
     "--ab-test belongs to serve or worker start, not frontend"
   );
   let dir = runtime_dir(config.as_deref())?;
-  let (source, loaded) = serve::load_runtime(config, args.clone())?;
+  let source = serve::RuntimeSource::new(config, args.clone())?;
+  let watch = source.watch()?;
+  let loaded = source.load()?;
   let bind = source.args.bind_options();
-  let gateway = tokn_gateway::frontend::Gateway::bind(&dir, loaded.compiled, bind, move || {
+  let gateway = tokn_gateway::frontend::Gateway::bind(&dir, loaded.compiled, bind, watch, move || {
     let (loaded, revision) = source.split_candidate()?;
     Ok((loaded.compiled, revision))
   })
@@ -176,16 +178,11 @@ async fn run_worker(
   let mut args = settings.frontend;
   args.worker_socket = Some(settings.socket_path);
   args.no_proxy |= no_proxy;
-  let (source, loaded) = serve::load_runtime(config, args)?;
-  serve::run_loaded(
-    source,
-    loaded,
-    settings.frontend_maintenance_dir.as_deref(),
-    async move {
-      let _ = stop.changed().await;
-      Ok(())
-    },
-  )
+  let source = serve::RuntimeSource::new(config, args)?;
+  serve::run_runtime(source, settings.frontend_maintenance_dir.as_deref(), async move {
+    let _ = stop.changed().await;
+    Ok(())
+  })
   .await
 }
 
@@ -221,7 +218,8 @@ async fn serve_split(
 
 fn frontend_command(config: Option<&Path>, args: &ServeArgs) -> Result<Command> {
   // Validate all configuration before spawning an independently owned process.
-  let (source, _) = serve::load_runtime(config.map(Path::to_path_buf), args.clone())?;
+  let source = serve::RuntimeSource::new(config.map(Path::to_path_buf), args.clone())?;
+  source.load()?;
   let mut command = Command::new(std::env::current_exe()?);
   command
     .arg("--config")

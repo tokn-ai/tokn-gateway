@@ -36,11 +36,16 @@ pub struct ExecutionRules {
 impl ExecutionRules {
   pub fn new(
     profiles: BTreeMap<ProfileId, ProfilePlan>,
-    routes: BTreeMap<RouteId, RoutePlan>,
+    mut routes: BTreeMap<RouteId, RoutePlan>,
     retry_policies: BTreeMap<RetryPolicyId, RetryPolicyPlan>,
     account_pools: BTreeMap<AccountPoolId, AccountPoolPlan>,
     providers: BTreeMap<ProviderId, ProviderPlan>,
   ) -> Self {
+    for route in routes.values_mut() {
+      if let RoutePlan::Managed(managed) = route {
+        managed.apply_provider_defaults(&providers);
+      }
+    }
     Self {
       profiles,
       routes,

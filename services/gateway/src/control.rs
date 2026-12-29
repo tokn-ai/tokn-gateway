@@ -10,6 +10,8 @@ pub use discovery::{discover_or_launch, inspect, FrontendLaunch, LaunchMode};
 pub use lifecycle::{running_frontend, RunningFrontend};
 pub use worker::WorkerAttachment;
 
+use crate::frontend::FrontendSource;
+use crate::reload::Reloads;
 use crate::supervision::FrontendOwner;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -22,7 +24,7 @@ use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokn_router::ipc::{WorkerEndpoint, WorkerPool};
 use tokn_router::routing::{AbTestStatus, RolloutPolicy, RoutingControl, WorkerStatus};
-use tokn_router::v2::{AdminReloader, ReloadError, ReloadReport};
+use tokn_router::v2::{ReloadError, ReloadReport};
 
 // Optional capabilities extend control v2 without excluding older worker binaries.
 const CONTROL_PROTOCOL_VERSION: u32 = 2;
@@ -136,20 +138,20 @@ pub async fn reload(path: &Path) -> Result<ReloadReport> {
 
 pub(super) struct ControlHost {
   info: serde_json::Value,
-  pool: Arc<WorkerPool>,
+  source: Arc<FrontendSource>,
   owner: Option<Arc<FrontendOwner>>,
   default_rollout: RolloutPolicy,
-  reloader: AdminReloader,
+  reloads: Arc<Reloads>,
 }
 
 impl ControlHost {
   pub(super) fn new(
     settings: impl Serialize,
-    pool: Arc<WorkerPool>,
+    source: Arc<FrontendSource>,
     owner: Option<Arc<FrontendOwner>>,
     default_rollout: RolloutPolicy,
     maintenance_requests_dir: Option<PathBuf>,
-    reloader: AdminReloader,
+    reloads: Arc<Reloads>,
   ) -> Result<Self> {
     Ok(Self {
       info: serde_json::to_value(FrontendInfo {
@@ -161,10 +163,10 @@ impl ControlHost {
         args: settings,
         maintenance_requests_dir,
       })?,
-      pool,
+      source,
       owner,
       default_rollout,
-      reloader,
+      reloads,
     })
   }
 }
@@ -181,7 +183,7 @@ impl Drop for Registration {
 
 impl ControlHost {
   async fn connection(&self, stream: UnixStream, mut stop: watch::Receiver<bool>) -> Result<()> {
-    let pool = &self.pool;
+    let pool = &self.source.pool;
     let mut stream = BufReader::new(stream);
     let request = tokio::time::timeout(Duration::from_secs(5), read_message(&mut stream)).await??;
     match request {
@@ -209,7 +211,7 @@ impl ControlHost {
         .await
       }
       ControlRequest::Reload => {
-        let reply = match self.reloader.reload().await {
+        let reply = match self.reloads.reload_now().await {
           Ok(report) => ControlReply::Reloaded {
             generation: report.generation,
             accounts: report.accounts,
@@ -250,7 +252,7 @@ impl ControlHost {
           } else if candidate {
             pool.register_candidate(endpoint).await
           } else {
-            pool.register(endpoint).await
+            self.source.register(endpoint, &self.reloads).await
           }
         };
         let result = match &self.owner {
@@ -303,7 +305,7 @@ impl ControlHost {
       tokio::select! {
         biased;
         _ = stop.changed() => break,
-        _ = ramp_tick.tick() => host.pool.advance_ab_test(),
+        _ = ramp_tick.tick() => host.source.pool.advance_ab_test(),
         result = tasks.join_next(), if !tasks.is_empty() => {
           if let Some(Err(error)) = result { tracing::warn!(%error, "frontend control task failed"); }
         }

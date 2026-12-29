@@ -10,6 +10,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 use tokn_auth::AuthStore;
 
+mod picker;
+
 #[derive(Subcommand, Debug)]
 pub enum AccountCmd {
   /// List configured accounts (grouped by provider, sorted by tier)
@@ -20,18 +22,28 @@ pub enum AccountCmd {
   Show(ShowArgs),
   /// Add an account interactively (provider → credential source → id)
   Add(AddArgs),
-  /// Add a Copilot account via GitHub device-flow login
+  /// Log in to a provider and save the account
   Login(LoginArgs),
-  /// Import an existing GitHub token (from `gh` or the Copilot plugin),
-  /// or a static API key (from an env var). Flag-driven; suitable for CI.
+  /// Import an existing provider credential without prompting
   Import(ImportArgs),
   /// Force-refresh an account's short-lived access token (no-op for
   /// providers that use a static API key)
   Refresh { id: String },
-  /// Print one-line per-account status (gh-auth-style)
+  /// Show each account's saved tier, expiry, and optional quota on one line
   Status(StatusArgs),
-  /// Change account activation tiers (active / fallback / disabled).
-  /// See `--only`, `--all`, and repeatable `--account` flags.
+  /// Choose active accounts interactively or by ID
+  ///
+  /// Run without a selection flag to open an inline checklist for one provider.
+  /// Space toggles active and fallback. Tab opens advanced actions, including
+  /// Only and Disable. Enter saves, Esc goes back, and Ctrl+C exits without saving.
+  /// A running gateway picks up saved changes automatically. Activation is shared
+  /// across profiles. Passthrough uses client credentials.
+  #[command(after_help = "Examples
+  tokn-gateway account switch
+  tokn-gateway account switch --provider codex
+  tokn-gateway account switch --only work
+  tokn-gateway account switch --account work --account personal
+  tokn-gateway account switch --all --provider codex")]
   Switch(SwitchArgs),
 }
 
@@ -39,6 +51,9 @@ pub enum AccountCmd {
 pub struct ListArgs {
   #[command(flatten)]
   pub view: AccountViewArgs,
+  /// Only show accounts for this provider.
+  #[arg(long, value_name = "ID")]
+  pub provider: Option<String>,
   /// Skip live upstream quota lookups (faster, no network).
   #[arg(long)]
   pub no_quota: bool,
@@ -71,7 +86,7 @@ pub struct StatusArgs {
   pub id: Option<String>,
 
   #[command(flatten)]
-  pub view: AccountViewArgs,
+  pub list: ListArgs,
 }
 
 #[derive(Args, Debug)]
@@ -84,37 +99,32 @@ pub struct AddArgs {
   pub id: Option<String>,
 }
 
-/// Activation surface. Three mutually-exclusive primary modes:
-///
-/// 1. `--only <id>` — set `<id>` Active and demote every other enabled
-///    account in the same provider to Fallback.
-/// 2. `--all --provider <p>` — set every enabled account in provider `<p>`
-///    to Active.
-/// 3. `--account <id>` (repeatable) — set each listed `<id>` to Active and
-///    demote every other enabled account in the affected providers to
-///    Fallback.
-#[derive(Args, Debug)]
+#[derive(Args, Debug, Default)]
 pub struct SwitchArgs {
-  /// Mode 1. Single Active account; others (same provider) become Fallback.
-  #[arg(long, value_name = "ID")]
-  pub only: Option<String>,
-
-  /// Mode 2. Mark every enabled account of `--provider` as Active.
-  #[arg(long, requires = "provider", conflicts_with_all = ["only", "account_multi"])]
-  pub all: bool,
-
-  /// Provider scope for `--all`.
+  /// Pick from this provider's accounts. Required for `--all`.
   #[arg(long, value_name = "ID")]
   pub provider: Option<String>,
 
-  /// Mode 3. Repeatable: each listed account becomes Active; other enabled
-  /// accounts in the same provider(s) are demoted to Fallback.
+  /// Make one account active and keep its enabled peers as fallback.
+  #[arg(long, value_name = "ID")]
+  pub only: Option<String>,
+
+  /// Activate all enabled accounts for the specified provider.
+  #[arg(long, requires = "provider", conflicts_with_all = ["only", "account_multi"])]
+  pub all: bool,
+
+  /// Repeat to activate a set of accounts together.
   #[arg(long = "account", value_name = "ID", conflicts_with_all = ["only", "all"])]
   pub account_multi: Vec<String>,
 
-  /// Also operate on currently-disabled accounts (re-enable as needed).
+  /// Include disabled accounts in a scripted switch. The picker always shows them.
   #[arg(long)]
   pub include_disabled: bool,
+
+  /// Request an immediate reload and wait for confirmation. The gateway also watches for saved changes.
+  #[cfg(unix)]
+  #[arg(long)]
+  pub reload: bool,
 }
 
 pub async fn run(cfg_path: Option<PathBuf>, cmd: AccountCmd) -> Result<()> {
@@ -134,7 +144,7 @@ pub async fn run(cfg_path: Option<PathBuf>, cmd: AccountCmd) -> Result<()> {
     AccountCmd::Import(args) => crate::cli::import::run_with_context(&context, &mut store, args).await?,
     AccountCmd::Refresh { id } => refresh(&context, &mut store, &id).await?,
     AccountCmd::Status(args) => status(&context, &mut store, args).await?,
-    AccountCmd::Switch(args) => switch(&mut store, args)?,
+    AccountCmd::Switch(args) => switch(&mut store, args, context.path()).await?,
   }
   Ok(())
 }
@@ -145,9 +155,9 @@ pub async fn run(cfg_path: Option<PathBuf>, cmd: AccountCmd) -> Result<()> {
 
 async fn list(context: &ConfigContext, store: &mut AuthStore, args: ListArgs) -> Result<()> {
   let view = resolve_account_view(context, &args.view)?;
-  let visible = account_indices(store, view.as_ref());
+  let visible = account_indices(store, view.as_ref(), args.provider.as_deref());
   if visible.is_empty() {
-    print_no_accounts(view.as_ref(), None);
+    print_no_accounts(view.as_ref(), args.provider.as_deref());
     return Ok(());
   }
 
@@ -188,11 +198,12 @@ fn resolve_account_view(context: &ConfigContext, args: &AccountViewArgs) -> Resu
   context.resolve_account_view(args.pool.as_deref(), args.profile.as_deref())
 }
 
-fn account_indices(store: &AuthStore, view: Option<&AccountView>) -> Vec<usize> {
+fn account_indices(store: &AuthStore, view: Option<&AccountView>, provider: Option<&str>) -> Vec<usize> {
   store
     .accounts
     .iter()
     .enumerate()
+    .filter(|(_, account)| provider.is_none_or(|id| account.provider == id))
     .filter_map(|(index, account)| view.is_none_or(|view| view.contains(account)).then_some(index))
     .collect()
 }
@@ -206,10 +217,12 @@ fn print_account_view(view: Option<&AccountView>) {
   println!();
 }
 
-fn print_no_accounts(view: Option<&AccountView>, suffix: Option<&str>) {
-  match view {
-    Some(view) => println!("(no accounts selected by {})", view.description()),
-    None => println!("(no accounts){}", suffix.unwrap_or_default()),
+fn print_no_accounts(view: Option<&AccountView>, provider: Option<&str>) {
+  match (view, provider) {
+    (Some(view), Some(id)) => println!("(no accounts for '{id}' selected by {})", view.description()),
+    (Some(view), None) => println!("(no accounts selected by {})", view.description()),
+    (None, Some(id)) => println!("(no accounts for provider '{id}')"),
+    (None, None) => println!("(no accounts) — run `tokn-gateway account add` to add one"),
   }
 }
 
@@ -601,10 +614,16 @@ async fn refresh(context: &ConfigContext, store: &mut AuthStore, id: &str) -> Re
 // ---------------------------------------------------------------------------
 
 async fn status(context: &ConfigContext, store: &mut AuthStore, args: StatusArgs) -> Result<()> {
-  let view = resolve_account_view(context, &args.view)?;
-  let mut visible = account_indices(store, view.as_ref());
+  let view = resolve_account_view(context, &args.list.view)?;
+  let provider = args.list.provider.as_deref();
+  let mut visible = account_indices(store, view.as_ref(), provider);
   if let Some(id) = &args.id {
     let account = store.get(id).ok_or_else(|| anyhow!("no account with id '{id}'"))?;
+    if let Some(provider) = provider {
+      if account.provider != provider {
+        bail!("account '{id}' does not belong to provider '{provider}'");
+      }
+    }
     if let Some(view) = &view {
       if !view.contains(account) {
         bail!("account '{id}' is not selected by {}", view.description());
@@ -613,10 +632,17 @@ async fn status(context: &ConfigContext, store: &mut AuthStore, args: StatusArgs
     visible.retain(|&index| store.accounts[index].id == *id);
   }
   if visible.is_empty() {
-    print_no_accounts(view.as_ref(), Some(" — run `tokn-router account add` to add one"));
+    print_no_accounts(view.as_ref(), provider);
     return Ok(());
   }
-  let quotas = probe_accounts(context, store, &visible, false, Duration::from_secs(5)).await?;
+  let quotas = probe_accounts(
+    context,
+    store,
+    &visible,
+    args.list.no_quota,
+    Duration::from_secs(args.list.timeout.max(1)),
+  )
+  .await?;
 
   print_account_view(view.as_ref());
   for index in visible {
@@ -671,23 +697,38 @@ struct SwitchChange {
   new: AccountState,
 }
 
-fn switch(store: &mut AuthStore, args: SwitchArgs) -> Result<()> {
-  let changes = apply_switch(&mut store.accounts, &args)?;
+async fn switch(store: &mut AuthStore, args: SwitchArgs, _config: &std::path::Path) -> Result<()> {
+  let changes = if args.only.is_none() && !args.all && args.account_multi.is_empty() {
+    let Some(changes) = picker::choose(&mut store.accounts, args.provider.as_deref())? else {
+      eprintln!("Cancelled. No changes saved.");
+      return Ok(());
+    };
+    changes
+  } else {
+    apply_switch(&mut store.accounts, &args)?
+  };
   if changes.is_empty() {
     println!("no changes");
-    return Ok(());
+  } else {
+    store.save()?;
+    for c in &changes {
+      println!(
+        "{}  ({})  {} → {}",
+        c.id,
+        c.provider,
+        state_label(c.old),
+        state_label(c.new)
+      );
+    }
+    tracing::debug!(changes = changes.len(), "account switch saved");
   }
-  store.save()?;
-  for c in &changes {
-    println!(
-      "{}  ({})  {} → {}",
-      c.id,
-      c.provider,
-      state_label(c.old),
-      state_label(c.new)
-    );
+  #[cfg(unix)]
+  if args.reload {
+    use anyhow::Context;
+    return crate::cli::lifecycle::reload(Some(_config))
+      .await
+      .context("Account selection is saved on disk, but gateway reload was not confirmed");
   }
-  tracing::info!(changes = changes.len(), "account switch applied");
   Ok(())
 }
 
@@ -696,86 +737,68 @@ fn apply_switch(accounts: &mut [Account], args: &SwitchArgs) -> Result<Vec<Switc
   // Validate exactly one mode is set.
   let modes_set = (args.only.is_some() as u8) + (args.all as u8) + (!args.account_multi.is_empty() as u8);
   if modes_set == 0 {
-    bail!("specify exactly one of `--only <id>`, `--all --provider <p>`, or `--account <id>` (repeatable)");
+    bail!("choose an account with --only <ID>, --all --provider <ID>, or repeated --account <ID>");
   }
   if modes_set > 1 {
     bail!("`--only`, `--all`, and `--account` are mutually exclusive");
   }
 
   // Resolve the set of target ids and the affected provider scope.
-  let (active_ids, providers): (Vec<String>, Vec<String>) = if let Some(id) = &args.only {
-    let provider = lookup_provider(accounts, id)?;
-    (vec![id.clone()], vec![provider])
-  } else if args.all {
-    let p = args.provider.clone().expect("clap: --all requires --provider");
-    if !accounts.iter().any(|a| a.provider == p) {
-      bail!("no accounts for provider '{p}'");
+  let mut providers = std::collections::BTreeSet::new();
+  let active_ids: std::collections::BTreeSet<_> = args.only.iter().chain(&args.account_multi).collect();
+  if args.all {
+    let provider = args
+      .provider
+      .as_ref()
+      .ok_or_else(|| anyhow!("--all requires --provider"))?;
+    if !accounts.iter().any(|a| &a.provider == provider) {
+      bail!("no accounts for provider '{provider}'");
     }
-    let ids: Vec<String> = accounts
-      .iter()
-      .filter(|a| a.provider == p && (args.include_disabled || a.enabled))
-      .map(|a| a.id.clone())
-      .collect();
-    (ids, vec![p])
-  } else {
-    let ids = args.account_multi.clone();
-    let mut providers = Vec::new();
-    for id in &ids {
-      let p = lookup_provider(accounts, id)?;
-      if !providers.contains(&p) {
-        providers.push(p);
+    providers.insert(provider.clone());
+  }
+  for id in &active_ids {
+    let provider = lookup_provider(accounts, id)?;
+    if let Some(scope) = &args.provider {
+      if provider != *scope {
+        bail!("account '{id}' does not belong to provider '{scope}'");
       }
     }
-    (ids, providers)
-  };
-
-  let active_set: std::collections::HashSet<&str> = active_ids.iter().map(String::as_str).collect();
+    providers.insert(provider);
+  }
 
   let mut changes = Vec::new();
   for a in accounts.iter_mut() {
-    if !providers.contains(&a.provider) {
+    let selected = active_ids.contains(&a.id);
+    if !providers.contains(&a.provider) || (!a.enabled && !selected && !args.include_disabled) {
       continue;
     }
-    let want_active = active_set.contains(a.id.as_str());
-    // Disabled accounts only flip if --include-disabled was passed (or
-    // they're explicitly named via --account / --only).
-    let touches_disabled = !a.enabled && (args.include_disabled || want_active);
-    if !a.enabled && !touches_disabled {
-      continue;
-    }
-    let old = a.state();
-    let (new_enabled, new_tier) = if want_active {
-      (true, AccountTier::Active)
+    let state = if args.all || selected {
+      AccountState::Active
     } else {
-      // Demote to Fallback if we're modifying actives in this provider; but
-      // for `--all` the expected behaviour is "everyone in provider becomes
-      // Active" — so non-named accounts are simply unchanged.
-      if args.all {
-        continue;
-      }
-      (true, AccountTier::Fallback)
+      AccountState::Fallback
     };
-    let new = if !new_enabled {
-      AccountState::Disabled
-    } else {
-      match new_tier {
-        AccountTier::Active => AccountState::Active,
-        AccountTier::Fallback => AccountState::Fallback,
-      }
-    };
-    if old == new && a.enabled == new_enabled {
-      continue;
-    }
-    a.enabled = new_enabled;
-    a.tier = new_tier;
-    changes.push(SwitchChange {
-      id: a.id.clone(),
-      provider: a.provider.clone(),
-      old,
-      new,
-    });
+    changes.extend(set_state(a, state));
   }
   Ok(changes)
+}
+
+fn set_state(account: &mut Account, new: AccountState) -> Option<SwitchChange> {
+  let old = account.state();
+  if old == new {
+    return None;
+  }
+  account.enabled = new != AccountState::Disabled;
+  match new {
+    AccountState::Active => account.tier = AccountTier::Active,
+    AccountState::Fallback => account.tier = AccountTier::Fallback,
+    AccountState::Disabled => {}
+  }
+  Some(SwitchChange {
+    id: account.id.clone(),
+    provider: account.provider.clone(),
+    old,
+    new,
+  })
 }
 
 fn lookup_provider(accounts: &[Account], id: &str) -> Result<String> {
@@ -1010,6 +1033,7 @@ base_url = "https://llm.example.test/v1"
       &context,
       &mut store,
       ListArgs {
+        provider: None,
         view: AccountViewArgs {
           pool: Some("profile.coding".into()),
           profile: None,
@@ -1085,6 +1109,8 @@ base_url = "https://llm.example.test/v1"
       provider: provider.map(String::from),
       account_multi: accts.iter().map(|s| s.to_string()).collect(),
       include_disabled,
+      #[cfg(unix)]
+      reload: false,
     }
   }
 
@@ -1161,6 +1187,7 @@ base_url = "https://llm.example.test/v1"
       &context,
       &mut store,
       ListArgs {
+        provider: None,
         view: AccountViewArgs::default(),
         no_quota: true,
         timeout: 1,
@@ -1173,7 +1200,12 @@ base_url = "https://llm.example.test/v1"
       &mut store,
       StatusArgs {
         id: Some("primary".into()),
-        view: AccountViewArgs::default(),
+        list: ListArgs {
+          provider: Some("company-openai".into()),
+          view: AccountViewArgs::default(),
+          no_quota: false,
+          timeout: 5,
+        },
       },
     )
     .await
@@ -1204,6 +1236,7 @@ base_url = "https://llm.example.test/v1"
       &context,
       &mut store,
       ListArgs {
+        provider: None,
         view: AccountViewArgs::default(),
         no_quota: false,
         timeout: 1,
@@ -1216,9 +1249,14 @@ base_url = "https://llm.example.test/v1"
       &mut store,
       StatusArgs {
         id: None,
-        view: AccountViewArgs {
-          pool: Some("profile.coding".into()),
-          profile: None,
+        list: ListArgs {
+          provider: None,
+          view: AccountViewArgs {
+            pool: Some("profile.coding".into()),
+            profile: None,
+          },
+          no_quota: false,
+          timeout: 5,
         },
       },
     )

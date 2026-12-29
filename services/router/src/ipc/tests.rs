@@ -978,14 +978,14 @@ async fn begin_admitted_request(api: SocketAddr, path: &str) -> TcpStream {
   stream
 }
 
-async fn finish_admitted_request(mut stream: TcpStream) {
+async fn finish_admitted_request(mut stream: TcpStream, expected: StatusCode) {
   stream.write_all(b"x").await.unwrap();
   let mut response = String::new();
   tokio::time::timeout(Duration::from_secs(5), stream.read_to_string(&mut response))
     .await
     .unwrap()
     .unwrap();
-  assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
+  assert!(response.starts_with(&format!("HTTP/1.1 {expected}")), "{response}");
 }
 
 async fn assert_untagged_worker_mount(path: &Path, current: &str, previous: &str) {
@@ -1252,11 +1252,8 @@ async fn split_reload_publishes_the_worker_admission_policy_for_new_requests() {
   upstream_task.abort();
 }
 
-#[tokio::test]
-async fn split_reload_preserves_admitted_generations_and_resumes_worker_promotion() {
+async fn reloadable_mount_worker(api: SocketAddr, mount: &str) -> (Worker, Arc<LiveRuntime>) {
   use crate::v2::ReloadError;
-  let api = address();
-  let original = mount_config(api, "/before");
   let build = |config: tokn_config::v2::CompiledConfig| {
     let (plan, service) = config.into_parts();
     build_worker_runtime_states(
@@ -1268,7 +1265,7 @@ async fn split_reload_preserves_admitted_generations_and_resumes_worker_promotio
     )
     .unwrap()
   };
-  let live = Arc::new(LiveRuntime::new(build(original.clone()), 0));
+  let live = Arc::new(LiveRuntime::new(build(mount_config(api, mount)), 0));
   let prepare = WorkerReload::new(move |revision| async move {
     match revision.as_str() {
       "/after" | "/next" => Ok((build(mount_config(api, &revision)), 0)),
@@ -1279,7 +1276,6 @@ async fn split_reload_preserves_admitted_generations_and_resumes_worker_promotio
       )),
     }
   });
-  let initial = Arc::downgrade(&live.current_worker_generation());
   let observed = live.clone();
   let info = live.worker_info("fixture");
   let worker = Worker::start_with(move |path, stopped| {
@@ -1288,7 +1284,67 @@ async fn split_reload_preserves_admitted_generations_and_resumes_worker_promotio
     })
   })
   .await;
-  let (plan, service) = original.into_parts();
+  (worker, observed)
+}
+
+#[tokio::test]
+async fn first_worker_and_pending_policy_are_published_together() {
+  use crate::v2::ReloadError;
+  let api = address();
+  let (worker, observed) = reloadable_mount_worker(api, "/after").await;
+  let (plan, service) = mount_config(api, "/before").into_parts();
+  let pool = Arc::new(WorkerPool::empty(&plan).unwrap());
+  let frontend = Frontend::new(
+    plan,
+    service.clone(),
+    Arc::new(AccessStore::disabled()),
+    pool.dispatcher(),
+  )
+  .unwrap();
+  let handle = frontend.reload_handle();
+  let (stop, stopped) = oneshot::channel();
+  let server = tokio::spawn(frontend.serve(async {
+    let _ = stopped.await;
+  }));
+  wait_for_frontend(api).await;
+  let upload = begin_admitted_request(api, "/before").await;
+  let register = |bind: SocketAddr, revision: &'static str| {
+    pool.register_and_reload(
+      worker.endpoint("first", 1),
+      &handle,
+      mount_config(bind, "/after").into_parts().0,
+      &service,
+      revision,
+    )
+  };
+  assert!(pool.register(worker.endpoint("first", 1)).await.is_err());
+  assert!(matches!(register(api, "stale").await, Err(ReloadError::Conflict(_))));
+  assert!(matches!(
+    register(address(), "/after").await,
+    Err(ReloadError::RestartRequired(_))
+  ));
+  assert!(pool.status().workers.is_empty());
+  assert_eq!(observed.generation(), 1);
+  assert_eq!(register(api, "/after").await.unwrap().generation, 2);
+  assert!(matches!(register(api, "/after").await, Err(ReloadError::Conflict(_))));
+  // No worker existed under the old admission policy. The upload cannot
+  // cross to the new worker even though its body only just finished.
+  finish_admitted_request(upload, StatusCode::BAD_GATEWAY).await;
+  assert_eq!(pool.status().workers[0].requests, 0);
+  finish_admitted_request(begin_admitted_request(api, "/after").await, StatusCode::OK).await;
+  assert_eq!(pool.status().workers[0].requests, 1);
+  stop.send(()).unwrap();
+  server.await.unwrap().unwrap();
+  worker.stop().await;
+}
+
+#[tokio::test]
+async fn split_reload_preserves_admitted_generations_and_resumes_worker_promotion() {
+  use crate::v2::ReloadError;
+  let api = address();
+  let (worker, observed) = reloadable_mount_worker(api, "/before").await;
+  let initial = Arc::downgrade(&observed.current_worker_generation());
+  let (plan, service) = mount_config(api, "/before").into_parts();
   let pool = Arc::new(WorkerPool::empty(&plan).unwrap());
   pool.register(worker.endpoint("original", 1)).await.unwrap();
   // Even a rejection after readiness has pinned a worker must release its lease.
@@ -1341,7 +1397,7 @@ async fn split_reload_preserves_admitted_generations_and_resumes_worker_promotio
     assert!(initial.upgrade().is_some());
     assert_eq!(get(before).await.unwrap().status(), StatusCode::NOT_FOUND);
     assert_eq!(get(after).await.unwrap().status(), StatusCode::OK);
-    finish_admitted_request(admitted).await;
+    finish_admitted_request(admitted, StatusCode::OK).await;
   }
   pool
     .update_weights(BTreeMap::from([("original".into(), 1)]))
@@ -1376,7 +1432,7 @@ async fn split_reload_preserves_admitted_generations_and_resumes_worker_promotio
   pool.retire("original").unwrap();
   let mut retired = Box::pin(pool.wait_retired("original"));
   assert!(futures_util::poll!(&mut retired).is_pending());
-  finish_admitted_request(slow_initial_upload).await;
+  finish_admitted_request(slow_initial_upload, StatusCode::OK).await;
   // No registration, default dispatcher, or rejected candidate keeps the startup
   // providers/accounts alive after the last request captured by that ingress ends.
   tokio::time::timeout(Duration::from_secs(5), async {

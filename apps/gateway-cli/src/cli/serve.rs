@@ -44,22 +44,9 @@ pub(super) async fn run_direct(cfg_path: Option<PathBuf>, args: ServeArgs) -> Re
     "--ab-test requires the Unix frontend/worker runtime"
   );
   args.rollout.policy()?;
-  let (source, loaded) = load_runtime(cfg_path, args)?;
+  let source = RuntimeSource::new(cfg_path, args)?;
   let shutdown = ShutdownSignal::new().context("install shutdown signal handlers")?;
-  run_loaded(source, loaded, None, async {
-    shutdown.wait().await.map_err(Into::into)
-  })
-  .await
-}
-
-pub(super) fn load_runtime(cfg_path: Option<PathBuf>, args: ServeArgs) -> Result<(RuntimeSource, RuntimeConfig)> {
-  let source = RuntimeSource {
-    config_path: tokn_config::resolve_config_path(cfg_path.as_deref())?,
-    auth_path: tokn_auth::default_auth_path()?,
-    args,
-  };
-  let loaded = source.load()?;
-  Ok((source, loaded))
+  run_runtime(source, None, async { shutdown.wait().await.map_err(Into::into) }).await
 }
 
 /// Every generation uses the same configuration path, credential store and launch options.
@@ -71,6 +58,24 @@ pub(super) struct RuntimeSource {
 }
 
 impl RuntimeSource {
+  pub(super) fn new(cfg_path: Option<PathBuf>, args: ServeArgs) -> Result<Self> {
+    Ok(Self {
+      config_path: tokn_config::resolve_config_path(cfg_path.as_deref())?,
+      auth_path: tokn_auth::default_auth_path()?,
+      args,
+    })
+  }
+
+  pub(super) fn watch(&self) -> Result<tokn_gateway::ConfigWatch> {
+    let config = self.config_path.clone();
+    let auth = self.auth_path.clone();
+    tokn_gateway::ConfigWatch::new(move || {
+      let mut paths = tokn_auth::AuthStore::discover_source_paths(&auth)?;
+      paths.push(config.clone());
+      Ok(paths)
+    })
+  }
+
   pub(super) fn config_path(&self) -> &Path {
     &self.config_path
   }
@@ -86,7 +91,7 @@ impl RuntimeSource {
     Ok(loaded)
   }
 
-  fn load(&self) -> Result<RuntimeConfig> {
+  pub(super) fn load(&self) -> Result<RuntimeConfig> {
     self.prepare(v2::load_raw(self.config_path())?)
   }
 
@@ -130,16 +135,16 @@ impl RuntimeSource {
   }
 }
 
-pub(super) async fn run_loaded<F>(
+pub(super) async fn run_runtime<F>(
   source: RuntimeSource,
-  loaded: RuntimeConfig,
   frontend_maintenance_dir: Option<&Path>,
   shutdown: F,
 ) -> Result<()>
 where
   F: Future<Output = Result<()>> + Send,
 {
-  let mode = runtime_mode(source.args.clone(), frontend_maintenance_dir)?;
+  let mode = runtime_mode(source.args.clone(), frontend_maintenance_dir, Some(&source))?;
+  let loaded = source.load()?;
   runtime::serve(
     loaded,
     mode,
@@ -150,7 +155,11 @@ where
   .await
 }
 
-fn runtime_mode(args: ServeArgs, frontend_maintenance_dir: Option<&Path>) -> Result<RuntimeMode> {
+fn runtime_mode(
+  args: ServeArgs,
+  frontend_maintenance_dir: Option<&Path>,
+  source: Option<&RuntimeSource>,
+) -> Result<RuntimeMode> {
   #[cfg(not(unix))]
   let _ = frontend_maintenance_dir;
   if let Some(socket_path) = args.worker_socket {
@@ -165,7 +174,10 @@ fn runtime_mode(args: ServeArgs, frontend_maintenance_dir: Option<&Path>) -> Res
       anyhow::bail!("Unix-socket worker mode is only supported on Unix");
     }
   }
-  Ok(RuntimeMode::InProcess(args.bind_options()))
+  Ok(RuntimeMode::InProcess {
+    bind: args.bind_options(),
+    watch: source.map(RuntimeSource::watch).transpose()?,
+  })
 }
 
 fn invalid_reload(error: impl std::fmt::Display) -> ReloadError {

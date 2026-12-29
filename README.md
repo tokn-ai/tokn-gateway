@@ -59,10 +59,7 @@ the local API. Skip initialization if you already have a v2 file.
 # Create config.toml without adding credentials.
 tokn-gateway config init --yes
 
-# GitHub Copilot device-flow login.
-tokn-gateway account login --provider github-copilot
-
-# Or import a static API key from the environment.
+# Import an OpenAI API key for the default managed route.
 OPENAI_API_KEY=sk-... tokn-gateway account import --provider openai --from env --id openai
 
 # Start the local API server.
@@ -362,15 +359,63 @@ tokn-gateway account list
 tokn-gateway account status
 tokn-gateway account show personal
 tokn-gateway account refresh personal
-tokn-gateway account switch --only personal
+tokn-gateway account switch
 tokn-gateway account remove personal
 ```
 
+### Choose active accounts
+
+Run `tokn-gateway account switch` to edit accounts for one provider. The picker
+opens inline below the command and scrolls through long lists. Earlier terminal
+output stays visible. For Codex, skip the provider prompt and check the saved
+tiers offline with these commands.
+
+```sh
+tokn-gateway account switch --provider codex
+tokn-gateway account status --provider codex --no-quota
+```
+
+Every account has a checkbox. Type to filter by ID or label and use ↑/↓ to move.
+
+| Key | Action |
+| --- | --- |
+| **Space** | Toggle `[x] active` and `[ ] fallback`. On a `[-] disabled` account, Space activates it. |
+| **Tab** | Open advanced actions for the highlighted account. Use ↑/↓ and Enter to choose an action. |
+| **Enter** | Save the provider's selection from the account list. |
+| **Esc** | Go back one level or clear the current filter. At the provider list, Esc keeps the picker open. |
+| **Ctrl+C** | Exit from any screen without saving. |
+
+**Only this account** makes every other enabled account for the provider a
+fallback, including accounts hidden by a filter. **Disable** removes the account
+from rotation. **Enable as fallback** brings it back without making it active.
+**Activate all enabled accounts** leaves disabled accounts alone.
+
+Changes apply across profiles that use this provider. Passthrough continues
+to use client credentials.
+
+Enter saves the selection and closes the picker. A running gateway watches
+the credential files and normally applies the change within about a second.
+Requests already in progress keep their original selection.
+
+For scripts, select accounts explicitly. Disabled accounts stay disabled unless
+you name them or pass `--include-disabled`. On Unix, append `--reload` if the
+script needs to wait for an immediate reload to be confirmed. A failed
+reload leaves the saved selection in place and returns a nonzero exit code.
+
+```sh
+tokn-gateway account switch --only personal
+tokn-gateway account switch --account personal --account work
+tokn-gateway account switch --all --provider codex
+```
+
+### Credentials and usage
+
 For Codex OAuth accounts, `account refresh` forces a token exchange and saves
 rotated credentials. `account list` reports live usage percentages and reset
-times for the available quota windows; `account status` includes a compact
+times for the available quota windows. `account status` includes a compact
 usage summary. Both refresh expired access tokens before checking usage.
-Use `account list --no-quota` to skip network requests.
+Both accept `--provider ID` to filter accounts and `--no-quota` to skip
+network requests.
 
 Non-interactive imports support `env`, `string`, `file`, `stdin`, and
 provider-specific sources:
@@ -445,9 +490,12 @@ accounts to different upstream URLs.
 tokn-gateway account add [--provider PROVIDER] [--id ID]
 tokn-gateway account login [--provider PROVIDER] [--id ID] [--no-proxy]
 tokn-gateway account import --provider PROVIDER --from env|string|file|stdin|gh|copilot-plugin [--id ID]
-tokn-gateway account list [--no-quota]
-tokn-gateway account status [ID]
-tokn-gateway account switch --only ID
+tokn-gateway account list [--provider ID] [--no-quota]
+tokn-gateway account status [ID] [--provider ID] [--no-quota]
+tokn-gateway account switch [--provider ID] [--reload]
+tokn-gateway account switch --only ID [--include-disabled] [--reload]
+tokn-gateway account switch --account ID [--account ID]... [--include-disabled] [--reload]
+tokn-gateway account switch --all --provider ID [--include-disabled] [--reload]
 tokn-gateway headers [--account ID]
 tokn-gateway serve [--host HOST] [--port PORT] [--insecure-allow-remote] [--no-proxy]
 tokn-gateway proxy env [--shell sh|bash|zsh|fish|pwsh]
@@ -537,6 +585,17 @@ are `provider`, `providers`, `model`, `operation`, `wire_identity`, `retry`,
 cooldown, TTL, and expired-session retention belong under
 `[defaults.account_pool]`; provider restrictions use `defaults.providers`.
 
+By default, Codex and GitHub Copilot accounts are available only to **switch**
+routes. Managed routes with `provider = { kind = "any" }` and an omitted
+`providers` list or `providers = ["*"]` exclude both drivers from discovery,
+selection, and retries. This also applies to custom provider names using
+those drivers. A model prefix or score cannot override the route policy.
+Passthrough continues to use the client's own credentials.
+
+To opt in to managed routing, name the provider in the route's `providers`
+list or use a fixed provider. For example, `providers = ["openai", "codex"]`
+under `[defaults]` limits that route to those two providers.
+
 Keep listener settings, proxy bindings, CONNECT rules, and authentication in
 the primary file. Use the authored keys with `config set`, for example
 `defaults.account_pool.session_ttl_secs` or `defaults.retry.policy`.
@@ -624,6 +683,20 @@ keeps control of its version, protocol headers, routing hints and request
 body, including the service tier on Codex compactions. Managed routes still
 apply provider-specific request and header transformations.
 
+For example, after `tokn-gateway account login --provider github-copilot`,
+add this switch profile to expose Copilot at `/copilot/v1` while keeping the
+default managed route separate.
+
+```toml
+[profiles.copilot]
+route = "copilot"
+
+[routes.copilot]
+kind = "relay"
+destination = { kind = "fixed_provider", provider = "github-copilot" }
+credentials = { kind = "account_pool" }
+```
+
 `[service.logging]` supports `level`, `format`, `target`, `dir`, `ansi` and
 `include_spans`. Logging defaults to compact stderr and daily files under the
 gateway logs directory. `RUST_LOG` takes precedence over the configured level.
@@ -653,11 +726,19 @@ Session affinity defaults to 18,000 seconds. Set `session_ttl_secs` in the
 account pool to change it. `session_expired_retention_secs` controls how long
 to keep expired entries. Set both values to zero to disable affinity.
 
-Each loopback-bound `llm_api` listener exposes `POST /admin/config/reload`
-when you run `tokn-gateway serve` or start the frontend and worker separately on Unix.
-Reload reads the selected file, `auth.yaml`, and `auth.d`. Ordinary client
-keys do not authorize gateway administration. Every reload requires the explicit `x-tokn-admin: reload`
-header to prevent ambient browser requests from triggering it.
+The gateway watches the selected configuration file, `auth.yaml`, and
+`auth.d/*.yaml`, including new and removed files. It checks every 500 ms
+and waits for two matching snapshots before reloading. Rewriting a file with
+identical contents leaves the current generation in place. A rejected edit
+keeps the previous generation active. Correct the files to trigger another
+attempt. The gateway validates pending configuration and credential changes
+together, so a restart-only edit also holds up an account switch.
+
+To request an immediate reload, use `tokn-gateway reload` on Unix or
+`POST /admin/config/reload` on a loopback-bound `llm_api` listener.
+Ordinary client keys do not authorize gateway administration. HTTP reload
+requests require the explicit `x-tokn-admin: reload` header to prevent ambient
+browser requests from triggering them.
 
 ```sh
 curl -X POST http://127.0.0.1:4141/admin/config/reload \
@@ -676,8 +757,9 @@ returns `503` and identifies the generation it published. Check worker status
 before retrying.
 
 In split mode, the frontend needs one current worker that supports reload
-and reads the same configuration and credentials. During an A/B rollout, finish
-the rollout and let previous workers drain before applying the edit.
+and reads the same configuration and credentials. Automatic reload retries
+while waiting for the worker to connect or for an A/B rollout to finish
+and previous workers to drain.
 
 Listener ids, kinds, bind addresses, client authentication, and proxy TLS/CA
 settings require a restart. Service-level outbound transport, request limits,
@@ -758,7 +840,7 @@ tokn-agent models --profile work
 `agent link` writes the desired binding to `agent.yaml` and generates native
 v2 profiles and routes in the selected `config.toml`. An explicit `work.toml`
 uses `work.agent.yaml`. Only agent commands read this sidecar.
-The gateway uses the resulting v2 profiles on the next reload or restart.
+The running gateway automatically picks up the resulting v2 profiles.
 
 Use a single fixed loopback `llm_api` listener with `client_auth = "none"`.
 The generated clients use a placeholder key and cannot authenticate to

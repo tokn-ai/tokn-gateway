@@ -35,7 +35,10 @@ pub enum OutputFormat {
 pub use error::{Error, Result};
 
 #[derive(Parser, Debug)]
-#[command(name = "tokn-router", about = "GitHub Copilot -> OpenAI-compatible API")]
+#[command(
+  name = "tokn-router",
+  about = "Run and manage the Tokn model gateway and forward proxy"
+)]
 pub struct Cli {
   /// Path to config file (default: ~/.tokn/router/config.toml)
   #[arg(long, global = true)]
@@ -47,7 +50,7 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Cmd {
-  /// Manage stored accounts (add / login / import / list / switch / refresh / status / show / remove)
+  /// Manage provider logins, credentials, and active accounts
   #[command(subcommand)]
   Account(account::AccountCmd),
   /// Manage agent account imports and gateway bindings
@@ -59,6 +62,9 @@ pub enum Cmd {
   /// Show the Copilot identity headers that will be sent upstream
   Headers(headers::HeadersArgs),
   /// Serve the configured API and proxy listeners
+  ///
+  /// The gateway automatically reloads compatible edits to the selected
+  /// configuration file, auth.yaml, and auth.d/*.yaml.
   Serve(serve::ServeArgs),
   /// Reload the running gateway configuration
   #[cfg(unix)]
