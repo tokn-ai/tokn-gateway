@@ -18,6 +18,7 @@ use crate::config::{LogFormat, LogTarget, LoggingConfig};
 use std::io::{self, Write};
 use std::path::PathBuf;
 use tracing_appender::non_blocking::WorkerGuard;
+use tracing_appender::rolling::{RollingFileAppender, Rotation};
 use tracing_subscriber::{fmt, layer::SubscriberExt, util::SubscriberInitExt, EnvFilter, Layer};
 
 /// Determines the default log filter applied when neither env nor config
@@ -64,14 +65,17 @@ pub fn init(cfg: &LoggingConfig, mode: RunMode) -> Guard {
 
   let (file_layer, file_guard) = match cfg.target {
     LogTarget::File | LogTarget::Both => match resolve_logs_dir(cfg) {
-      Ok(dir) => match std::fs::create_dir_all(&dir) {
-        Ok(()) => {
-          let appender = tracing_appender::rolling::daily(&dir, "tokn-router.log");
+      Ok(dir) => match RollingFileAppender::builder()
+        .rotation(Rotation::DAILY)
+        .filename_prefix("tokn-router.log")
+        .build(&dir)
+      {
+        Ok(appender) => {
           let (nb, g) = tracing_appender::non_blocking(appender);
           (Some(make_layer(cfg, nb, false)), Some(g))
         }
         Err(e) => {
-          eprintln!("warning: failed to create log dir {dir:?}: {e} (file logging disabled)");
+          eprintln!("warning: could not open the log file in {dir:?} ({e}). File logging disabled.");
           (None, None)
         }
       },

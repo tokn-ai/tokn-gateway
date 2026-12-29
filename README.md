@@ -359,15 +359,54 @@ tokn-gateway account list
 tokn-gateway account status
 tokn-gateway account show personal
 tokn-gateway account refresh personal
-tokn-gateway account switch --only personal
+tokn-gateway account switch
 tokn-gateway account remove personal
 ```
 
+### Choose active accounts
+
+Run `tokn-gateway account switch` in a terminal to pick a provider and an
+account. For Codex, skip the provider prompt and check the saved tiers offline
+with these commands.
+
+```sh
+tokn-gateway account switch --provider codex
+tokn-gateway account status --provider codex --no-quota
+```
+
+Type to filter by account ID or label, use the arrow keys to move, and press
+Enter to select. Esc or Ctrl-C cancels without saving. You can activate one
+account or all enabled accounts. With three or more choices, **Choose multiple
+accounts** lets you toggle accounts with Space. Disabled accounts stay hidden
+unless you pass `--include-disabled`.
+
+The selected accounts become active across profiles that use this provider.
+Other enabled accounts for the provider remain available as fallback. Client
+credentials in passthrough mode are unaffected.
+
+On Unix, the picker offers to reload a running gateway. Reloading also applies
+pending configuration edits. If you save without reloading, run
+`tokn-gateway reload` later with the same configuration. On other platforms,
+restart the gateway to apply the change.
+
+For scripts, select accounts explicitly. On Unix, append `--reload` to apply
+the selection to a running gateway. A failed reload leaves the saved selection
+in place and returns a nonzero exit code.
+
+```sh
+tokn-gateway account switch --only personal
+tokn-gateway account switch --account personal --account work
+tokn-gateway account switch --all --provider codex
+```
+
+### Credentials and usage
+
 For Codex OAuth accounts, `account refresh` forces a token exchange and saves
 rotated credentials. `account list` reports live usage percentages and reset
-times for the available quota windows; `account status` includes a compact
+times for the available quota windows. `account status` includes a compact
 usage summary. Both refresh expired access tokens before checking usage.
-Use `account list --no-quota` to skip network requests.
+Both accept `--provider ID` to filter accounts and `--no-quota` to skip
+network requests.
 
 Non-interactive imports support `env`, `string`, `file`, `stdin`, and
 provider-specific sources:
@@ -442,9 +481,12 @@ accounts to different upstream URLs.
 tokn-gateway account add [--provider PROVIDER] [--id ID]
 tokn-gateway account login [--provider PROVIDER] [--id ID] [--no-proxy]
 tokn-gateway account import --provider PROVIDER --from env|string|file|stdin|gh|copilot-plugin [--id ID]
-tokn-gateway account list [--no-quota]
-tokn-gateway account status [ID]
-tokn-gateway account switch --only ID
+tokn-gateway account list [--provider ID] [--no-quota]
+tokn-gateway account status [ID] [--provider ID] [--no-quota]
+tokn-gateway account switch [--provider ID] [--include-disabled] [--reload]
+tokn-gateway account switch --only ID [--reload]
+tokn-gateway account switch --account ID [--account ID]... [--reload]
+tokn-gateway account switch --all --provider ID [--reload]
 tokn-gateway headers [--account ID]
 tokn-gateway serve [--host HOST] [--port PORT] [--insecure-allow-remote] [--no-proxy]
 tokn-gateway proxy env [--shell sh|bash|zsh|fish|pwsh]

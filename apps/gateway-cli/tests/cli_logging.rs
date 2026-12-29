@@ -55,6 +55,26 @@ fn native_v2_cli_honors_file_and_stderr_logging_targets() {
 }
 
 #[test]
+fn inaccessible_log_file_does_not_abort_the_command() {
+  let directory = tempfile::tempdir().unwrap();
+  let path = directory.path().join("config.toml");
+  let logs = directory.path().join("logs");
+  let mut config = tokn_config::v2::decode(MINIMAL_CONFIG, &path).unwrap();
+  config.service.logging.target = tokn_config::LogTarget::File;
+  config.service.logging.dir = Some(logs.clone());
+  fs::write(&path, toml::to_string(&config).unwrap()).unwrap();
+  // A directory in place of the daily file fails even for privileged test users.
+  let today = time::OffsetDateTime::now_utc().date();
+  for day in [today, today.next_day().unwrap()] {
+    fs::create_dir_all(logs.join(format!("tokn-router.log.{day}"))).unwrap();
+  }
+  let output = run_cli(&path, &["config", "get", "schema_version"]);
+  assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+  assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "2");
+  assert!(String::from_utf8_lossy(&output.stderr).contains("File logging disabled"));
+}
+
+#[test]
 fn removed_migration_command_never_initializes_file_logging() {
   let directory = tempfile::tempdir().unwrap();
   let path = directory.path().join("config.toml");
