@@ -2,7 +2,7 @@
 //!
 //! Forwards the inbound body **verbatim** to the upstream:
 //! `upstream_wire_body = extracted.raw_body.clone()` (bytes still in their
-//! original on-wire encoding). Detected compactions sent to Codex instead
+//! original on-wire encoding). Only client-credential Codex compactions
 //! receive `service_tier: "priority"` and are re-encoded with the inbound codec.
 //! No model rewrite, cross-endpoint translation, or provider input transformer.
 //!
@@ -41,7 +41,8 @@ impl ConvertRequestStage for PassthroughConvertRequest {
       .map_err(|error| PipelineError::permanent(Stage::ConvertRequest, error.into()))?;
     }
     let provider_id = compaction_provider_id(ctx, resolved);
-    if requires_compaction_priority(provider_id, extracted.request_classification)
+    if !crate::stages::send::proxy::uses_account_credentials(ctx)
+      && requires_compaction_priority(provider_id, extracted.request_classification)
       && request_content_encoding(&extracted.headers).is_ok()
     {
       // Inspection is best-effort: opaque endpoints can be classified even

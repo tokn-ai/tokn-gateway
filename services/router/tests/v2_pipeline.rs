@@ -157,6 +157,15 @@ base_url = "http://{addr}/v1"
 
 #[tokio::test]
 async fn custom_codex_client_relays_prioritize_compaction_on_api_and_proxy() {
+  check_codex_relay(false).await;
+}
+
+#[tokio::test]
+async fn codex_switch_only_replaces_credentials_on_api_and_proxy() {
+  check_codex_relay(true).await;
+}
+
+async fn check_codex_relay(switch: bool) {
   let (capture_tx, mut capture_rx) = tokio::sync::mpsc::channel(2);
   let upstream = Router::new()
     .route(
@@ -178,6 +187,7 @@ async fn custom_codex_client_relays_prioritize_compaction_on_api_and_proxy() {
 
   let proxy_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
   let proxy_addr = proxy_listener.local_addr().unwrap();
+  let credentials = if switch { "account_pool" } else { "client" };
   let config = format!(
     r#"
 schema_version = 2
@@ -201,17 +211,30 @@ binding = {{ endpoints = ["responses"] }}
 [routes.relay]
 kind = "relay"
 destination = {{ kind = "fixed_provider", provider = "work-codex" }}
-credentials = {{ kind = "client" }}
+credentials = {{ kind = "{credentials}" }}
 
 [providers.work-codex]
 driver = "codex"
 base_url = "http://{upstream_addr}/backend-api/codex"
 "#
   );
-  let plan = tokn_config::v2::parse(&config, Path::new("custom-codex-client-relay.toml")).unwrap();
-  let mut states =
-    tokn_router::v2::build_runtime_states(plan, &[], Arc::new(AccessStore::disabled()), Arc::new(EventBus::noop()))
-      .unwrap();
+  let plan = tokn_config::v2::parse(&config, Path::new("custom-codex-relay.toml")).unwrap();
+  let accounts = if switch {
+    vec![AccountConfig {
+      provider: "work-codex".into(),
+      provider_account_id: Some("gateway-account".into()),
+      ..account()
+    }]
+  } else {
+    Vec::new()
+  };
+  let mut states = tokn_router::v2::build_runtime_states(
+    plan,
+    &accounts,
+    Arc::new(AccessStore::disabled()),
+    Arc::new(EventBus::noop()),
+  )
+  .unwrap();
   let app = tokn_router::v2::router(states.llm_api.pop().unwrap());
   let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
   let proxy_task = tokio::spawn(tokn_router::v2::serve_bound_forward_proxy(
@@ -223,28 +246,51 @@ base_url = "http://{upstream_addr}/backend-api/codex"
   ));
 
   let body = br#"{"model":"gpt-test","input":[{"type":"compaction_trigger"}],"service_tier":"auto"}"#;
-  let response = app
-    .clone()
-    .oneshot(
-      Request::post("/relay/v1/responses")
-        .header("content-type", "application/json")
-        .header("authorization", "Bearer client-key")
-        .header(
-          "x-codex-routing-hint",
-          "model=stale-model;tier=default;region=test;tier=flex",
-        )
-        .body(Body::from(body.as_slice()))
-        .unwrap(),
-    )
-    .await
+  let hint = "model=stale-model;tier=default;region=test;tier=flex";
+  let mut headers = HeaderMap::new();
+  for (name, value) in [
+    ("content-type", "application/json"),
+    ("authorization", "Bearer client-key"),
+    ("chatgpt-account-id", "client-account"),
+    ("x-api-key", "client-key"),
+    ("cookie", "session=client-cookie"),
+    ("user-agent", "codex_exec/0.180.0"),
+    ("version", "0.180.0"),
+    ("x-codex-routing-hint", hint),
+    ("x-client-feature", "preserve-me"),
+    ("accept", "application/json, text/event-stream"),
+  ] {
+    headers.insert(name, value.parse().unwrap());
+  }
+  let check_switch = |request: &CapturedRequest| {
+    assert_eq!(request.headers["authorization"], "Bearer sk-v2-test");
+    assert_eq!(request.headers["chatgpt-account-id"], "gateway-account");
+    assert_eq!(request.headers["version"], "0.180.0");
+    assert_eq!(request.headers["user-agent"], "codex_exec/0.180.0");
+    assert_eq!(request.headers["x-client-feature"], "preserve-me");
+    assert_eq!(request.headers["accept"], "application/json, text/event-stream");
+    assert_eq!(request.headers["x-codex-routing-hint"], hint);
+    for name in ["cookie", "proxy-authorization", "x-api-key", "openai-beta"] {
+      assert!(!request.headers.contains_key(name), "{name}");
+    }
+    assert_eq!(request.body.as_ref(), body);
+  };
+  let mut api_req = Request::post("/relay/v1/responses")
+    .body(Body::from(body.as_slice()))
     .unwrap();
+  api_req.headers_mut().extend(headers.clone());
+  let response = app.clone().oneshot(api_req).await.unwrap();
   assert_eq!(response.status(), StatusCode::OK);
   let api_request = capture_rx.recv().await.unwrap();
   assert!(api_request.uri.path().ends_with("/responses"));
-  assert_eq!(api_request.headers["authorization"], "Bearer client-key");
-  let api_body: serde_json::Value = serde_json::from_slice(&api_request.body).unwrap();
-  assert_eq!(api_body["service_tier"], "priority");
-  assert_priority_routing_hint(&api_request.headers, "gpt-test", &["region=test"]);
+  if switch {
+    check_switch(&api_request);
+  } else {
+    assert_eq!(api_request.headers["authorization"], "Bearer client-key");
+    let api_body: serde_json::Value = serde_json::from_slice(&api_request.body).unwrap();
+    assert_eq!(api_body["service_tier"], "priority");
+    assert_priority_routing_hint(&api_request.headers, "gpt-test", &["region=test"]);
+  }
 
   let ordinary_body = br#"{ "model": "gpt-test", "input": [], "service_tier": "priority" }"#;
   let ordinary_hint = "model=stale-model;tier=default;region=test";
@@ -268,10 +314,26 @@ base_url = "http://{upstream_addr}/backend-api/codex"
     .proxy(reqwest::Proxy::http(format!("http://{proxy_addr}")).unwrap())
     .build()
     .unwrap();
+  if switch {
+    let response = client
+      .get("http://original.example/models?client_version=0.180.0")
+      .header("version", "0.180.0")
+      .header("authorization", "Bearer client-key")
+      .send()
+      .await
+      .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let models = capture_rx.recv().await.unwrap();
+    assert_eq!(models.uri.query(), Some("client_version=0.180.0"));
+    assert_eq!(models.headers["version"], "0.180.0");
+    assert_eq!(models.headers["authorization"], "Bearer sk-v2-test");
+    assert_eq!(models.headers["chatgpt-account-id"], "gateway-account");
+    assert!(!models.headers.contains_key("content-type"));
+    assert!(models.body.is_empty());
+  }
   let response = client
     .post("http://original.example/v1/responses/compact")
-    .header("content-type", "application/json")
-    .header("authorization", "Bearer client-key")
+    .headers(headers)
     .body(body.as_slice())
     .send()
     .await
@@ -280,14 +342,18 @@ base_url = "http://{upstream_addr}/backend-api/codex"
   response.bytes().await.unwrap();
   let proxy_request = capture_rx.recv().await.unwrap();
   assert!(proxy_request.uri.path().ends_with("/responses/compact"));
-  assert_eq!(proxy_request.headers["authorization"], "Bearer client-key");
   assert_eq!(
     proxy_request.headers["content-length"].to_str().unwrap(),
     proxy_request.body.len().to_string()
   );
-  let proxy_body: serde_json::Value = serde_json::from_slice(&proxy_request.body).unwrap();
-  assert_eq!(proxy_body["service_tier"], "priority");
-  assert_priority_routing_hint(&proxy_request.headers, "gpt-test", &[]);
+  if switch {
+    check_switch(&proxy_request);
+  } else {
+    assert_eq!(proxy_request.headers["authorization"], "Bearer client-key");
+    let proxy_body: serde_json::Value = serde_json::from_slice(&proxy_request.body).unwrap();
+    assert_eq!(proxy_body["service_tier"], "priority");
+    assert_priority_routing_hint(&proxy_request.headers, "gpt-test", &["region=test"]);
+  }
 
   drop(client);
   shutdown_tx.send(()).unwrap();

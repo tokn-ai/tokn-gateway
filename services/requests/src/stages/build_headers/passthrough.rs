@@ -1,20 +1,8 @@
 //! Pass-through BuildHeaders stage.
 //!
-//! Mimics the verbatim relay behaviour of `router/src/proxy/passthrough.rs`:
-//! the outbound request carries the **inbound** headers as-is, with two
-//! categories stripped:
-//!
-//! 1. **Router-owned** — anything matching `is_router_owned_header` (i.e.
-//!    `x-tokn-router-*`, `x-route-mode`, `x-behave-as`). These are internal
-//!    transport metadata that must never leave the router.
-//! 2. **Hop-by-hop** — `host`, `proxy-authorization`, `proxy-connection`,
-//!    `te`, `trailer`, `transfer-encoding`, `upgrade`. We intentionally keep
-//!    `connection` / `keep-alive` for replay debugging even though they are
-//!    hop-by-hop per RFC 7230 §6.1.
-//!
-//! Upstream auth is **not** injected here — the provider's `patch_headers`
-//! (called from inside `DefaultSend` via `provider.chat/responses/messages`)
-//! still adds `Authorization` based on `Resolved.account_handle`.
+//! The shared relay policy removes router and proxy metadata. Switch mode
+//! also strips client credentials and connection-specific fields before
+//! the send stage installs the selected account's credentials.
 //!
 //! `TemplateVars` still mirrors the inbound correlation headers so downstream
 //! consumers see the same request metadata contract as the default path.
@@ -242,21 +230,44 @@ mod tests {
 
   #[tokio::test]
   async fn preserve_host_with_router_auth_strips_client_credentials() {
-    let h = header_map(&[
+    let mut h = header_map(&[
       ("host", "api.example.com"),
       ("authorization", "Bearer tok"),
       ("x-api-key", "client-key"),
       ("x-zcode-authorization", "Bearer zcode-fixture"),
+      ("ChatGPT-Account-Id", "client-account"),
+      ("OpenAI-Project", "client-project"),
+      ("cookie", "session=private"),
+      ("connection", "Keep-Alive, X-Local"),
+      ("keep-alive", "timeout=20"),
+      ("x-local", "local"),
+      ("x-another-local", "local"),
+      ("proxy-authorization", "Basic dGVzdA=="),
       ("accept", "application/json"),
     ]);
+    h.append("connection", "X-Another-Local");
+    h.append("accept", "text/event-stream");
     let out = PassthroughBuildHeaders::preserve_host_with_router_auth()
       .build_headers(&ctx(), &extracted(h), &resolved("openai"))
       .await
       .unwrap();
     assert_eq!(out.headers.get("host").map(|v| v.as_str()), Some("api.example.com"));
-    assert!(!out.headers.contains_key("authorization"));
-    assert!(!out.headers.contains_key("x-api-key"));
-    assert!(!out.headers.contains_key("x-zcode-authorization"));
-    assert!(out.headers.contains_key("accept"));
+    for name in [
+      "authorization",
+      "x-api-key",
+      "x-zcode-authorization",
+      "chatgpt-account-id",
+      "openai-project",
+      "cookie",
+      "connection",
+      "keep-alive",
+      "x-local",
+      "x-another-local",
+      "proxy-authorization",
+    ] {
+      assert!(!out.headers.contains_key(name), "{name}");
+    }
+    let values: Vec<_> = out.headers.get_all("accept").map(|value| value.as_str()).collect();
+    assert_eq!(values, ["application/json", "text/event-stream"]);
   }
 }

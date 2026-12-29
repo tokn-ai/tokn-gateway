@@ -10,9 +10,9 @@
 //! Switch mode patches credentials from the selected router account.
 //!
 //! The body sent on the wire is `ConvertedRequest::upstream_wire_body`,
-//! normally the inbound raw bytes. The Codex compaction policy in
+//! normally the inbound raw bytes. For client-credential relays,
 //! [`PassthroughConvertRequest`](super::super::convert_request::PassthroughConvertRequest)
-//! may inject the priority service tier and re-encode the body. When wire
+//! may inject the priority service tier and re-encode Codex compactions. When wire
 //! bytes change, this stage updates Content-Length and drops inherited
 //! body digests before dispatch and upstream request recording.
 //!
@@ -80,6 +80,10 @@ pub struct ProxySend {
   response_policy: ResponsePolicy,
 }
 
+pub(crate) fn uses_account_credentials(ctx: &PipelineCtx) -> bool {
+  ctx.config.get(send_keys::INJECT_AUTH).and_then(|v| v.as_bool()) == Some(true)
+}
+
 impl ProxySend {
   pub fn new(http: reqwest::Client) -> Self {
     Self {
@@ -131,17 +135,14 @@ impl SendStage for ProxySend {
     let url = format!("{scheme}://{host}{path}");
     debug!(%url, %method, "proxy upstream dispatch");
 
-    let inject_auth = ctx
-      .config
-      .get(send_keys::INJECT_AUTH)
-      .and_then(|v| v.as_bool())
-      .unwrap_or(false);
     let mut outbound_headers = headers.headers.clone();
-    if inject_auth {
+    if uses_account_credentials(ctx) {
+      // Switch preserves the native client's protocol, version and feature
+      // headers. Managed requests alone need the provider's full normalizer.
       resolved
         .account_handle
         .provider
-        .patch_headers(
+        .inject_credentials(
           &mut outbound_headers,
           &HeaderPatchCtx {
             request_kind: provider_request_kind(ctx, resolved, Stage::Send)?,
@@ -163,6 +164,8 @@ impl SendStage for ProxySend {
             },
           )
         })?;
+    } else {
+      super::patch_compaction_routing_hint(ctx, extracted, resolved, body, &mut outbound_headers);
     }
 
     // The proxy build-header stage preserves Host so the request record
@@ -171,7 +174,6 @@ impl SendStage for ProxySend {
     // HTTP/1.1 and strict upstream CDNs may close the connection without
     // returning a response.
     outbound_headers.remove(&tokn_headers::keys::HOST);
-    super::patch_compaction_routing_hint(ctx, extracted, resolved, body, &mut outbound_headers);
     if body.upstream_wire_body != extracted.raw_body {
       // A request policy may rewrite and re-encode an otherwise opaque
       // proxy body. Its inherited length must match the encoded bytes
