@@ -162,6 +162,13 @@ export function requestFeed(
   }
   for (const r of recorded) {
     const match = unmatched.get(attemptKey(r))?.pop();
+    // A burst can drop a worker's completion event. Persistence writes
+    // elapsed_ms only at completion, while a status can arrive mid-stream.
+    if (match?.active && r.elapsed_ms !== null) {
+      Object.assign(match, feedRow(r, r));
+      tracked--;
+      continue;
+    }
     if (match) {
       match.recorded = r;
       match.model ??= r.model;
@@ -192,9 +199,11 @@ export function requestFeed(
       }
     } else if (recentStart(r.started_at_ms)) attempts.push(feedRow(r, r));
   }
-  const rows = llm_only
-    ? attempts.filter((row) => isLlmEndpoint(row.endpoint))
-    : attempts;
+  const rows = attempts.filter(
+    (row) =>
+      (row.active || recentStart(row.started_at_ms)) &&
+      (!llm_only || isLlmEndpoint(row.endpoint)),
+  );
   rows.sort(
     (a, b) =>
       Number(b.active) - Number(a.active) || b.started_at_ms - a.started_at_ms,
