@@ -183,7 +183,7 @@ enabled = false
 "#,
     upstream.local_addr().unwrap()
   );
-  fs::write(&path, &original).unwrap();
+  fs::write(&path, original.replace("[profiles.gateway]", "[profiles.startup]")).unwrap();
   let root = home.path().join(".tokn/router");
   fs::create_dir_all(&root).unwrap();
   let account = |id: &str, tier: &str| {
@@ -210,6 +210,9 @@ accounts:
   });
   let mut frontend = frontend(home.path(), &path);
   ready_frontend(&mut frontend, address, home.path()).await;
+  // Change admission while the frontend is waiting for a worker. The new
+  // worker reads this profile even if it starts before the first watch tick.
+  fs::write(&path, &original).unwrap();
   let mut worker = start(home.path(), &path);
   ready(&mut worker, address, home.path()).await;
   let initial = workers(address).await;
@@ -221,6 +224,7 @@ accounts:
       .json(&serde_json::json!({"model":"gpt-test","input":"test","stream":false}))
       .send()
   };
+  assert_eq!(request("startup").await.unwrap().status(), 404);
   assert_eq!(request("gateway").await.unwrap().status(), 200);
   assert_eq!(rx.try_recv().unwrap(), "Bearer test-first");
   let mut generation = initial["generation"].as_u64().unwrap();

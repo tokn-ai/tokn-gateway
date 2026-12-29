@@ -8,7 +8,7 @@ use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
-use tokn_router::v2::{AdminReloader, ReloadError};
+use tokn_router::v2::{AdminReloader, ReloadError, ReloadReport};
 
 #[cfg(test)]
 mod tests;
@@ -108,6 +108,27 @@ impl ConfigWatch {
     self.change = Change::None;
   }
 
+  fn record_publication(
+    &mut self,
+    revision: &Revision,
+    result: Result<ReloadReport, ReloadError>,
+  ) -> Result<(), ReloadError> {
+    match result {
+      Ok(report) => tracing::info!(
+        generation = report.generation,
+        accounts = report.accounts,
+        "automatically reloaded gateway configuration"
+      ),
+      Err(ReloadError::ActivationUnconfirmed { generation }) => tracing::warn!(
+        generation,
+        "automatic reload published but worker activation was not confirmed"
+      ),
+      Err(error) => return Err(error),
+    }
+    self.published(revision.clone());
+    Ok(())
+  }
+
   async fn poll(&mut self, reload: &AdminReloader) -> Duration {
     let Ok(current) = self.inspect().await else {
       if self.change != Change::Unreadable {
@@ -131,28 +152,14 @@ impl ConfigWatch {
         return POLL;
       }
     };
-    match reload.reload().await {
-      Ok(report) => {
-        self.published(current);
-        tracing::info!(
-          generation = report.generation,
-          accounts = report.accounts,
-          "automatically reloaded gateway configuration"
-        );
-      }
+    match self.record_publication(&current, reload.reload().await) {
+      Ok(()) => {}
       Err(ReloadError::Conflict(_)) => {
         if !retry {
           tracing::warn!("automatic reload deferred until a compatible worker is available");
         }
         self.change = Change::Deferred(current);
         return RETRY;
-      }
-      Err(ReloadError::ActivationUnconfirmed { generation }) => {
-        self.published(current);
-        tracing::warn!(
-          generation,
-          "automatic reload published but worker activation was not confirmed"
-        );
       }
       Err(ReloadError::RestartRequired(_)) => {
         self.change = Change::Rejected(current);
@@ -188,23 +195,42 @@ impl Reloads {
     let owner = self.clone();
     AdminReloader::new(move || {
       let owner = owner.clone();
-      async move {
-        let mut watch = owner.watch.lock().await;
-        let Some(watch) = watch.as_mut() else {
-          return owner.reload.reload().await;
-        };
-        // Mark only the pre-load snapshot. An edit racing publication must
-        // still be eligible for a subsequent automatic reload.
-        let before = watch.inspect().await;
-        let result = owner.reload.reload().await;
-        if matches!(result, Ok(_) | Err(ReloadError::ActivationUnconfirmed { .. })) {
-          if let Ok(before) = before {
-            watch.published(before);
-          }
-        }
-        result
-      }
+      async move { owner.reload_now().await }
     })
+  }
+
+  pub async fn reload_now(&self) -> Result<ReloadReport, ReloadError> {
+    let mut watch = self.watch.lock().await;
+    let Some(watch) = watch.as_mut() else {
+      return self.reload.reload().await;
+    };
+    // Mark only the pre-load snapshot. An edit racing publication must
+    // still be eligible for a subsequent automatic reload.
+    let before = watch.inspect().await;
+    let result = self.reload.reload().await;
+    if matches!(result, Ok(_) | Err(ReloadError::ActivationUnconfirmed { .. })) {
+      if let Ok(before) = before {
+        watch.published(before);
+      }
+    }
+    result
+  }
+
+  /// A new worker may already use a saved policy before the next poll.
+  /// Never retry an unrelated registration failure against unchanged files.
+  #[cfg(unix)]
+  pub async fn register_pending(&self, register: impl Future<Output = Result<ReloadReport, ReloadError>>) -> bool {
+    let mut guard = self.watch.lock().await;
+    let Some(watch) = guard.as_mut() else { return false };
+    let Ok(current) = watch.inspect().await else {
+      return false;
+    };
+    if current == watch.applied {
+      return false;
+    }
+    // Failure here is specific to this worker. Leave the pending revision
+    // eligible for a later registration or an automatic retry.
+    watch.record_publication(&current, register.await).is_ok()
   }
 
   pub async fn until<T>(&self, shutdown: impl Future<Output = T>) -> T {

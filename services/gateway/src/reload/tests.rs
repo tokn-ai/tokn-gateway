@@ -91,6 +91,31 @@ async fn explicit_reload_consumes_a_pending_edit_but_not_a_later_one() {
   assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn only_a_published_first_worker_consumes_a_pending_edit() {
+  let (_dir, path, watch) = fixture();
+  let (reload, calls) = reloader(|_| unreachable!("a consumed edit should not trigger another reload"));
+  let reloads = Reloads::new(reload, Some(watch));
+  let (join, attempts) = reloader(|attempt| match attempt {
+    1 => Err(ReloadError::Conflict("worker uses another config".into())),
+    2 => Err(ReloadError::ActivationUnconfirmed { generation: 2 }),
+    _ => Ok(()),
+  });
+  assert!(!reloads.register_pending(join.reload()).await);
+  assert_eq!(attempts.load(Ordering::SeqCst), 0);
+  fs::write(&path, "new profile").unwrap();
+  assert!(!reloads.register_pending(join.reload()).await);
+  assert!(reloads.register_pending(join.reload()).await);
+  assert!(!reloads.register_pending(join.reload()).await);
+  assert_eq!(attempts.load(Ordering::SeqCst), 2);
+  let mut guard = reloads.watch.lock().await;
+  let watch = guard.as_mut().unwrap();
+  watch.poll(&reloads.reload).await;
+  watch.poll(&reloads.reload).await;
+  assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
 #[tokio::test]
 async fn an_unconfirmed_publication_is_not_replayed_and_racing_edits_are_seen() {
   let (_dir, path, mut watch) = fixture();

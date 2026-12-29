@@ -14,10 +14,10 @@ use tokio::sync::watch;
 use tokn_config::v2::{CompiledConfig, PersistencePlan};
 use tokn_core::event::EventBus;
 use tokn_maintenance::ArchiveEventHandler;
-use tokn_router::frontend::BoundFrontend;
-use tokn_router::ipc::WorkerPool;
+use tokn_router::frontend::{BoundFrontend, FrontendReloadHandle};
+use tokn_router::ipc::{WorkerEndpoint, WorkerPool};
 use tokn_router::routing::RolloutPolicy;
-use tokn_router::v2::{AdminReloader, ReloadError};
+use tokn_router::v2::{AdminReloader, ReloadError, ReloadReport};
 
 struct OwnedSocket {
   path: PathBuf,
@@ -34,10 +34,62 @@ impl Drop for OwnedSocket {
   }
 }
 
+pub(super) struct FrontendSource {
+  pub pool: Arc<WorkerPool>,
+  handle: FrontendReloadHandle,
+  candidate: Box<dyn Fn() -> Result<(CompiledConfig, String), ReloadError> + Send + Sync>,
+}
+
+impl FrontendSource {
+  pub fn new(
+    pool: Arc<WorkerPool>,
+    handle: FrontendReloadHandle,
+    candidate: impl Fn() -> Result<(CompiledConfig, String), ReloadError> + Send + Sync + 'static,
+  ) -> Arc<Self> {
+    Arc::new(Self {
+      pool,
+      handle,
+      candidate: Box::new(candidate),
+    })
+  }
+
+  async fn reload(self: Arc<Self>, joining: Option<WorkerEndpoint>) -> Result<ReloadReport, ReloadError> {
+    let source = self.clone();
+    let (compiled, revision) = tokio::task::spawn_blocking(move || (source.candidate)())
+      .await
+      .map_err(|error| ReloadError::Invalid(error.to_string()))??;
+    let (plan, service) = compiled.into_parts();
+    match joining {
+      Some(worker) => {
+        self
+          .pool
+          .register_and_reload(worker, &self.handle, plan, &service, &revision)
+          .await
+      }
+      None => self.pool.reload(&self.handle, plan, &service, &revision).await,
+    }
+  }
+
+  pub async fn register(self: &Arc<Self>, worker: WorkerEndpoint, reloads: &Reloads) -> Result<()> {
+    let Err(error) = self.pool.register(worker.clone()).await else {
+      return Ok(());
+    };
+    // A profile can change between binding the frontend and starting a worker.
+    // Neither side can reload alone. Try coordinated preparation only if the
+    // pool is still empty and the frontend's own inputs have changed.
+    if self.pool.routing_snapshot().workers.is_empty()
+      && reloads.register_pending(self.clone().reload(Some(worker))).await
+    {
+      return Ok(());
+    }
+    Err(error)
+  }
+}
+
 /// Owns public listeners and the private control socket in one process.
 pub struct Gateway {
   frontend: BoundFrontend,
-  pool: Arc<WorkerPool>,
+  source: Arc<FrontendSource>,
   listener: UnixListener,
   socket: OwnedSocket,
   owner: Option<Arc<FrontendOwner>>,
@@ -72,7 +124,6 @@ impl Gateway {
     } else {
       None
     };
-    let candidate = Arc::new(candidate);
     let path = control_socket_path(directory);
     let lease = ParentLease::from_stdin()?;
     let owner = lease
@@ -87,20 +138,9 @@ impl Gateway {
     if let Some(bind) = bind_override {
       frontend = frontend.with_bind_override(bind)?;
     }
-    let handle = frontend.reload_handle();
-    let reload_pool = pool.clone();
-    let reloader = AdminReloader::new(move || {
-      let candidate = candidate.clone();
-      let handle = handle.clone();
-      let pool = reload_pool.clone();
-      async move {
-        let (compiled, revision) = tokio::task::spawn_blocking(move || candidate())
-          .await
-          .map_err(|error| tokn_router::v2::ReloadError::Invalid(error.to_string()))??;
-        let (plan, service) = compiled.into_parts();
-        pool.reload(&handle, plan, &service, &revision).await
-      }
-    });
+    let source = FrontendSource::new(pool.clone(), frontend.reload_handle(), candidate);
+    let coordinator = source.clone();
+    let reloader = AdminReloader::new(move || coordinator.clone().reload(None));
     let reloads = Reloads::new(reloader, Some(watch));
     let frontend = frontend
       .with_routing_control(pool.clone())
@@ -121,7 +161,7 @@ impl Gateway {
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
     Ok(Self {
       frontend,
-      pool,
+      source,
       listener,
       socket,
       owner,
@@ -160,11 +200,11 @@ impl Gateway {
     let (stop_workers, worker_shutdown) = watch::channel(false);
     let host = ControlHost::new(
       settings,
-      self.pool,
+      self.source,
       self.owner.clone(),
       default_rollout,
       maintenance_requests_dir,
-      self.reloads.manual(),
+      self.reloads.clone(),
     )?;
     let control = host.serve(self.listener, worker_shutdown);
     let events = self.events;

@@ -74,6 +74,10 @@ The frontend watches its selected configuration file, `auth.yaml`, and
 `auth.d/*.yaml`. It coordinates a reload after changes settle. Workers
 prepare new generations only at the frontend's request. If a rollout or
 worker transition prevents an automatic reload, the frontend retries.
+If an API profile changes before the first worker connects, the frontend
+can validate the pending configuration with the joining worker and publish
+both together. Requests admitted under the previous policy while no worker
+was available cannot use the new worker.
 Invalid edits and changes that require a restart leave the active generation
 in place. Saving corrected files triggers a new check.
 
