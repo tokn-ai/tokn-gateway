@@ -382,7 +382,7 @@ impl Picker {
           title: format!("Accounts · {} · {active} active{unsaved}", provider.name),
           items: self.visible().into_iter().map(|i| provider.rows[i].label()).collect(),
           cursor: self.cursor,
-          help: "↑/↓ Move · Space Toggle · Tab Advanced · Enter Save · Type to filter",
+          help: "Space Toggle · Tab Advanced · Enter Save · ↑/↓ Move · Type to filter",
         }
       }
     };

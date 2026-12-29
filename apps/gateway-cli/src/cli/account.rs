@@ -33,7 +33,7 @@ pub enum AccountCmd {
   Status(StatusArgs),
   /// Choose active accounts interactively or by ID
   ///
-  /// Run without a selection flag to edit the checkboxes for one provider.
+  /// Run without a selection flag to open an inline checklist for one provider.
   /// Space toggles active and fallback. Tab opens advanced actions, including
   /// Only and Disable. Enter saves, Esc goes back, and Ctrl+C exits without saving.
   /// Activation is shared across profiles. Passthrough uses client credentials.

@@ -365,9 +365,10 @@ tokn-gateway account remove personal
 
 ### Choose active accounts
 
-Run `tokn-gateway account switch` in a terminal to edit accounts for one
-provider. For Codex, skip the provider prompt and check the saved tiers
-offline with these commands.
+Run `tokn-gateway account switch` to edit accounts for one provider. The picker
+opens inline below the command and scrolls through long lists. Earlier terminal
+output stays visible. For Codex, skip the provider prompt and check the saved
+tiers offline with these commands.
 
 ```sh
 tokn-gateway account switch --provider codex
