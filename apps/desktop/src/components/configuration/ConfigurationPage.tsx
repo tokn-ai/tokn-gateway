@@ -113,7 +113,9 @@ export function DraftActions({ apply_help }: { apply_help?: string }) {
       <button
         type="button"
         className={
-          can_apply && workspace.apply_state === "saved" ? "primary" : undefined
+          can_apply && !workspace.watched && workspace.apply_state === "saved"
+            ? "primary"
+            : undefined
         }
         disabled={busy || !can_apply}
         aria-describedby={!busy && apply_block_reason ? apply_help : undefined}
@@ -147,12 +149,22 @@ export function ConfigurationPage({
     apply_state,
     apply_block_reason,
   } = workspace;
-  const gateway_label = {
-    idle: can_apply ? "Ready to apply" : "Apply unavailable",
-    saved: "Saved · apply pending",
-    reloaded: "Last reload succeeded",
-    restart_required: "Restart required",
-  }[apply_state];
+  const gateway_label = workspace.watched
+    ? {
+        current: "Up to date",
+        pending: "Applying changes…",
+        waiting_for_worker: "Waiting for worker",
+        restart_required: "Restart required",
+        invalid: "Changes rejected",
+        unreadable: "Cannot read settings",
+        unconfirmed: "Reload unconfirmed",
+      }[workspace.watched]
+    : {
+        idle: can_apply ? "Ready to apply" : "Apply unavailable",
+        saved: "Saved · apply pending",
+        reloaded: "Last reload succeeded",
+        restart_required: "Restart required",
+      }[apply_state];
 
   return (
     <div className="configuration-page">

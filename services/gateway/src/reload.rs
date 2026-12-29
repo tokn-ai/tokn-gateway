@@ -1,6 +1,7 @@
 //! Watch the listener owner's configuration and credentials. Workers only
 //! prepare generations requested by the frontend, never independently.
 use anyhow::{Context, Result};
+use axum::{Extension, Router};
 use std::collections::BTreeMap;
 use std::fs;
 use std::future::Future;
@@ -12,6 +13,18 @@ use tokn_router::v2::{AdminReloader, ReloadError, ReloadReport};
 
 #[cfg(test)]
 mod tests;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfigStatus {
+  Current,
+  Pending,
+  WaitingForWorker,
+  Invalid,
+  RestartRequired,
+  Unreadable,
+  Unconfirmed,
+}
 
 const POLL: Duration = Duration::from_millis(500);
 const RETRY: Duration = Duration::from_secs(3);
@@ -50,6 +63,8 @@ pub struct ConfigWatch {
   probe: Probe,
   applied: Revision,
   change: Change,
+  unconfirmed: bool,
+  control_page: Option<Router>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -57,7 +72,7 @@ enum Change {
   None,
   Checking(Revision),
   Deferred(Revision),
-  Rejected(Revision),
+  Rejected(Revision, ConfigStatus),
   Unreadable,
 }
 
@@ -95,7 +110,35 @@ impl ConfigWatch {
       probe,
       applied,
       change: Change::None,
+      unconfirmed: false,
+      control_page: None,
     })
+  }
+
+  /// Install browser routes on the API listeners owned by this watcher.
+  pub fn with_control_page(mut self, page: Router) -> Self {
+    self.control_page = Some(page);
+    self
+  }
+
+  async fn status(&self) -> ConfigStatus {
+    // A save can precede the next poll. Inspect without advancing debounce
+    // or reporting that a saved change has already reached the worker.
+    let Ok(current) = self.inspect().await else {
+      return ConfigStatus::Unreadable;
+    };
+    if current == self.applied {
+      return if self.unconfirmed {
+        ConfigStatus::Unconfirmed
+      } else {
+        ConfigStatus::Current
+      };
+    }
+    match &self.change {
+      Change::Deferred(previous) if *previous == current => ConfigStatus::WaitingForWorker,
+      Change::Rejected(previous, reason) if *previous == current => *reason,
+      _ => ConfigStatus::Pending,
+    }
   }
 
   async fn inspect(&self) -> Result<Revision> {
@@ -103,9 +146,10 @@ impl ConfigWatch {
     tokio::task::spawn_blocking(move || probe()).await?
   }
 
-  fn published(&mut self, revision: Revision) {
+  fn published(&mut self, revision: Revision, unconfirmed: bool) {
     self.applied = revision;
     self.change = Change::None;
+    self.unconfirmed = unconfirmed;
   }
 
   fn record_publication(
@@ -113,6 +157,7 @@ impl ConfigWatch {
     revision: &Revision,
     result: Result<ReloadReport, ReloadError>,
   ) -> Result<(), ReloadError> {
+    let unconfirmed = result.is_err();
     match result {
       Ok(report) => tracing::info!(
         generation = report.generation,
@@ -125,7 +170,7 @@ impl ConfigWatch {
       ),
       Err(error) => return Err(error),
     }
-    self.published(revision.clone());
+    self.published(revision.clone(), unconfirmed);
     Ok(())
   }
 
@@ -146,7 +191,7 @@ impl ConfigWatch {
     let retry = match &self.change {
       Change::Checking(previous) if previous == &current => false,
       Change::Deferred(previous) if previous == &current => true,
-      Change::Rejected(previous) if previous == &current => return POLL,
+      Change::Rejected(previous, _) if previous == &current => return POLL,
       _ => {
         self.change = Change::Checking(current);
         return POLL;
@@ -162,18 +207,32 @@ impl ConfigWatch {
         return RETRY;
       }
       Err(ReloadError::RestartRequired(_)) => {
-        self.change = Change::Rejected(current);
+        self.change = Change::Rejected(current, ConfigStatus::RestartRequired);
         tracing::warn!("configuration change requires a gateway restart, keeping the running configuration");
       }
       Err(_) => {
         // Decode errors can contain source lines with secrets.
-        self.change = Change::Rejected(current);
+        self.change = Change::Rejected(current, ConfigStatus::Invalid);
         tracing::warn!(
           "automatic reload rejected invalid configuration or credentials, keeping the running configuration"
         );
       }
     }
     POLL
+  }
+}
+
+/// Listener-scoped access to the same coordinator used by the file watcher.
+#[derive(Clone)]
+pub struct ConfigUpdates(Arc<Reloads>);
+
+impl ConfigUpdates {
+  pub async fn status(&self) -> ConfigStatus {
+    self.0.control_status().await
+  }
+
+  pub async fn reload(&self) -> Result<ReloadReport, ReloadError> {
+    self.0.reload_now().await
   }
 }
 
@@ -189,6 +248,26 @@ impl Reloads {
       reload,
       watch: tokio::sync::Mutex::new(watch),
     })
+  }
+
+  pub async fn control_page(self: &Arc<Self>) -> Option<Router> {
+    // Take the routes before installing the handle so the watcher cannot
+    // keep its own reload coordinator alive through the router.
+    let page = self.watch.lock().await.as_mut()?.control_page.take()?;
+    Some(page.layer(Extension(ConfigUpdates(self.clone()))))
+  }
+
+  async fn control_status(&self) -> ConfigStatus {
+    // A concurrent file inspection (including another tab) is not evidence
+    // of a reload. Allow one poll interval for ordinary reads to finish,
+    // while keeping the UI responsive during long worker preparations.
+    let Ok(watch) = tokio::time::timeout(POLL, self.watch.lock()).await else {
+      return ConfigStatus::Pending;
+    };
+    match watch.as_ref() {
+      Some(watch) => watch.status().await,
+      None => ConfigStatus::Unreadable,
+    }
   }
 
   pub fn manual(self: &Arc<Self>) -> AdminReloader {
@@ -210,7 +289,7 @@ impl Reloads {
     let result = self.reload.reload().await;
     if matches!(result, Ok(_) | Err(ReloadError::ActivationUnconfirmed { .. })) {
       if let Ok(before) = before {
-        watch.published(before);
+        watch.published(before, result.is_err());
       }
     }
     result

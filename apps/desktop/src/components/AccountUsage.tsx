@@ -1,6 +1,6 @@
 import { RefreshCw } from "lucide-react";
 import { Empty, ErrorMessage, number } from "./Feedback";
-import { api } from "../lib/tauri";
+import { api } from "../lib/api";
 import type { AccountSummary } from "../lib/types";
 import { useResource } from "../lib/useResource";
 

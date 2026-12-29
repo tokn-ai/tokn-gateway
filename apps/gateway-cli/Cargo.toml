@@ -24,6 +24,7 @@ tokn-core = { workspace = true, features = ["std"] }
 tokn-policy = { workspace = true, features = ["std"] }
 tokn-config = { workspace = true, features = ["std"] }
 tokn-agent-migration = { workspace = true }
+tokn-control = { workspace = true }
 tokn-catalogue = { workspace = true, features = ["std"] }
 tokn-convert = { workspace = true, features = ["std"] }
 tokn-router = { workspace = true }

@@ -1,0 +1,31 @@
+[package]
+name = "tokn-control"
+version.workspace = true
+edition.workspace = true
+description = "Shared control operations for the Tokn desktop and gateway interfaces"
+documentation.workspace = true
+homepage.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+toml_edit = { workspace = true }
+tokn-accounts = { workspace = true, features = ["std"] }
+tokn-auth = { workspace = true, features = ["std"] }
+tokn-config = { workspace = true, features = ["std"] }
+tokn-core = { workspace = true, features = ["std"] }
+tokn-gateway = { workspace = true }
+tokn-policy = { workspace = true, features = ["std"] }
+tokn-viewer = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+rusqlite = { workspace = true }
+tempfile = "3"
+tokn-persistence = { workspace = true }
+url = "2"

@@ -1,4 +1,4 @@
-//! Desktop-only inspector queries. All reads use the existing read-only viewer APIs.
+//! Inspector queries shared by the gateway and desktop. All reads use the existing read-only viewer APIs.
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use tokn_viewer::{
@@ -125,8 +125,8 @@ pub struct ViewerInfo {
 
 #[derive(Debug, Serialize)]
 pub struct ApiError {
-  status: u16,
-  message: String,
+  pub status: u16,
+  pub message: String,
 }
 
 impl ApiError {
@@ -169,8 +169,8 @@ impl ApiError {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum InspectQuery {
-  Info,
-  RequestDays,
+  Info {},
+  RequestDays {},
   RequestUrlPaths(RequestDayQuery),
   Requests(RequestsQuery),
   LatestRequests(RequestPageQuery),
@@ -188,10 +188,9 @@ pub enum InspectQuery {
   SessionNode(SessionNodeDetailQuery),
 }
 
-#[tauri::command]
-pub async fn inspect_query(query: InspectQuery) -> Result<serde_json::Value, ApiError> {
-  let paths = tokio::task::spawn_blocking(|| {
-    crate::config::load()?
+pub async fn inspect_query(path: PathBuf, query: InspectQuery) -> Result<serde_json::Value, ApiError> {
+  let paths = tokio::task::spawn_blocking(move || {
+    crate::config::load_from(&path)?
       .service()
       .persistence()
       .resolve_paths()
@@ -205,8 +204,8 @@ pub async fn inspect_query(query: InspectQuery) -> Result<serde_json::Value, Api
 
 async fn dispatch(paths: DbPaths, query: InspectQuery) -> Result<serde_json::Value, ApiError> {
   match query {
-    InspectQuery::Info => info(paths).await,
-    InspectQuery::RequestDays => request_days(paths.requests_dir).await,
+    InspectQuery::Info {} => info(paths).await,
+    InspectQuery::RequestDays {} => request_days(paths.requests_dir).await,
     InspectQuery::RequestUrlPaths(query) => request_url_paths(paths.requests_dir, query).await,
     InspectQuery::Requests(query) => requests(paths.requests_dir, query).await,
     InspectQuery::LatestRequests(query) => latest_requests(paths.requests_dir, query).await,

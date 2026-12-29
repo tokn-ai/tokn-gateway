@@ -1,7 +1,7 @@
 use crate::cli::config_context::{AccountView, ConfigContext, ResolvedProviderAuth};
 use crate::cli::import::ImportArgs;
 use crate::cli::login::LoginArgs;
-use crate::config::{Account, AccountState, AccountTier};
+use crate::config::{Account, AccountState};
 use crate::util::timefmt::{relative_from_now, relative_from_now_ms};
 use anyhow::{anyhow, bail, Result};
 use clap::{Args, Subcommand};
@@ -787,12 +787,7 @@ fn set_state(account: &mut Account, new: AccountState) -> Option<SwitchChange> {
   if old == new {
     return None;
   }
-  account.enabled = new != AccountState::Disabled;
-  match new {
-    AccountState::Active => account.tier = AccountTier::Active,
-    AccountState::Fallback => account.tier = AccountTier::Fallback,
-    AccountState::Disabled => {}
-  }
+  account.set_state(new);
   Some(SwitchChange {
     id: account.id.clone(),
     provider: account.provider.clone(),

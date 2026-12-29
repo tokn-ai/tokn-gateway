@@ -1,5 +1,6 @@
 import { Check, ChevronDown, Copy } from "lucide-react";
 import { useEffect, useState } from "react";
+import { browser } from "../lib/api";
 import { useGateway } from "../lib/gateway";
 
 export function GatewayIndicator({
@@ -50,10 +51,14 @@ export function GatewayIndicator({
         type="button"
         className="gateway-shortcut"
         onClick={onOpen}
-        title="Gateway and process ownership (⌘3)"
+        title={
+          browser
+            ? "Gateway status and controls"
+            : "Gateway and process ownership (⌘3)"
+        }
         aria-label={"Gateway · " + label + " " + owner}
         aria-expanded={active}
-        aria-keyshortcuts="Meta+3 Control+3"
+        aria-keyshortcuts={browser ? undefined : "Meta+3 Control+3"}
       >
         <span className="gateway-light" data-state={state} />
         <span className="gateway-state-label">{label}</span>

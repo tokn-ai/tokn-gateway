@@ -21,7 +21,7 @@ const SETTINGS: &[&str] = &["listeners", "providers", "service"];
 #[derive(Debug, Serialize)]
 pub struct ConfigDocument {
   pub(crate) config_path: String,
-  pub(crate) revision: String,
+  pub revision: String,
   pub(crate) sections: Vec<ConfigSection>,
   pub(crate) overview: Option<RoutingOverview>,
   pub(crate) overview_error: Option<String>,
@@ -45,9 +45,10 @@ pub struct ConfigSection {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ConfigEdit {
-  pub(crate) section: String,
-  pub(crate) toml: String,
+  pub section: String,
+  pub toml: String,
 }
 
 struct Snapshot {
@@ -114,9 +115,10 @@ impl Snapshot {
       let mut update = parse_section(&section, &toml)?;
       let existing = document.get(&section);
       protection::restore_existing(&section, section_document(&document, &section), &mut update)?;
+      let trailing = update.trailing().as_str().unwrap_or_default().trim_end().to_string();
       match update.remove(&section) {
         Some(mut replacement) => {
-          place_section(existing, &mut replacement);
+          place_section(existing, &mut replacement, &trailing);
           match document.get_mut(&section) {
             Some(slot) => *slot = replacement,
             None => {
@@ -126,6 +128,11 @@ impl Snapshot {
         }
         None => {
           document.remove(&section);
+          if !trailing.is_empty() {
+            // With no surviving section, preserve a comment-only edit at EOF.
+            let tail = document.trailing().as_str().unwrap_or_default();
+            document.set_trailing(format!("{tail}\n{trailing}\n"));
+          }
         }
       }
     }
@@ -163,6 +170,9 @@ pub fn save_workspace(path: &Path, revision: &str, edits: Vec<ConfigEdit>) -> Re
   snapshot.check_revision(revision)?;
   let candidate = snapshot.candidate(path, edits)?;
   let contents = candidate.to_string();
+  // Reparse before writing so ownership of comments between sections agrees
+  // with the next read from disk.
+  let rendered = parse_document(&contents, "The saved configuration")?;
   if contents == snapshot.contents {
     ensure!(
       std::fs::read(path)? == snapshot.contents.as_bytes(),
@@ -171,7 +181,7 @@ pub fn save_workspace(path: &Path, revision: &str, edits: Vec<ConfigEdit>) -> Re
   } else {
     lock.replace_contents_if_unchanged(Some(snapshot.contents.as_bytes()), contents.as_bytes())?;
   }
-  Ok(Snapshot::view(path, &contents, &candidate))
+  Ok(Snapshot::view(path, &contents, &rendered))
 }
 
 fn section_area(id: &str) -> Option<ConfigArea> {
@@ -309,7 +319,14 @@ fn edit_field(item: &mut Item, path: &[String], value: Option<Value>) -> Result<
   Ok(())
 }
 
-fn place_section(existing: Option<&Item>, replacement: &mut Item) {
+// toml_edit stores comments after the last setting on the draft document,
+// outside the Item moved into the main configuration.
+fn append_comment(decor: &mut toml_edit::Decor, trailing: &str) {
+  let suffix = decor.suffix().and_then(|raw| raw.as_str()).unwrap_or_default();
+  decor.set_suffix(format!("{suffix}\n{trailing}"));
+}
+
+fn place_section(existing: Option<&Item>, replacement: &mut Item, trailing: &str) {
   use toml_edit::{
     visit::{self, Visit},
     visit_mut::{self, VisitMut},
@@ -328,6 +345,7 @@ fn place_section(existing: Option<&Item>, replacement: &mut Item) {
   struct Reposition<'a> {
     from: &'a [isize],
     to: &'a [isize],
+    trailing: &'a str,
   }
 
   impl VisitMut for Reposition<'_> {
@@ -343,6 +361,13 @@ fn place_section(existing: Option<&Item>, replacement: &mut Item) {
           .copied()
           .unwrap_or(isize::MAX);
         table.set_position(Some(position));
+        if !self.trailing.is_empty() && index + 1 == self.from.len() {
+          let last = table.iter_mut().filter_map(|(_, item)| item.as_value_mut()).last();
+          match last {
+            Some(value) => append_comment(value.decor_mut(), self.trailing),
+            None => append_comment(table.decor_mut(), self.trailing),
+          }
+        }
       }
       visit_mut::visit_table_mut(self, table);
     }
@@ -359,8 +384,14 @@ fn place_section(existing: Option<&Item>, replacement: &mut Item) {
   Reposition {
     from: &after.0,
     to: &before.0,
+    trailing,
   }
   .visit_item_mut(replacement);
+  if !trailing.is_empty() && after.0.is_empty() {
+    if let Some(value) = replacement.as_value_mut() {
+      append_comment(value.decor_mut(), trailing);
+    }
+  }
 }
 
 #[cfg(test)]

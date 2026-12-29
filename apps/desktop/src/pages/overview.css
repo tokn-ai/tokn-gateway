@@ -419,3 +419,27 @@
     font-size: 12px;
   }
 }
+
+@container trends (max-width: 650px) {
+  .trend-models {
+    overflow-x: auto;
+  }
+  .trend-models table {
+    min-width: 620px;
+  }
+  .trend-models :is(th, td):last-child {
+    position: sticky;
+    right: 0;
+    background: var(--ui-surface);
+    box-shadow: -3px 0 6px var(--ui-shadow);
+    padding-right: 5px;
+  }
+  .trend-actions {
+    flex-wrap: wrap;
+  }
+  .trend-plot[data-days="30"]
+    .trend-point:not(:first-child, :nth-child(11), :nth-child(21), :last-child)
+    time {
+    display: none;
+  }
+}

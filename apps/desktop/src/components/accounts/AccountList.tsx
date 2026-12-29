@@ -135,13 +135,14 @@ export function AccountList({
                   <button
                     type="button"
                     className="account-quota-shortcut"
+                    title="Status & quota"
                     disabled={working}
                     aria-haspopup="dialog"
                     aria-label={`Status & quota for ${name}`}
                     onClick={() => onOpen(account.id, "credentials")}
                   >
                     <Gauge size={14} aria-hidden="true" />
-                    Status &amp; quota
+                    <span>Status &amp; quota</span>
                   </button>
                 </li>
               );

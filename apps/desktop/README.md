@@ -1,6 +1,8 @@
 # Tokn Gateway desktop app
 
-A macOS-first local control panel built with Tauri 2, React and TypeScript.
+Tokn Gateway shares one React and TypeScript interface between the macOS
+Tauri app and the [local control page](../../README.md#local-control-page)
+on the gateway’s API listener.
 
 ## Run locally
 
@@ -23,6 +25,21 @@ toolbar uses the same source.
 
 The desktop Rust crate has its own workspace and lockfile so headless gateway
 builds do not require WebKit/GTK or other desktop libraries.
+
+## Browser build
+
+Run `tokn-gateway serve` and open [http://127.0.0.1:4141/](http://127.0.0.1:4141/).
+Both hosts use the same pages and the commands in `services/control`. The
+desktop app uses Tauri IPC. The browser sends same-origin JSON requests
+to the local listener. Its configuration and account paths come from that
+gateway process. Only Tauri manages the bundled process and accepts imports
+from files, environment variables or other local applications.
+
+After editing the UI, run `pnpm build:control` here and rebuild the gateway
+binary. The Vite control build writes the HTML and compressed assets in
+`apps/gateway-cli/control`. Commit those files with the source changes so
+Cargo and Docker can build the gateway without installing frontend tools.
+CI runs `pnpm build:control --check` to compare the generated content.
 
 ## Monitor requests
 
@@ -239,6 +256,9 @@ previous workspace and selection.
   status and ownership and lets you copy the API base URL from any page.
 - **Accounts** groups accounts by provider. Filter by provider and activation,
   edit labels and active/fallback/disabled state, or remove an account.
+  **Use only** activates the selected account and moves the other active
+  accounts for that provider to fallback. The editor lists affected accounts
+  even when the directory is filtered.
   **Status & quota** opens the Credentials tab. Check authentication and live
   provider quota on demand, separately from recorded local usage. Add accounts in
   a floating modal with device-code login or supported credential imports (paste, environment, file,
@@ -247,8 +267,9 @@ previous workspace and selection.
   cleared from the form when submitted. Account IDs are optional. When omitted, the app uses the provider username,
   upstream account ID, or provider name, adding a numeric suffix if needed.
   Explicit IDs must be unique.
-  Changes preserve auth-store shards and attempt to reload a running gateway;
-  failures clearly distinguish saved credentials from unapplied runtime changes.
+  Changes preserve credential shards and concurrent token refreshes. If
+  another editor changed account settings, refresh the list before retrying.
+  A running gateway watches saved changes and reloads them automatically.
   Token refreshes are persisted before quota probes, including when quota fails.
   Quota checks are on demand and report unsupported/unavailable separately from zero.
 - **Configuration** provides controls and section-level TOML for listeners,
@@ -258,19 +279,20 @@ The inline policy editor, Routing and Configuration share a draft and saved-file
 revision. **Validate** checks the combined draft.
 **Save all changes** uses a locked, atomic write that preserves untouched sections.
 If the file changes on disk, refresh can keep drafts for sections that are unchanged.
-**Apply to gateway** reloads the saved file through the gateway's private control
-socket. The app reports changes that require a restart and retains the saved file
-if reload fails.
+The running gateway picks up the saved file automatically. **Apply to gateway**
+requests an immediate reload. The browser reports the file watcher’s status,
+including changes that require a restart.
 
 Investigate reads live daily databases first. After pruning, it can browse
 Zstandard and XZ archives offline using private temporary SQLite snapshots.
 Opening Investigate never creates or migrates a database. Its Lit components use
-isolated styles and native Tauri commands. They load headers and bodies on
+isolated styles and shared inspector queries. They load headers and bodies on
 demand without running a separate inspector listener.
 
-Use Command/Ctrl + 0 for Live, + 1 for Trends and + 2 for Investigate.
+In the desktop app, use Command/Ctrl + 0 for Live, + 1 for Trends and + 2 for Investigate.
 Shortcuts 3 through 6 open Gateway, Accounts, Routing and Configuration in order.
 Shortcuts work when focus is outside an editor and no dialog is open.
+The browser keeps its usual tab and zoom shortcuts.
 
 Account drafts survive closing the panel, account selection and filtering.
 The list marks each unsaved account. Press Escape or click the backdrop to return
@@ -330,8 +352,8 @@ TOKN_DESKTOP_TEST_GATEWAY="$(pwd)/../../target/debug/tokn-gateway" \
 ```
 
 `tokn-gateway inspect` and the standalone `tokn-router-inspect` crate have been
-removed. Use the desktop **Investigate** workspace instead. The inspector's existing
-frontend checks now run from this package; native tests are still run locally.
+removed. Open **Investigate** in either host. Shared query and editor tests run in
+`cargo test --locked -p tokn-control`.
 UI navigation discards cancelled native query results; a database read already
 in progress finishes on a blocking worker rather than interrupting SQLite.
 

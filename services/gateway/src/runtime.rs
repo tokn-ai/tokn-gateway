@@ -157,7 +157,7 @@ async fn serve_runtime(
         live
           .set_admin_reloader(reloads.manual())
           .map_err(|_| anyhow::anyhow!("admin config reloader is already installed"))?;
-        serve_listeners(&live, bind, reloads.until(shutdown)).await
+        serve_listeners(&live, bind, reloads.control_page().await, reloads.until(shutdown)).await
       }
       #[cfg(unix)]
       RuntimeMode::Worker { socket_path, .. } => serve_worker(live, socket_path, reload, progress, shutdown).await,
@@ -277,6 +277,7 @@ async fn serve_worker(
 async fn serve_listeners(
   live: &LiveRuntime,
   bind: BindOptions,
+  page: Option<axum::Router>,
   shutdown: impl Future<Output = Result<()>> + Send,
 ) -> Result<()> {
   let states = live.llm_api_listeners();
@@ -292,7 +293,12 @@ async fn serve_listeners(
     let addr = listener_bind(state.bind(), state.client_auth(), &bind)?;
     tracing::info!(listener = %state.listener_id(), %addr, "tokn-router v2 listener starting");
     let shutdown = shutdown_rx.clone();
-    servers.push(Box::pin(v2::serve_live_http(state, addr, wait_for_shutdown(shutdown))));
+    servers.push(Box::pin(v2::serve_live_http_with_control(
+      state,
+      addr,
+      page.clone(),
+      wait_for_shutdown(shutdown),
+    )));
   }
   for state in proxy_states {
     let addr = listener_bind(state.bind(), state.client_auth(), &bind)?;

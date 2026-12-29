@@ -505,9 +505,26 @@ pub async fn serve_live_http<F>(state: LiveAppState, bind: SocketAddr, shutdown:
 where
   F: Future<Output = ()> + Send,
 {
+  serve_live_http_with_control(state, bind, None, shutdown).await
+}
+
+/// Listener owners may opt into a local browser page tied to their watched store.
+pub async fn serve_live_http_with_control<F>(
+  state: LiveAppState,
+  bind: SocketAddr,
+  page: Option<Router>,
+  shutdown: F,
+) -> anyhow::Result<()>
+where
+  F: Future<Output = ()> + Send,
+{
   let listener = tokio::net::TcpListener::bind(bind).await?;
   tracing::info!(addr = %listener.local_addr()?, "tokn-router listening");
-  crate::server::serve_http(router_live_on(state, bind), listener, shutdown).await
+  let mut app = router_live_on(state, bind);
+  if let Some(page) = page {
+    app = app.merge(crate::control::guard(page));
+  }
+  crate::server::serve_http(app, listener, shutdown).await
 }
 
 pub async fn serve_live_forward_proxy<F>(

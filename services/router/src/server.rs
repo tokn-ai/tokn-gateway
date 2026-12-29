@@ -20,7 +20,7 @@ pub async fn serve_http<F>(app: Router, listener: TcpListener, shutdown: F) -> R
 where
   F: Future<Output = ()> + Send,
 {
-  let app = app.layer(Extension(listener.local_addr()?));
+  let bind = listener.local_addr()?;
   let (shutdown_tx, shutdown_rx) = watch::channel(false);
   let mut connections = JoinSet::new();
   tokio::pin!(shutdown);
@@ -34,7 +34,10 @@ where
           Ok(accepted) => accepted,
           Err(error) => break Err(error.into()),
         };
-        let service = TowerToHyperService::new(app.clone().layer(Extension(ConnectInfo(peer))));
+        // A wildcard listener accepts both LAN and loopback connections. Only
+        // the accepted socket identifies which address the client reached.
+        let local = stream.local_addr().unwrap_or(bind);
+        let service = TowerToHyperService::new(app.clone().layer(Extension(local)).layer(Extension(ConnectInfo(peer))));
         let mut shutdown = shutdown_rx.clone();
         connections.spawn(async move {
           let mut builder = Builder::new();

@@ -1,6 +1,17 @@
 export type ThemePreference = "system" | "light" | "dark";
 
+export type ConfigurationStatus =
+  | "current"
+  | "pending"
+  | "waiting_for_worker"
+  | "invalid"
+  | "restart_required"
+  | "unreadable"
+  | "unconfirmed";
+
 export interface GatewayStatus {
+  configuration?: ConfigurationStatus;
+  version?: string;
   state: string;
   ownership: string;
   address: string;
@@ -211,6 +222,10 @@ export interface RoutingRouteSummary {
   source: RoutingSource;
   fields: RoutingSummaryField[];
   used_by: string[];
+}
+export interface AccountSnapshot {
+  revision: string;
+  accounts: AccountSummary[];
 }
 export interface AccountSummary {
   id: string;
@@ -612,6 +627,6 @@ export type AccountEdit =
       action: "update";
       id: string;
       label: string | null;
-      activation: AccountActivation;
+      activation: AccountActivation | "only";
     }
   | { action: "remove"; id: string };

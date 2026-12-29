@@ -10,6 +10,7 @@ use std::{
   sync::atomic::{AtomicUsize, Ordering},
 };
 use tokio::net::TcpListener;
+use tokn_control::runtime::{live_requests, runtime_status, WorkerState};
 
 // Use explicit listener ports below macOS's default ephemeral client range.
 // Outbound test connections cannot then take a candidate before the real
@@ -194,31 +195,6 @@ impl Drop for TestFrontend {
       }
     }
   }
-}
-
-#[test]
-fn live_delay_tracks_the_oldest_waiting_event_across_workers() {
-  let statuses = [
-    PersistenceStatus {
-      pending_bodies: 12,
-      write_failures: 3,
-      oldest_pending_ms: 90_000,
-      ..Default::default()
-    },
-    PersistenceStatus {
-      queue_depth: 1,
-      oldest_pending_ms: 6_000,
-      ..Default::default()
-    },
-    PersistenceStatus {
-      queue_depth: 40,
-      oldest_pending_ms: 100,
-      ..Default::default()
-    },
-  ];
-  assert_eq!(oldest_pending_write_ms(std::iter::empty()), None);
-  assert_eq!(oldest_pending_write_ms(statuses[..1].iter()), None);
-  assert_eq!(oldest_pending_write_ms(statuses.iter()), Some(6_000));
 }
 
 #[tokio::test]

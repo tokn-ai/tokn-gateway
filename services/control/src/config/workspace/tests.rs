@@ -293,3 +293,22 @@ fn keeps_proxy_rule_order_across_an_unrelated_save_and_accepts_intentional_reord
   assert!(contents.find("id = 'write'") < contents.find("id = 'api'"));
   assert!(section(&reordered, "service").toml.contains("target = 'stderr'"));
 }
+
+#[test]
+fn saves_trailing_section_comments_once_without_losing_the_next_header() {
+  let (_dir, path) = fixture(V2);
+  let initial = read_workspace(&path).unwrap();
+  let draft = format!("{}\n# End of API settings\n", section(&initial, "listeners").toml);
+  let saved = save_workspace(&path, &initial.revision, vec![edit("listeners", &draft)]).unwrap();
+  let contents = std::fs::read_to_string(&path).unwrap();
+  assert!(contents.contains("client_auth = \"none\"\n\n# End of API settings\n\n# Keep this comment with logging."));
+  let again = section(&saved, "listeners").toml.replace("4141", "4143");
+  save_workspace(&path, &saved.revision, vec![edit("listeners", &again)]).unwrap();
+  assert_eq!(
+    std::fs::read_to_string(&path)
+      .unwrap()
+      .matches("# End of API settings")
+      .count(),
+    1
+  );
+}

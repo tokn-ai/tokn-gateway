@@ -1,5 +1,5 @@
 import { createPortal } from "react-dom";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ChevronDown,
   LoaderCircle,
@@ -8,7 +8,8 @@ import {
   Search,
   UsersRound,
 } from "lucide-react";
-import { api } from "../lib/tauri";
+import { api } from "../lib/api";
+import { configurationMessage, useGateway } from "../lib/gateway";
 import { useResource } from "../lib/useResource";
 import type {
   AccountActivation,
@@ -21,24 +22,24 @@ import { AccountList } from "../components/accounts/AccountList";
 import { AddAccount } from "../components/accounts/AddAccount";
 import {
   AccountDetails,
-  type AccountDraft,
   type AccountTab,
 } from "../components/accounts/AccountDetails";
+import {
+  accountDraft,
+  activationOf,
+  draftChanges,
+  hasChanges,
+  type AccountDraft,
+} from "../components/accounts/draft";
 import "./accounts.css";
 
-const activationOf = (account: AccountSummary): AccountActivation =>
-  account.enabled ? account.tier : "disabled";
-
-function hasChanges(account: AccountSummary, draft?: AccountDraft) {
-  return (
-    !!draft &&
-    (draft.label.trim() !== (account.label ?? "") ||
-      draft.activation !== activationOf(account))
-  );
-}
-
 export function useAccountDirectory() {
-  const accounts = useResource(api.accounts);
+  const snapshot = useResource(api.accounts);
+  const accounts = {
+    ...snapshot,
+    data: snapshot.data?.accounts,
+    revision: snapshot.data?.revision,
+  };
   const [selected, setSelected] = useState<{
     id: string;
     tab: AccountTab;
@@ -53,12 +54,24 @@ export function useAccountDirectory() {
 export type AccountDirectory = ReturnType<typeof useAccountDirectory>;
 
 export function Accounts({
+  active,
   directory_state,
 }: {
+  active: boolean;
   directory_state: AccountDirectory;
 }) {
-  const { accounts, selected, setSelected, open, message, setMessage } =
-    directory_state;
+  const {
+    accounts,
+    selected,
+    setSelected,
+    open,
+    message: confirmation,
+    setMessage,
+  } = directory_state;
+  const gateway = useGateway();
+  const message =
+    confirmation &&
+    `${confirmation} ${gateway.error ? "Gateway status unavailable." : configurationMessage(gateway.data)}`;
   const directory = useRef<HTMLDivElement>(null);
   const [adding, setAdding] = useState(false);
   const [working, setWorking] = useState(false);
@@ -67,7 +80,9 @@ export function Accounts({
   const [activation_filter, setActivationFilter] = useState<
     AccountActivation | ""
   >("");
-  const [drafts, setDrafts] = useState(() => new Map<string, AccountDraft>());
+  const [drafts, setDrafts] = useState(
+    () => new Map<string, Partial<AccountDraft>>(),
+  );
   const all_accounts = accounts.data ?? [];
   const providers = [
     ...new Set(all_accounts.map((account) => account.provider)),
@@ -91,73 +106,55 @@ export function Accounts({
   const load_failed = Boolean(accounts.error && !accounts.data);
   const empty = Boolean(accounts.data && !all_accounts.length);
 
-  function updateDraft(id: string, draft: AccountDraft) {
-    setDrafts((current) => new Map(current).set(id, draft));
+  const was_active = useRef(false);
+  useEffect(() => {
+    // A CLI switch may have happened while this drawer was closed. Preserve
+    // the revision underlying any unsaved edits, so stale writes still fail.
+    if (active && !was_active.current && !draft_count && !selected)
+      void accounts.refresh();
+    was_active.current = active;
+  }, [active, draft_count, selected, accounts.refresh]);
+
+  function updateDraft(account: AccountSummary, draft: AccountDraft) {
+    const changes = draftChanges(account, draft);
+    setDrafts((current) => {
+      const next = new Map(current);
+      if (changes) next.set(account.id, changes);
+      else next.delete(account.id);
+      return next;
+    });
   }
 
-  async function saved(edit?: AccountEdit) {
-    const action = !edit
-      ? "added"
-      : edit.action === "remove"
-        ? "removed"
-        : "saved";
+  async function save(edit?: AccountEdit) {
     if (edit) {
+      if (!accounts.revision)
+        throw new Error("Refresh accounts before saving.");
+      const updated = await api.editAccount(accounts.revision, edit);
+      accounts.setData(updated);
       if (edit.action === "remove") {
         setSelected(null);
         requestAnimationFrame(() =>
           directory.current?.focus({ preventScroll: true }),
         );
       }
-      // The backend has confirmed this mutation. Keep that truth visible even
-      // if the following read fails; disabling preserves the stored tier.
-      accounts.setData((current) =>
-        (current ?? []).flatMap((item) => {
-          if (item.id !== edit.id) return [item];
-          if (edit.action === "remove") return [];
-          return [
-            {
-              ...item,
-              label: edit.label?.trim() || null,
-              enabled: edit.activation !== "disabled",
-              tier:
-                edit.activation === "disabled" ? item.tier : edit.activation,
-            },
-          ];
-        }),
-      );
       setDrafts((current) => {
         const next = new Map(current);
         next.delete(edit.id);
         return next;
       });
+    } else {
+      await accounts.refresh();
     }
-    let refresh_failed = false;
-    try {
-      accounts.setData(await api.accounts());
-    } catch {
-      refresh_failed = true;
-    }
-    const refresh_note = refresh_failed
-      ? " Refresh the list to see the latest details."
-      : "";
-    setMessage(`Account ${action}.${refresh_note}`);
-    try {
-      const status = await api.status();
-      if (status.state === "running") {
-        await api.reload();
-        setMessage(
-          `Account ${action} and applied to the gateway.${refresh_note}`,
-        );
-      } else {
-        setMessage(
-          `Account ${action}. The change will apply when the gateway starts.${refresh_note}`,
-        );
-      }
-    } catch {
-      setMessage(
-        `Account ${action}. Reload or restart the gateway to apply the change.${refresh_note}`,
-      );
-    }
+    // The gateway watches the credential store. An explicit reload here
+    // would publish the same change twice or race the file watcher.
+    await gateway.refresh();
+    setMessage(
+      !edit
+        ? "Account added."
+        : edit.action === "remove"
+          ? "Account removed."
+          : "Account saved.",
+    );
   }
 
   function clearFilters() {
@@ -209,7 +206,7 @@ export function Accounts({
       {adding && (
         <AddAccount
           return_focus={directory}
-          onSaved={() => saved()}
+          onSaved={() => save()}
           onClose={() => setAdding(false)}
         />
       )}
@@ -336,17 +333,17 @@ export function Accounts({
               key={account.id}
               initial_tab={selected.tab}
               account={account}
+              peers={all_accounts.filter(
+                (other) =>
+                  other.id !== account.id &&
+                  other.provider === account.provider,
+              )}
               working={working}
               message={message}
               load_error={accounts.error}
-              draft={
-                drafts.get(account.id) ?? {
-                  label: account.label ?? "",
-                  activation: activationOf(account),
-                }
-              }
-              onDraftChange={(draft) => updateDraft(account.id, draft)}
-              onSaved={saved}
+              draft={accountDraft(account, drafts.get(account.id))}
+              onDraftChange={(draft) => updateDraft(account, draft)}
+              onSave={save}
               onChecked={accounts.refresh}
               onBusyChange={setWorking}
             />

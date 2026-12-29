@@ -217,6 +217,10 @@ accounts:
   ready(&mut worker, address, home.path()).await;
   let initial = workers(address).await;
   let client = reqwest::Client::builder().no_proxy().timeout(WAIT).build().unwrap();
+  let origin = format!("http://{address}");
+  let page = client.get(&origin).send().await.unwrap();
+  assert_eq!(page.status(), 200);
+  assert!(page.text().await.unwrap().contains("/admin/control/app.js"));
   let request = |profile: &str| {
     client
       .post(format!("http://{address}/{profile}/v1/responses"))
@@ -270,6 +274,44 @@ accounts:
   generation = wait_for_edit(generation).await;
   assert_eq!(request("updated").await.unwrap().status(), 200);
   assert_eq!(rx.try_recv().unwrap(), "Bearer test-second");
+  // The browser sees CLI changes. A switch in the opposite direction uses
+  // the same watched files and applies without a reload request.
+  let control = |command| {
+    client
+      .post(format!("{origin}/admin/control"))
+      .header("origin", &origin)
+      .header("x-tokn-admin", "control")
+      .json(&command)
+      .send()
+  };
+  let runtime = control(serde_json::json!({"command":"gateway_runtime_status"}))
+    .await
+    .unwrap()
+    .json::<serde_json::Value>()
+    .await
+    .unwrap();
+  assert_eq!(runtime["main_worker_id"], initial["main_worker_id"]);
+  let status = control(serde_json::json!({"command":"list_accounts"}))
+    .await
+    .unwrap()
+    .json::<serde_json::Value>()
+    .await
+    .unwrap();
+  assert_eq!(status["accounts"][1]["tier"], "active");
+  assert!(!status.to_string().contains("test-second"));
+  let edit = serde_json::json!({
+    "command":"edit_account", "revision": status["revision"],
+    "edit":{"action":"update", "id":"first", "activation":"only", "label":null}
+  });
+  let saved = control(edit.clone()).await.unwrap();
+  assert_eq!(saved.status(), 200);
+  let directory = saved.json::<serde_json::Value>().await.unwrap();
+  assert_eq!(directory["accounts"][0]["tier"], "active");
+  assert_eq!(directory["accounts"][1]["tier"], "fallback");
+  assert!(control(edit).await.unwrap().status().is_client_error());
+  generation = wait_for_edit(generation).await;
+  assert_eq!(request("updated").await.unwrap().status(), 200);
+  assert_eq!(rx.try_recv().unwrap(), "Bearer test-first");
   fs::remove_file(shard).unwrap();
   wait_for_edit(generation).await;
   assert_eq!(request("updated").await.unwrap().status(), 200);

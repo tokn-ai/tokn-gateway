@@ -57,19 +57,38 @@ async fn retries_conflicts_but_keeps_rejected_edits_out_of_the_active_generation
     3 => Err(ReloadError::Conflict("no worker yet".into())),
     _ => Ok(()),
   });
-  for (contents, expected) in [("invalid document", 1), ("restart", 2), ("initial", 2)] {
+  for (contents, expected, status) in [
+    ("invalid document", 1, ConfigStatus::Invalid),
+    ("restart", 2, ConfigStatus::RestartRequired),
+    ("initial", 2, ConfigStatus::Current),
+  ] {
     fs::write(&path, contents).unwrap();
     for _ in 0..4 {
       watch.poll(&reload).await;
     }
     assert_eq!(calls.load(Ordering::SeqCst), expected);
+    assert_eq!(watch.status().await, status);
   }
   fs::write(&path, "ready").unwrap();
+  assert_eq!(watch.status().await, ConfigStatus::Pending);
+  // Checking status from the page must not advance the two-sample debounce.
   assert_eq!(watch.poll(&reload).await, POLL);
   assert_eq!(watch.poll(&reload).await, RETRY);
+  assert_eq!(watch.status().await, ConfigStatus::WaitingForWorker);
   assert_eq!(watch.poll(&reload).await, POLL);
+  assert_eq!(watch.status().await, ConfigStatus::Current);
   watch.poll(&reload).await;
   assert_eq!(calls.load(Ordering::SeqCst), 4);
+}
+
+#[tokio::test]
+async fn concurrent_control_reads_do_not_announce_a_spurious_reload() {
+  let (_dir, _path, watch) = fixture();
+  let (reload, calls) = reloader(|_| Ok(()));
+  let reloads = Reloads::new(reload, Some(watch));
+  let statuses = futures::future::join_all((0..12).map(|_| reloads.control_status())).await;
+  assert!(statuses.iter().all(|status| *status == ConfigStatus::Current));
+  assert_eq!(calls.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
@@ -134,9 +153,11 @@ async fn an_unconfirmed_publication_is_not_replayed_and_racing_edits_are_seen() 
     watch.poll(&reload).await;
   }
   assert_eq!(calls.load(Ordering::SeqCst), 1);
+  assert_eq!(watch.status().await, ConfigStatus::Unconfirmed);
   fs::write(&path, "second edit").unwrap();
   for _ in 0..4 {
     watch.poll(&reload).await;
   }
   assert_eq!(calls.load(Ordering::SeqCst), 3);
+  assert_eq!(watch.status().await, ConfigStatus::Current);
 }

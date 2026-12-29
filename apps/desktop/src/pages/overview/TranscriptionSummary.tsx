@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Mic } from "lucide-react";
 import { formatMilliseconds } from "../../inspect/format";
-import { api } from "../../lib/tauri";
+import { api } from "../../lib/api";
 import type { StorageSummary } from "../../lib/types";
 import {
   transcriptionDays,

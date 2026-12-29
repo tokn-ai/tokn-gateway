@@ -36,6 +36,7 @@ pub struct Frontend {
   reload: FrontendReloadHandle,
   routing_control: Option<Arc<dyn RoutingControl>>,
   admin_reloader: Option<AdminReloader>,
+  control_page: Option<Router>,
 }
 
 impl Frontend {
@@ -98,6 +99,7 @@ impl Frontend {
       reload,
       routing_control: None,
       admin_reloader: None,
+      control_page: None,
     })
   }
 
@@ -109,6 +111,12 @@ impl Frontend {
   /// Enable reload on the API sockets that bind to loopback.
   pub fn with_admin_reloader(mut self, reloader: AdminReloader) -> Self {
     self.admin_reloader = Some(reloader);
+    self
+  }
+
+  /// Attach locally guarded browser controls to the existing API listeners.
+  pub fn with_control_page(mut self, page: Router) -> Self {
+    self.control_page = Some(page);
     self
   }
 
@@ -139,6 +147,9 @@ impl Frontend {
     let mut api = Vec::new();
     for (addr, mut app) in self.api {
       let socket = tokio::net::TcpListener::bind(addr).await?;
+      if let Some(page) = self.control_page.clone() {
+        app = app.merge(crate::control::guard(page));
+      }
       if socket.local_addr()?.ip().is_loopback() {
         if let Some(control) = &self.routing_control {
           app = app

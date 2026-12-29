@@ -11,6 +11,7 @@ description = "Tokn gateway orchestration, worker registration, and process supe
 [features]
 default = []
 runtime = [
+  "dep:axum",
   "dep:futures",
   "dep:tokn-access",
   "dep:tokn-config",
@@ -25,6 +26,7 @@ runtime = [
 
 [dependencies]
 anyhow = { workspace = true }
+axum = { workspace = true, optional = true }
 futures = { workspace = true, optional = true }
 serde = { workspace = true }
 tokio = { workspace = true }
