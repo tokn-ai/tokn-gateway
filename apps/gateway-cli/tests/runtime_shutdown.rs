@@ -854,8 +854,9 @@ async fn serve_interrupt_promotes_busy_stale_worker_and_preserves_its_stream() {
       .await
       .unwrap();
   });
-  let source = format!(
-    r#"
+  let source = |upstream: SocketAddr| {
+    format!(
+      r#"
 schema_version = 2
 [service.logging]
 target = "stderr"
@@ -873,13 +874,23 @@ destination = {{ kind = "fixed_provider", provider = "local" }}
 credentials = {{ kind = "client" }}
 [providers.local]
 driver = "openai"
-base_url = "http://{old_address}/v1"
+base_url = "http://{upstream}/v1"
 "#
-  );
-  fs::write(&path, &source).unwrap();
+    )
+  };
+  // Keep the upstream identity of each worker stable. Rewriting the watched
+  // config during handoff can reload the old worker before the new one joins.
+  let old_path = home.path().join("old.toml");
+  fs::write(&old_path, source(old_address)).unwrap();
+  fs::write(&path, source(new_address)).unwrap();
   let mut frontend = frontend(home.path(), &path);
   ready_frontend(&mut frontend, address, home.path()).await;
-  let mut old = start(home.path(), &path);
+  let mut old = start_command(
+    home.path(),
+    &old_path,
+    &["worker", "start", "--frontend-config", path.to_str().unwrap()],
+    "stderr.log",
+  );
   ready(&mut old, address, home.path()).await;
   let client = reqwest::Client::builder().no_proxy().build().unwrap();
   let mut response = client
@@ -891,11 +902,6 @@ base_url = "http://{old_address}/v1"
   assert_eq!(response.status(), 200);
   let first = response.chunk().await.unwrap().unwrap();
   assert!(std::str::from_utf8(&first).unwrap().contains("old"));
-  fs::write(
-    &path,
-    source.replace(&old_address.to_string(), &new_address.to_string()),
-  )
-  .unwrap();
   let mut new = start_command(home.path(), &path, &["serve"], "new-stderr.log");
   tokio::time::timeout(WAIT, async {
     while workers(address).await["workers"].as_array().unwrap().len() != 2 {
@@ -940,6 +946,7 @@ base_url = "http://{old_address}/v1"
     .send()
     .await
     .unwrap();
+  assert_eq!(next.status(), 200);
   assert_eq!(next.json::<serde_json::Value>().await.unwrap()["id"], "old-takeover");
   release.send(()).unwrap();
   assert!(response.bytes().await.unwrap().ends_with(b"data: [DONE]\n\n"));

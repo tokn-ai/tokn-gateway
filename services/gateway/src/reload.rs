@@ -78,7 +78,7 @@ enum Change {
 
 impl ConfigWatch {
   pub fn new(paths: impl Fn() -> Result<Vec<PathBuf>> + Send + Sync + 'static) -> Result<Self> {
-    // Only hash changed files. Retain neither file contents nor credentials.
+    // Retain neither file contents nor credentials.
     let cache = Mutex::new(BTreeMap::<PathBuf, (Stamp, String)>::new());
     let probe: Probe = Arc::new(move || {
       let mut cache = cache.lock().expect("configuration stamp cache");
@@ -92,7 +92,9 @@ impl ConfigWatch {
         anyhow::ensure!(metadata.is_file(), "configuration input is not a regular file");
         let stamp = Stamp::read(&metadata)?;
         let digest = match cache.remove(&path) {
-          Some((previous, digest)) if stamp == previous => digest,
+          // Without the Unix inode and change time, a same-size replacement
+          // can retain every field in the stamp. Read its contents again.
+          Some((previous, digest)) if cfg!(unix) && stamp == previous => digest,
           _ => tokn_core::util::digest::sha256_hex(&fs::read(&path)?),
         };
         next.insert(path, (stamp, digest));

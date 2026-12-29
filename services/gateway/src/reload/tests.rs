@@ -49,6 +49,30 @@ async fn coalesces_writes_and_ignores_identical_replacements() {
 }
 
 #[tokio::test]
+async fn detects_same_size_replacements_with_the_original_modification_time() {
+  use std::io::Write;
+
+  let (dir, path, mut watch) = fixture();
+  let (reload, calls) = reloader(|_| Ok(()));
+  let original = fs::metadata(&path).unwrap();
+  let mut replacement = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+  replacement.write_all(b"changed").unwrap();
+  replacement
+    .as_file()
+    .set_modified(original.modified().unwrap())
+    .unwrap();
+  drop(replacement.persist(&path).unwrap());
+  let replaced = fs::metadata(&path).unwrap();
+  assert_eq!(replaced.len(), original.len());
+  assert_eq!(replaced.modified().unwrap(), original.modified().unwrap());
+  assert_eq!(watch.status().await, ConfigStatus::Pending);
+  watch.poll(&reload).await;
+  watch.poll(&reload).await;
+  assert_eq!(calls.load(Ordering::SeqCst), 1);
+  assert_eq!(watch.status().await, ConfigStatus::Current);
+}
+
+#[tokio::test]
 async fn retries_conflicts_but_keeps_rejected_edits_out_of_the_active_generation() {
   let (_dir, path, mut watch) = fixture();
   let (reload, calls) = reloader(|attempt| match attempt {
