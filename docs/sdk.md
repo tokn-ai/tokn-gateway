@@ -45,6 +45,11 @@ explicit `[profiles.default]`. Use `.profile("name")` for another default;
 `RequestOptions.profile` overrides it for an individual request. Unknown
 profiles fail explicitly, including a missing `default` profile at build time.
 
+The SDK follows the gateway's [provider defaults](../README.md#gateway-configuration).
+Codex and GitHub Copilot accounts default to switch mode. To include one in
+managed routing, name its provider ID in the route's `providers` list or use
+a fixed provider.
+
 The SDK accepts gateway v2 documents too, but only builds their request runtime.
 It does not start listeners, persistence, or proxy certificate management.
 Managed routes and fixed-provider relays are available; original-destination
@@ -159,11 +164,11 @@ Unsupported explicit controls fail clearly after routing rather than being
 silently dropped or reinterpreted. Raw endpoint clients remain the escape
 hatch for an exact provider wire shape.
 
-V2 relay profiles preserve the generated native payload,
-except detected compaction requests sent to Codex always use
-`service_tier: "priority"`, overriding any incoming tier. Their outgoing
+Switch profiles preserve the generated native payload, including the service
+tier. Client-credential relays give detected Codex compaction requests
+`service_tier: "priority"`. Their outgoing
 `x-codex-routing-hint` also uses the outgoing model and `tier=priority`,
-preserving unrelated routing directives. These profiles
+preserving unrelated routing directives. Both types of relay
 reject typed `top_k` and reasoning controls that would
 require post-route lowering. Use a managed route for
 the provider-neutral control API.

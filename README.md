@@ -59,10 +59,7 @@ the local API. Skip initialization if you already have a v2 file.
 # Create config.toml without adding credentials.
 tokn-gateway config init --yes
 
-# GitHub Copilot device-flow login.
-tokn-gateway account login --provider github-copilot
-
-# Or import a static API key from the environment.
+# Import an OpenAI API key for the default managed route.
 OPENAI_API_KEY=sk-... tokn-gateway account import --provider openai --from env --id openai
 
 # Start the local API server.
@@ -537,6 +534,17 @@ are `provider`, `providers`, `model`, `operation`, `wire_identity`, `retry`,
 cooldown, TTL, and expired-session retention belong under
 `[defaults.account_pool]`; provider restrictions use `defaults.providers`.
 
+By default, Codex and GitHub Copilot accounts are available only to **switch**
+routes. Managed routes with `provider = { kind = "any" }` and an omitted
+`providers` list or `providers = ["*"]` exclude both drivers from discovery,
+selection, and retries. This also applies to custom provider names using
+those drivers. A model prefix or score cannot override the route policy.
+Passthrough continues to use the client's own credentials.
+
+To opt in to managed routing, name the provider in the route's `providers`
+list or use a fixed provider. For example, `providers = ["openai", "codex"]`
+under `[defaults]` limits that route to those two providers.
+
 Keep listener settings, proxy bindings, CONNECT rules, and authentication in
 the primary file. Use the authored keys with `config set`, for example
 `defaults.account_pool.session_ttl_secs` or `defaults.retry.policy`.
@@ -623,6 +631,20 @@ routing headers, along with client cookies and account selectors. The client
 keeps control of its version, protocol headers, routing hints and request
 body, including the service tier on Codex compactions. Managed routes still
 apply provider-specific request and header transformations.
+
+For example, after `tokn-gateway account login --provider github-copilot`,
+add this switch profile to expose Copilot at `/copilot/v1` while keeping the
+default managed route separate.
+
+```toml
+[profiles.copilot]
+route = "copilot"
+
+[routes.copilot]
+kind = "relay"
+destination = { kind = "fixed_provider", provider = "github-copilot" }
+credentials = { kind = "account_pool" }
+```
 
 `[service.logging]` supports `level`, `format`, `target`, `dir`, `ansi` and
 `include_spans`. Logging defaults to compact stderr and daily files under the

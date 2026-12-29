@@ -22,48 +22,61 @@ pub const ZAI_PROVIDERS: &[&str] = &[ID_ZAI_CODING_PLAN, ID_ZAI, ID_ZHIPUAI_CODI
 pub struct OfficialProviderPreset {
   pub id: &'static str,
   pub driver: &'static str,
+  /// Whether accounts using this protocol participate in automatic managed
+  /// routing. Switch relays can always use an otherwise eligible account.
+  pub managed_by_default: bool,
 }
 
 pub const OFFICIAL_PROVIDER_PRESETS: &[OfficialProviderPreset] = &[
   OfficialProviderPreset {
     id: ID_CODEX,
     driver: ID_CODEX,
+    managed_by_default: false,
   },
   OfficialProviderPreset {
     id: ID_DEEPSEEK,
     driver: ID_DEEPSEEK,
+    managed_by_default: true,
   },
   OfficialProviderPreset {
     id: ID_GITHUB_COPILOT,
     driver: ID_GITHUB_COPILOT,
+    managed_by_default: false,
   },
   OfficialProviderPreset {
     id: ID_LLAMA_CPP,
     driver: ID_LLAMA_CPP,
+    managed_by_default: true,
   },
   OfficialProviderPreset {
     id: ID_OPENAI,
     driver: ID_OPENAI,
+    managed_by_default: true,
   },
   OfficialProviderPreset {
     id: ID_OPENCODE_GO,
     driver: ID_OPENCODE_GO,
+    managed_by_default: true,
   },
   OfficialProviderPreset {
     id: ID_ZAI,
     driver: ID_ZAI,
+    managed_by_default: true,
   },
   OfficialProviderPreset {
     id: ID_ZAI_CODING_PLAN,
     driver: ID_ZAI,
+    managed_by_default: true,
   },
   OfficialProviderPreset {
     id: ID_ZHIPUAI,
     driver: ID_ZAI,
+    managed_by_default: true,
   },
   OfficialProviderPreset {
     id: ID_ZHIPUAI_CODING_PLAN,
     driver: ID_ZAI,
+    managed_by_default: true,
   },
 ];
 

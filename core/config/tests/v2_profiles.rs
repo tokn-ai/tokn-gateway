@@ -156,6 +156,69 @@ fn validates_route_provider_filters() {
 }
 
 #[test]
+fn managed_routes_require_named_opt_in_for_codex_and_copilot_drivers() {
+  let config = r#"
+schema_version = 2
+[defaults]
+[listeners.api]
+kind = "llm_api"
+bind = "127.0.0.1:4141"
+client_auth = "none"
+[providers.work]
+driver = "codex"
+[providers.enterprise]
+driver = "github-copilot"
+[providers.other]
+driver = "openai"
+[routes.wildcard]
+kind = "managed"
+providers = ["*"]
+provider = { kind = "any" }
+model = { kind = "qualified", namespace = "provider" }
+operation = "preserve"
+[routes.named]
+kind = "managed"
+providers = ["codex", "enterprise"]
+provider = { kind = "any" }
+model = { kind = "capability" }
+operation = "preserve"
+[routes.fixed]
+kind = "managed"
+provider = { kind = "fixed", provider = "github-copilot" }
+model = { kind = "capability" }
+operation = "preserve"
+[routes.switch]
+kind = "relay"
+destination = { kind = "original" }
+credentials = { kind = "account_pool" }
+[routes.client]
+kind = "relay"
+destination = { kind = "fixed_provider", provider = "codex" }
+credentials = { kind = "client" }
+"#;
+  let parsed = v2::parse(config, Path::new("profiles.toml")).unwrap();
+  let routes = parsed.routes();
+  for id in ["codex", "github-copilot", "work", "enterprise"] {
+    let provider = ProviderId::new(id).unwrap();
+    assert!(!routes["default"].allows_provider(&provider), "{id}");
+    assert!(!routes["wildcard"].allows_provider(&provider), "{id}");
+    assert!(routes["switch"].allows_provider(&provider), "{id}");
+    assert_eq!(
+      routes["named"].allows_provider(&provider),
+      matches!(id, "codex" | "enterprise")
+    );
+  }
+  for id in ["openai", "other", "deepseek"] {
+    let provider = ProviderId::new(id).unwrap();
+    assert!(routes["default"].allows_provider(&provider));
+    assert!(routes["wildcard"].allows_provider(&provider));
+    assert!(!routes["named"].allows_provider(&provider));
+  }
+  assert!(routes["fixed"].allows_provider(&ProviderId::new("github-copilot").unwrap()));
+  assert!(routes["client"].allows_provider(&ProviderId::new("codex").unwrap()));
+}
+
+#[test]
 fn fixed_client_relays_mount_by_default_but_original_relays_remain_proxy_only() {
   let mut raw = raw();
   raw.profiles.remove("work");
