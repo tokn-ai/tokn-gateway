@@ -29,6 +29,7 @@ fn start_command(home: &Path, config: &Path, command: &[&str], log: &str) -> Chi
     .args(command)
     // Only the child gets an isolated home; never read or mutate user auth.
     .env("HOME", home)
+    .env_remove("TOKN_ROUTER_HOME")
     .env_remove("RUST_LOG")
     .env_remove("HTTP_PROXY")
     .env_remove("HTTPS_PROXY")
@@ -53,6 +54,7 @@ async fn runtime_report(home: &Path, path: &Path) -> serde_json::Value {
     WAIT,
     Command::new(env!("CARGO_BIN_EXE_tokn-gateway"))
       .env("HOME", home)
+      .env_remove("TOKN_ROUTER_HOME")
       .arg("--config")
       .arg(path)
       .arg("runtime-status")
@@ -151,6 +153,132 @@ async fn gateway_maintains_history_across_worker_lifetimes_and_viewer_reads_it_o
     assert_eq!(page.requests[0].request_id, id);
     assert!(!dir.join(format!("{day}.db")).exists());
   }
+}
+
+#[tokio::test]
+async fn shared_frontend_applies_account_switch_and_config_edits_without_a_reload_command() {
+  let home = tempfile::tempdir().unwrap();
+  let path = home.path().join("custom.toml");
+  let address = free_address();
+  let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let original = format!(
+    r#"schema_version = 2
+[listeners.api]
+kind = "llm_api"
+bind = "{address}"
+client_auth = "none"
+[profiles.gateway]
+route = "relay"
+binding = {{ endpoints = ["responses"] }}
+[routes.relay]
+kind = "relay"
+destination = {{ kind = "fixed_provider", provider = "codex" }}
+credentials = {{ kind = "account_pool" }}
+[providers.codex]
+base_url = "http://{}/backend-api/codex"
+[service.models]
+enabled = false
+[service.persistence]
+enabled = false
+"#,
+    upstream.local_addr().unwrap()
+  );
+  fs::write(&path, &original).unwrap();
+  let root = home.path().join(".tokn/router");
+  fs::create_dir_all(&root).unwrap();
+  let account = |id: &str, tier: &str| {
+    format!(
+      r#"version: 1
+accounts:
+  - id: {id}
+    provider: codex
+    tier: {tier}
+    access_token: test-{id}
+    provider_account_id: {id}
+    access_token_expires_at: 4102444800
+"#
+    )
+  };
+  fs::write(root.join("auth.yaml"), account("first", "active")).unwrap();
+  let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+  let upstream_task = tokio::spawn(async move {
+    let app = axum::Router::new().fallback(move |headers: axum::http::HeaderMap| {
+      tx.send(headers["authorization"].to_str().unwrap().to_owned()).unwrap();
+      async { axum::Json(serde_json::json!({"id":"resp-test","output":[]})) }
+    });
+    axum::serve(upstream, app).await.unwrap();
+  });
+  let mut frontend = frontend(home.path(), &path);
+  ready_frontend(&mut frontend, address, home.path()).await;
+  let mut worker = start(home.path(), &path);
+  ready(&mut worker, address, home.path()).await;
+  let initial = workers(address).await;
+  let client = reqwest::Client::builder().no_proxy().timeout(WAIT).build().unwrap();
+  let request = |profile: &str| {
+    client
+      .post(format!("http://{address}/{profile}/v1/responses"))
+      .header("user-agent", "codex_exec/0.180.0")
+      .json(&serde_json::json!({"model":"gpt-test","input":"test","stream":false}))
+      .send()
+  };
+  assert_eq!(request("gateway").await.unwrap().status(), 200);
+  assert_eq!(rx.try_recv().unwrap(), "Bearer test-first");
+  let mut generation = initial["generation"].as_u64().unwrap();
+  let wait_for_edit = |previous| async move {
+    tokio::time::timeout(WAIT, async {
+      loop {
+        let value = workers(address).await["generation"].as_u64().unwrap();
+        if value > previous {
+          return value;
+        }
+        tokio::time::sleep(Duration::from_millis(40)).await;
+      }
+    })
+    .await
+    .expect("automatic reload")
+  };
+  fs::create_dir(root.join("auth.d")).unwrap();
+  let shard = root.join("auth.d/work.yaml");
+  fs::write(&shard, account("second", "fallback")).unwrap();
+  generation = wait_for_edit(generation).await;
+  let mut switch = start_command(
+    home.path(),
+    &path,
+    &["account", "switch", "--only", "second"],
+    "switch.log",
+  );
+  assert!(tokio::time::timeout(WAIT, switch.wait())
+    .await
+    .unwrap()
+    .unwrap()
+    .success());
+  generation = wait_for_edit(generation).await;
+  assert_eq!(request("gateway").await.unwrap().status(), 200);
+  assert_eq!(rx.try_recv().unwrap(), "Bearer test-second");
+
+  let replacement = home.path().join("new.toml");
+  fs::write(
+    &replacement,
+    original.replace("[profiles.gateway]", "[profiles.updated]"),
+  )
+  .unwrap();
+  fs::rename(replacement, &path).unwrap();
+  generation = wait_for_edit(generation).await;
+  assert_eq!(request("updated").await.unwrap().status(), 200);
+  assert_eq!(rx.try_recv().unwrap(), "Bearer test-second");
+  fs::remove_file(shard).unwrap();
+  wait_for_edit(generation).await;
+  assert_eq!(request("updated").await.unwrap().status(), 200);
+  assert_eq!(rx.try_recv().unwrap(), "Bearer test-first");
+  assert_eq!(workers(address).await["main_worker_id"], initial["main_worker_id"]);
+  signal(&frontend, "-TERM");
+  assert!(tokio::time::timeout(WAIT, frontend.wait())
+    .await
+    .unwrap()
+    .unwrap()
+    .success());
+  assert_clean_exit(&mut worker, home.path()).await;
+  upstream_task.abort();
 }
 
 #[tokio::test]

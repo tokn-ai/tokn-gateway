@@ -62,6 +62,9 @@ pub enum Cmd {
   /// Show the Copilot identity headers that will be sent upstream
   Headers(headers::HeadersArgs),
   /// Serve the configured API and proxy listeners
+  ///
+  /// The gateway automatically reloads compatible edits to the selected
+  /// configuration file, auth.yaml, and auth.d/*.yaml.
   Serve(serve::ServeArgs),
   /// Reload the running gateway configuration
   #[cfg(unix)]

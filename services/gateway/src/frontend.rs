@@ -1,5 +1,6 @@
 //! Long-lived frontend coordinator for public listeners, worker control and live configuration.
 use crate::control::{control_socket_path, ControlHost};
+use crate::reload::{ConfigWatch, Reloads};
 use crate::runtime::{listener_bind, load_access_store, BindOptions};
 use crate::supervision::{FrontendOwner, ParentLease};
 use anyhow::{Context, Result};
@@ -43,7 +44,7 @@ pub struct Gateway {
   lease: Option<ParentLease>,
   persistence: PersistencePlan,
   events: Arc<EventBus>,
-  reloader: AdminReloader,
+  reloads: Arc<Reloads>,
 }
 
 impl Gateway {
@@ -52,6 +53,7 @@ impl Gateway {
     directory: &Path,
     compiled: CompiledConfig,
     bind: BindOptions,
+    watch: ConfigWatch,
     candidate: impl Fn() -> Result<(CompiledConfig, String), ReloadError> + Send + Sync + 'static,
   ) -> Result<Self> {
     let (plan, service) = compiled.into_parts();
@@ -99,9 +101,10 @@ impl Gateway {
         pool.reload(&handle, plan, &service, &revision).await
       }
     });
+    let reloads = Reloads::new(reloader, Some(watch));
     let frontend = frontend
       .with_routing_control(pool.clone())
-      .with_admin_reloader(reloader.clone());
+      .with_admin_reloader(reloads.manual());
     let frontend = frontend.bind().await?;
     let listener = UnixListener::bind(&path).with_context(|| {
       format!(
@@ -125,7 +128,7 @@ impl Gateway {
       lease,
       persistence,
       events,
-      reloader,
+      reloads,
     })
   }
 
@@ -161,7 +164,7 @@ impl Gateway {
       self.owner.clone(),
       default_rollout,
       maintenance_requests_dir,
-      self.reloader,
+      self.reloads.manual(),
     )?;
     let control = host.serve(self.listener, worker_shutdown);
     let events = self.events;
@@ -183,7 +186,7 @@ impl Gateway {
     tokio::select! {
       result = &mut public => { let _ = stop_workers.send(true); result.and(control.await) }
       result = &mut control => { let _ = stop_public.send(true); result.and(public.await) }
-      result = stopping => {
+      result = self.reloads.until(stopping) => {
         // An admitted upload may still need its first worker assignment while
         // public listeners drain. Keep registered workers available until then.
         let _ = stop_public.send(true);

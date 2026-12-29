@@ -88,8 +88,7 @@ fn scripted_switch_and_offline_views_share_the_same_tiers() {
   let home = fixture();
   let output = account(home.path(), &["switch", "--only", "work"]);
   assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-  #[cfg(unix)]
-  assert!(String::from_utf8_lossy(&output.stderr).contains("tokn-gateway reload"));
+  assert!(!String::from_utf8_lossy(&output.stderr).contains("reload"));
 
   let status = account(home.path(), &["status", "--provider", "codex", "--no-quota"]);
   assert!(status.status.success());

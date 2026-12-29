@@ -47,5 +47,7 @@ uuid = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dev-dependencies]
 rusqlite = { workspace = true }
-tempfile = "3"
 tokn-headers = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+tempfile = "3"

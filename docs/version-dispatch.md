@@ -70,8 +70,15 @@ Previous workers disconnect during shutdown. Reattach any independently
 configured workers after restarting. The listeners are briefly unavailable
 between the two frontend processes.
 
-To apply routing and frontend policy edits on Unix, run
-`tokn-gateway reload` with the same `--config` path used to start the frontend.
+The frontend watches its selected configuration file, `auth.yaml`, and
+`auth.d/*.yaml`. It coordinates a reload after changes settle. Workers
+prepare new generations only at the frontend's request. If a rollout or
+worker transition prevents an automatic reload, the frontend retries.
+Invalid edits and changes that require a restart leave the active generation
+in place. Saving corrected files triggers a new check.
+
+For immediate confirmation on Unix, run `tokn-gateway reload` with the same
+`--config` path used to start the frontend.
 The command uses the local control socket and works for proxy-only gateways.
 A loopback API listener also accepts `POST /admin/config/reload` with
 `x-tokn-admin: reload`. Once the worker has prepared the same configuration,

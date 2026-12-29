@@ -1,39 +1,20 @@
-use super::{set_state, state_label, state_sort_key, Account, AccountState, SwitchArgs, SwitchChange};
+use super::{set_state, state_label, state_sort_key, Account, AccountState, SwitchChange};
 use anyhow::{bail, Result};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use std::collections::BTreeMap;
 use std::io::{self, IsTerminal};
-use std::path::Path;
 use terminal::Menu;
 
 mod terminal;
 #[cfg(test)]
 mod tests;
 
-pub(super) async fn choose(
-  accounts: &mut [Account],
-  args: &mut SwitchArgs,
-  _config: &Path,
-) -> Result<Option<Vec<SwitchChange>>> {
+pub(super) fn choose(accounts: &mut [Account], provider: Option<&str>) -> Result<Option<Vec<SwitchChange>>> {
   if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
     bail!("account selection needs a terminal. Use --only <ID>, --all --provider <ID>, or repeated --account <ID>");
   }
-  let mut picker = Picker::new(accounts, args.provider.as_deref())?;
-  #[cfg(unix)]
-  if !args.reload {
-    match tokn_gateway::control::runtime_status(_config).await {
-      Ok(status) => picker.ask_reload = status.is_some(),
-      Err(err) => eprintln!("Could not check for a running gateway ({err})."),
-    }
-  }
-  let Some(_reload) = terminal::run(&mut picker)? else {
-    return Ok(None);
-  };
-  #[cfg(unix)]
-  {
-    args.reload |= _reload;
-  }
-  Ok(Some(picker.apply(accounts)))
+  let mut picker = Picker::new(accounts, provider)?;
+  Ok(terminal::run(&mut picker)?.then(|| picker.apply(accounts)))
 }
 
 // Keep the original store index through sorting and filtering. Never copy credentials into the menu.
@@ -112,14 +93,13 @@ enum Screen {
   Providers,
   Accounts,
   Advanced { row: usize, cursor: usize },
-  Reload(bool),
 }
 
 #[derive(Debug, PartialEq, Eq)]
 enum Step {
   Continue,
   Cancel,
-  Save { reload: bool },
+  Save,
 }
 
 struct Picker {
@@ -128,7 +108,6 @@ struct Picker {
   screen: Screen,
   filter: String,
   cursor: usize,
-  ask_reload: bool,
 }
 
 impl Picker {
@@ -177,7 +156,6 @@ impl Picker {
       screen,
       filter: String::new(),
       cursor: 0,
-      ask_reload: false,
     })
   }
 
@@ -249,17 +227,6 @@ impl Picker {
         self.screen = Screen::Accounts;
         Step::Continue
       }
-      Screen::Reload(reload) => {
-        match key.code {
-          Esc => self.screen = Screen::Accounts,
-          Up | Down | Left | Right | Char(' ') => self.screen = Screen::Reload(!reload),
-          Char('y' | 'Y') => self.screen = Screen::Reload(true),
-          Char('n' | 'N') => self.screen = Screen::Reload(false),
-          Enter => return Step::Save { reload },
-          _ => {}
-        }
-        Step::Continue
-      }
       Screen::Accounts | Screen::Providers => self.list_key(key.code),
     }
   }
@@ -292,12 +259,7 @@ impl Picker {
           self.cursor = 0;
         }
       }
-      Enter if selected.is_some() => {
-        if !self.ask_reload {
-          return Step::Save { reload: false };
-        }
-        self.screen = Screen::Reload(self.current().changed());
-      }
+      Enter if selected.is_some() => return Step::Save,
       Tab | BackTab if self.screen == Screen::Accounts => {
         if let Some(row) = selected {
           self.screen = Screen::Advanced { row, cursor: 0 };
@@ -337,22 +299,6 @@ impl Picker {
           cursor,
           help: "↑/↓ Move · Enter Select · Tab Back",
         };
-      }
-      Screen::Reload(reload) => {
-        return Menu {
-          title: if provider.changed() {
-            "Reload the gateway after saving?"
-          } else {
-            "Selection already saved. Reload the gateway?"
-          }
-          .into(),
-          items: vec![
-            "Yes, reload all pending configuration edits".into(),
-            "No, keep the gateway running as is".into(),
-          ],
-          cursor: usize::from(!reload),
-          help: "↑/↓ or Y/N Choose · Enter Confirm",
-        }
       }
       Screen::Providers => Menu {
         title: "Provider".into(),

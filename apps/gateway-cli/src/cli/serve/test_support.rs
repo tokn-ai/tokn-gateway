@@ -14,7 +14,7 @@ pub(super) async fn serve_fixture(
   assert!(!compiled.service().persistence().enabled());
   runtime::serve(
     RuntimeConfig { compiled, accounts },
-    runtime_mode(args, None)?,
+    runtime_mode(args, None, source.as_ref())?,
     move |request| {
       source
         .as_ref()

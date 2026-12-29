@@ -393,15 +393,14 @@ from rotation. **Enable as fallback** brings it back without making it active.
 Changes apply across profiles that use this provider. Passthrough continues
 to use client credentials.
 
-On Unix, the picker offers to reload a running gateway. Reloading also applies
-pending configuration edits. If you save without reloading, run
-`tokn-gateway reload` later with the same configuration. On other platforms,
-restart the gateway to apply the change.
+Enter saves the selection and closes the picker. A running gateway watches
+the credential files and normally applies the change within about a second.
+Requests already in progress keep their original selection.
 
 For scripts, select accounts explicitly. Disabled accounts stay disabled unless
-you name them or pass `--include-disabled`. On Unix, append `--reload` to apply
-the selection to a running gateway. A failed reload leaves the saved selection
-in place and returns a nonzero exit code.
+you name them or pass `--include-disabled`. On Unix, append `--reload` if the
+script needs to wait for an immediate reload to be confirmed. A failed
+reload leaves the saved selection in place and returns a nonzero exit code.
 
 ```sh
 tokn-gateway account switch --only personal
@@ -727,11 +726,19 @@ Session affinity defaults to 18,000 seconds. Set `session_ttl_secs` in the
 account pool to change it. `session_expired_retention_secs` controls how long
 to keep expired entries. Set both values to zero to disable affinity.
 
-Each loopback-bound `llm_api` listener exposes `POST /admin/config/reload`
-when you run `tokn-gateway serve` or start the frontend and worker separately on Unix.
-Reload reads the selected file, `auth.yaml`, and `auth.d`. Ordinary client
-keys do not authorize gateway administration. Every reload requires the explicit `x-tokn-admin: reload`
-header to prevent ambient browser requests from triggering it.
+The gateway watches the selected configuration file, `auth.yaml`, and
+`auth.d/*.yaml`, including new and removed files. It checks every 500 ms
+and waits for two matching snapshots before reloading. Rewriting a file with
+identical contents leaves the current generation in place. A rejected edit
+keeps the previous generation active. Correct the files to trigger another
+attempt. The gateway validates pending configuration and credential changes
+together, so a restart-only edit also holds up an account switch.
+
+To request an immediate reload, use `tokn-gateway reload` on Unix or
+`POST /admin/config/reload` on a loopback-bound `llm_api` listener.
+Ordinary client keys do not authorize gateway administration. HTTP reload
+requests require the explicit `x-tokn-admin: reload` header to prevent ambient
+browser requests from triggering them.
 
 ```sh
 curl -X POST http://127.0.0.1:4141/admin/config/reload \
@@ -750,8 +757,9 @@ returns `503` and identifies the generation it published. Check worker status
 before retrying.
 
 In split mode, the frontend needs one current worker that supports reload
-and reads the same configuration and credentials. During an A/B rollout, finish
-the rollout and let previous workers drain before applying the edit.
+and reads the same configuration and credentials. Automatic reload retries
+while waiting for the worker to connect or for an A/B rollout to finish
+and previous workers to drain.
 
 Listener ids, kinds, bind addresses, client authentication, and proxy TLS/CA
 settings require a restart. Service-level outbound transport, request limits,
@@ -832,7 +840,7 @@ tokn-agent models --profile work
 `agent link` writes the desired binding to `agent.yaml` and generates native
 v2 profiles and routes in the selected `config.toml`. An explicit `work.toml`
 uses `work.agent.yaml`. Only agent commands read this sidecar.
-The gateway uses the resulting v2 profiles on the next reload or restart.
+The running gateway automatically picks up the resulting v2 profiles.
 
 Use a single fixed loopback `llm_api` listener with `client_auth = "none"`.
 The generated clients use a placeholder key and cannot authenticate to

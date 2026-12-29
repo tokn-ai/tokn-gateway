@@ -15,6 +15,10 @@ pub mod supervision;
 #[cfg(feature = "runtime")]
 pub mod events;
 #[cfg(feature = "runtime")]
+mod reload;
+#[cfg(feature = "runtime")]
+pub use reload::ConfigWatch;
+#[cfg(feature = "runtime")]
 pub mod runtime;
 #[cfg(feature = "runtime")]
 mod shutdown;

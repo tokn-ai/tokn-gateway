@@ -1,0 +1,117 @@
+use super::*;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use tokn_router::v2::ReloadReport;
+
+fn fixture() -> (tempfile::TempDir, PathBuf, ConfigWatch) {
+  let dir = tempfile::tempdir().unwrap();
+  let path = dir.path().join("config.toml");
+  fs::write(&path, "initial").unwrap();
+  let config = path.clone();
+  let watch = ConfigWatch::new(move || Ok(vec![config.clone()])).unwrap();
+  (dir, path, watch)
+}
+
+fn reloader(
+  outcome: impl Fn(usize) -> Result<(), ReloadError> + Send + Sync + 'static,
+) -> (AdminReloader, Arc<AtomicUsize>) {
+  let count = Arc::new(AtomicUsize::new(0));
+  let calls = count.clone();
+  let reload = AdminReloader::new(move || {
+    let attempt = calls.fetch_add(1, Ordering::SeqCst) + 1;
+    let result = outcome(attempt);
+    async move {
+      result?;
+      Ok(ReloadReport {
+        status: "reloaded",
+        generation: attempt as u64 + 1,
+        accounts: 0,
+      })
+    }
+  });
+  (reload, count)
+}
+
+#[tokio::test]
+async fn coalesces_writes_and_ignores_identical_replacements() {
+  let (_dir, path, mut watch) = fixture();
+  let (reload, calls) = reloader(|_| Ok(()));
+  fs::write(&path, "temporary").unwrap();
+  watch.poll(&reload).await;
+  fs::write(&path, "final").unwrap();
+  watch.poll(&reload).await;
+  assert_eq!(calls.load(Ordering::SeqCst), 0);
+  watch.poll(&reload).await;
+  assert_eq!(calls.load(Ordering::SeqCst), 1);
+  fs::write(&path, "final").unwrap();
+  watch.poll(&reload).await;
+  watch.poll(&reload).await;
+  assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn retries_conflicts_but_keeps_rejected_edits_out_of_the_active_generation() {
+  let (_dir, path, mut watch) = fixture();
+  let (reload, calls) = reloader(|attempt| match attempt {
+    1 => Err(ReloadError::Invalid("invalid".into())),
+    2 => Err(ReloadError::RestartRequired("listener".into())),
+    3 => Err(ReloadError::Conflict("no worker yet".into())),
+    _ => Ok(()),
+  });
+  for (contents, expected) in [("invalid document", 1), ("restart", 2), ("initial", 2)] {
+    fs::write(&path, contents).unwrap();
+    for _ in 0..4 {
+      watch.poll(&reload).await;
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), expected);
+  }
+  fs::write(&path, "ready").unwrap();
+  assert_eq!(watch.poll(&reload).await, POLL);
+  assert_eq!(watch.poll(&reload).await, RETRY);
+  assert_eq!(watch.poll(&reload).await, POLL);
+  watch.poll(&reload).await;
+  assert_eq!(calls.load(Ordering::SeqCst), 4);
+}
+
+#[tokio::test]
+async fn explicit_reload_consumes_a_pending_edit_but_not_a_later_one() {
+  let (_dir, path, watch) = fixture();
+  let (reload, calls) = reloader(|_| Ok(()));
+  let reloads = Reloads::new(reload, Some(watch));
+  fs::write(&path, "edit").unwrap();
+  reloads.watch.lock().await.as_mut().unwrap().poll(&reloads.reload).await;
+  reloads.manual().reload().await.unwrap();
+  let mut guard = reloads.watch.lock().await;
+  let watch = guard.as_mut().unwrap();
+  watch.poll(&reloads.reload).await;
+  watch.poll(&reloads.reload).await;
+  assert_eq!(calls.load(Ordering::SeqCst), 1);
+  fs::write(&path, "next edit").unwrap();
+  watch.poll(&reloads.reload).await;
+  watch.poll(&reloads.reload).await;
+  assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn an_unconfirmed_publication_is_not_replayed_and_racing_edits_are_seen() {
+  let (_dir, path, mut watch) = fixture();
+  fs::write(&path, "first edit").unwrap();
+  let concurrent = path.clone();
+  let (reload, calls) = reloader(move |attempt| {
+    if attempt == 1 {
+      return Err(ReloadError::ActivationUnconfirmed { generation: 2 });
+    }
+    if attempt == 2 {
+      fs::write(&concurrent, "newer edit while reloading").unwrap();
+    }
+    Ok(())
+  });
+  for _ in 0..4 {
+    watch.poll(&reload).await;
+  }
+  assert_eq!(calls.load(Ordering::SeqCst), 1);
+  fs::write(&path, "second edit").unwrap();
+  for _ in 0..4 {
+    watch.poll(&reload).await;
+  }
+  assert_eq!(calls.load(Ordering::SeqCst), 3);
+}

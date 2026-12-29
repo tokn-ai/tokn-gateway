@@ -76,7 +76,7 @@ impl Drop for Terminal {
   }
 }
 
-pub(super) fn run(picker: &mut Picker) -> io::Result<Option<bool>> {
+pub(super) fn run(picker: &mut Picker) -> io::Result<bool> {
   terminal::enable_raw_mode()?;
   let _guard = Terminal;
   let mut out = BufWriter::new(io::stdout().lock());
@@ -87,8 +87,8 @@ pub(super) fn run(picker: &mut Picker) -> io::Result<Option<bool>> {
     if let Event::Key(key) = event::read()? {
       match picker.key(key) {
         Step::Continue => {}
-        Step::Cancel => return Ok(None),
-        Step::Save { reload } => return Ok(Some(reload)),
+        Step::Cancel => return Ok(false),
+        Step::Save => return Ok(true),
       }
     }
   }

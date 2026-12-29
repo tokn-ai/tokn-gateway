@@ -36,7 +36,8 @@ pub enum AccountCmd {
   /// Run without a selection flag to open an inline checklist for one provider.
   /// Space toggles active and fallback. Tab opens advanced actions, including
   /// Only and Disable. Enter saves, Esc goes back, and Ctrl+C exits without saving.
-  /// Activation is shared across profiles. Passthrough uses client credentials.
+  /// A running gateway picks up saved changes automatically. Activation is shared
+  /// across profiles. Passthrough uses client credentials.
   #[command(after_help = "Examples
   tokn-gateway account switch
   tokn-gateway account switch --provider codex
@@ -120,7 +121,7 @@ pub struct SwitchArgs {
   #[arg(long)]
   pub include_disabled: bool,
 
-  /// Reload the running gateway with the saved selection and configuration.
+  /// Request an immediate reload and wait for confirmation. The gateway also watches for saved changes.
   #[cfg(unix)]
   #[arg(long)]
   pub reload: bool,
@@ -696,9 +697,9 @@ struct SwitchChange {
   new: AccountState,
 }
 
-async fn switch(store: &mut AuthStore, mut args: SwitchArgs, _config: &std::path::Path) -> Result<()> {
+async fn switch(store: &mut AuthStore, args: SwitchArgs, _config: &std::path::Path) -> Result<()> {
   let changes = if args.only.is_none() && !args.all && args.account_multi.is_empty() {
-    let Some(changes) = picker::choose(&mut store.accounts, &mut args, _config).await? else {
+    let Some(changes) = picker::choose(&mut store.accounts, args.provider.as_deref())? else {
       eprintln!("Cancelled. No changes saved.");
       return Ok(());
     };
@@ -727,12 +728,6 @@ async fn switch(store: &mut AuthStore, mut args: SwitchArgs, _config: &std::path
     return crate::cli::lifecycle::reload(Some(_config))
       .await
       .context("Account selection is saved on disk, but gateway reload was not confirmed");
-  } else if !changes.is_empty() {
-    eprintln!("Saved. Run `tokn-gateway reload` with the same configuration to update a running gateway.");
-  }
-  #[cfg(not(unix))]
-  if !changes.is_empty() {
-    eprintln!("Saved. Restart a running gateway to apply the new selection.");
   }
   Ok(())
 }

@@ -137,6 +137,14 @@ pub struct AuthStore {
 }
 
 impl AuthStore {
+  /// List the root (even when absent) and currently discoverable credential
+  /// fragments without opening or decoding any credentials.
+  pub fn discover_source_paths(root: &Path) -> Result<Vec<PathBuf>> {
+    let mut paths = vec![root.to_path_buf()];
+    paths.extend(discover_shards(root)?.into_iter().map(|(_, path)| path));
+    Ok(paths)
+  }
+
   /// Load the root `auth.yaml` and sorted `auth.d/*.yaml` fragments.
   ///
   /// `auth_path` overrides the default router auth path. `config_path` is

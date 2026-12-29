@@ -41,7 +41,7 @@ fn checkboxes_show_every_tier_and_preserve_order_while_editing() {
     ]
   );
   assert_eq!(accounts[2].state(), AccountState::Disabled);
-  assert_eq!(picker.key(Enter.into()), Step::Save { reload: false });
+  assert_eq!(picker.key(Enter.into()), Step::Save);
   assert_eq!(picker.apply(&mut accounts).len(), 3);
   assert_eq!(accounts[0].state(), AccountState::Active);
   assert_eq!(accounts[1].state(), AccountState::Active);
@@ -86,7 +86,6 @@ fn disable_and_enable_are_explicit_and_all_leaves_disabled_rows_alone() {
 fn escape_goes_back_and_only_ctrl_c_cancels_from_every_screen() {
   let accounts = accounts();
   let mut picker = Picker::new(&accounts, Some("work")).unwrap();
-  picker.ask_reload = true;
   let cancel = KeyEvent::new(Char('c'), KeyModifiers::CONTROL);
   press(&mut picker, &[Down, Char(' '), Tab]);
   assert_eq!(picker.key(cancel), Step::Cancel);
@@ -94,15 +93,12 @@ fn escape_goes_back_and_only_ctrl_c_cancels_from_every_screen() {
   assert_eq!(picker.screen, Screen::Accounts);
   assert_eq!(picker.cursor, 1);
   assert_eq!(picker.key(cancel), Step::Cancel);
-  press(&mut picker, &[Enter]);
-  assert_eq!(picker.screen, Screen::Reload(true));
-  assert_eq!(picker.key(cancel), Step::Cancel);
-  press(&mut picker, &[Esc, Esc, Esc]);
+  press(&mut picker, &[Esc, Esc]);
   assert_eq!(picker.screen, Screen::Providers);
   assert_eq!(picker.menu().items, ["work · unsaved"]);
   assert_eq!(picker.key(cancel), Step::Cancel);
-  press(&mut picker, &[Enter, Enter, Char('n')]);
-  assert_eq!(picker.key(Enter.into()), Step::Save { reload: false });
+  press(&mut picker, &[Enter]);
+  assert_eq!(picker.key(Enter.into()), Step::Save);
   assert_eq!(picker.current().rows[1].state, AccountState::Active);
   assert_eq!(accounts[0].state(), AccountState::Fallback);
 }
@@ -111,16 +107,12 @@ fn escape_goes_back_and_only_ctrl_c_cancels_from_every_screen() {
 fn no_search_match_cannot_toggle_or_save_and_key_release_is_ignored() {
   let mut accounts = accounts();
   let mut picker = Picker::new(&accounts, Some("work")).unwrap();
-  picker.ask_reload = true;
   press(&mut picker, &[Char('z'), Up, Down, Tab, Char(' '), Enter]);
   assert!(picker.menu().items.is_empty());
   press(&mut picker, &[Esc]);
   let release = KeyEvent::new_with_kind(Char(' '), KeyModifiers::NONE, KeyEventKind::Release);
   assert_eq!(picker.key(release), Step::Continue);
-  press(&mut picker, &[Enter]);
-  assert_eq!(picker.screen, Screen::Reload(false));
-  press(&mut picker, &[Char('y')]);
-  assert_eq!(picker.key(Enter.into()), Step::Save { reload: true });
+  assert_eq!(picker.key(Enter.into()), Step::Save);
   assert!(picker.apply(&mut accounts).is_empty());
 }
 
@@ -129,7 +121,7 @@ fn only_the_confirmed_provider_is_saved() {
   let mut accounts = accounts();
   let mut picker = Picker::new(&accounts, None).unwrap();
   press(&mut picker, &[Enter, Char(' '), Esc, Down, Enter, End, Tab, Enter]);
-  assert_eq!(picker.key(Enter.into()), Step::Save { reload: false });
+  assert_eq!(picker.key(Enter.into()), Step::Save);
   assert_eq!(picker.apply(&mut accounts).len(), 2);
   assert_eq!(accounts[1].state(), AccountState::Active);
   assert_eq!(accounts[2].state(), AccountState::Active);
