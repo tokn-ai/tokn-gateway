@@ -365,31 +365,40 @@ tokn-gateway account remove personal
 
 ### Choose active accounts
 
-Run `tokn-gateway account switch` in a terminal to pick a provider and an
-account. For Codex, skip the provider prompt and check the saved tiers offline
-with these commands.
+Run `tokn-gateway account switch` in a terminal to edit accounts for one
+provider. For Codex, skip the provider prompt and check the saved tiers
+offline with these commands.
 
 ```sh
 tokn-gateway account switch --provider codex
 tokn-gateway account status --provider codex --no-quota
 ```
 
-Type to filter by account ID or label, use the arrow keys to move, and press
-Enter to select. Esc or Ctrl-C cancels without saving. You can activate one
-account or all enabled accounts. With three or more choices, **Choose multiple
-accounts** lets you toggle accounts with Space. Disabled accounts stay hidden
-unless you pass `--include-disabled`.
+Every account has a checkbox. Type to filter by ID or label and use ↑/↓ to move.
 
-The selected accounts become active across profiles that use this provider.
-Other enabled accounts for the provider remain available as fallback. Client
-credentials in passthrough mode are unaffected.
+| Key | Action |
+| --- | --- |
+| **Space** | Toggle `[x] active` and `[ ] fallback`. On a `[-] disabled` account, Space activates it. |
+| **Tab** | Open advanced actions for the highlighted account. Use ↑/↓ and Enter to choose an action. |
+| **Enter** | Save the provider's selection from the account list. |
+| **Esc** | Go back one level or clear the current filter. At the provider list, Esc keeps the picker open. |
+| **Ctrl+C** | Exit from any screen without saving. |
+
+**Only this account** makes every other enabled account for the provider a
+fallback, including accounts hidden by a filter. **Disable** removes the account
+from rotation. **Enable as fallback** brings it back without making it active.
+**Activate all enabled accounts** leaves disabled accounts alone.
+
+Changes apply across profiles that use this provider. Passthrough continues
+to use client credentials.
 
 On Unix, the picker offers to reload a running gateway. Reloading also applies
 pending configuration edits. If you save without reloading, run
 `tokn-gateway reload` later with the same configuration. On other platforms,
 restart the gateway to apply the change.
 
-For scripts, select accounts explicitly. On Unix, append `--reload` to apply
+For scripts, select accounts explicitly. Disabled accounts stay disabled unless
+you name them or pass `--include-disabled`. On Unix, append `--reload` to apply
 the selection to a running gateway. A failed reload leaves the saved selection
 in place and returns a nonzero exit code.
 
@@ -483,10 +492,10 @@ tokn-gateway account login [--provider PROVIDER] [--id ID] [--no-proxy]
 tokn-gateway account import --provider PROVIDER --from env|string|file|stdin|gh|copilot-plugin [--id ID]
 tokn-gateway account list [--provider ID] [--no-quota]
 tokn-gateway account status [ID] [--provider ID] [--no-quota]
-tokn-gateway account switch [--provider ID] [--include-disabled] [--reload]
-tokn-gateway account switch --only ID [--reload]
-tokn-gateway account switch --account ID [--account ID]... [--reload]
-tokn-gateway account switch --all --provider ID [--reload]
+tokn-gateway account switch [--provider ID] [--reload]
+tokn-gateway account switch --only ID [--include-disabled] [--reload]
+tokn-gateway account switch --account ID [--account ID]... [--include-disabled] [--reload]
+tokn-gateway account switch --all --provider ID [--include-disabled] [--reload]
 tokn-gateway headers [--account ID]
 tokn-gateway serve [--host HOST] [--port PORT] [--insecure-allow-remote] [--no-proxy]
 tokn-gateway proxy env [--shell sh|bash|zsh|fish|pwsh]

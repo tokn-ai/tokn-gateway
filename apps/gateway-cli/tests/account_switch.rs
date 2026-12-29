@@ -61,6 +61,29 @@ fn switch_without_a_terminal_or_with_mismatched_scope_preserves_credentials() {
 }
 
 #[test]
+fn scripted_switch_only_enables_disabled_accounts_when_requested() {
+  let home = fixture();
+  for (args, expected) in [
+    (&["switch", "--only", "retired"][..], "retired (codex) [active]"),
+    (&["switch", "--only", "personal"], "retired (codex) [fallback]"),
+  ] {
+    let output = account(home.path(), args);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let status = account(home.path(), &["status", "--provider", "codex", "--no-quota"]);
+    assert!(String::from_utf8_lossy(&status.stdout).contains(expected));
+  }
+
+  let home = fixture();
+  let output = account(
+    home.path(),
+    &["switch", "--all", "--provider", "codex", "--include-disabled"],
+  );
+  assert!(output.status.success());
+  let status = account(home.path(), &["status", "--provider", "codex", "--no-quota"]);
+  assert!(String::from_utf8_lossy(&status.stdout).contains("retired (codex) [active]"));
+}
+
+#[test]
 fn scripted_switch_and_offline_views_share_the_same_tiers() {
   let home = fixture();
   let output = account(home.path(), &["switch", "--only", "work"]);

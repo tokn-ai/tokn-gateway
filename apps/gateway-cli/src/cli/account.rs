@@ -33,9 +33,10 @@ pub enum AccountCmd {
   Status(StatusArgs),
   /// Choose active accounts interactively or by ID
   ///
-  /// Run without a selection flag to pick a provider and an account.
-  /// Activation is shared across profiles. Other enabled accounts for the
-  /// same provider stay available as fallback. Passthrough uses client credentials.
+  /// Run without a selection flag to edit the checkboxes for one provider.
+  /// Space toggles active and fallback. Tab opens advanced actions, including
+  /// Only and Disable. Enter saves, Esc goes back, and Ctrl+C exits without saving.
+  /// Activation is shared across profiles. Passthrough uses client credentials.
   #[command(after_help = "Examples
   tokn-gateway account switch
   tokn-gateway account switch --provider codex
@@ -115,7 +116,7 @@ pub struct SwitchArgs {
   #[arg(long = "account", value_name = "ID", conflicts_with_all = ["only", "all"])]
   pub account_multi: Vec<String>,
 
-  /// Show disabled accounts in the picker or include them in a scripted switch.
+  /// Include disabled accounts in a scripted switch. The picker always shows them.
   #[arg(long)]
   pub include_disabled: bool,
 
@@ -696,22 +697,15 @@ struct SwitchChange {
 }
 
 async fn switch(store: &mut AuthStore, mut args: SwitchArgs, _config: &std::path::Path) -> Result<()> {
-  let interactive = args.only.is_none() && !args.all && args.account_multi.is_empty();
-  if interactive {
-    let Some(selection) = picker::choose(&store.accounts, args)? else {
+  let changes = if args.only.is_none() && !args.all && args.account_multi.is_empty() {
+    let Some(changes) = picker::choose(&mut store.accounts, &mut args, _config).await? else {
+      eprintln!("Cancelled. No changes saved.");
       return Ok(());
     };
-    args = selection;
-  }
-
-  let changes = apply_switch(&mut store.accounts, &args)?;
-  #[cfg(unix)]
-  if interactive && !args.reload {
-    let Some(reload) = picker::choose_reload(_config, !changes.is_empty()).await? else {
-      return Ok(());
-    };
-    args.reload = reload;
-  }
+    changes
+  } else {
+    apply_switch(&mut store.accounts, &args)?
+  };
   if changes.is_empty() {
     println!("no changes");
   } else {
@@ -783,25 +777,33 @@ fn apply_switch(accounts: &mut [Account], args: &SwitchArgs) -> Result<Vec<Switc
     if !providers.contains(&a.provider) || (!a.enabled && !selected && !args.include_disabled) {
       continue;
     }
-    let tier = if args.all || selected {
-      AccountTier::Active
+    let state = if args.all || selected {
+      AccountState::Active
     } else {
-      AccountTier::Fallback
+      AccountState::Fallback
     };
-    if a.enabled && a.tier == tier {
-      continue;
-    }
-    let old = a.state();
-    a.enabled = true;
-    a.tier = tier;
-    changes.push(SwitchChange {
-      id: a.id.clone(),
-      provider: a.provider.clone(),
-      old,
-      new: a.state(),
-    });
+    changes.extend(set_state(a, state));
   }
   Ok(changes)
+}
+
+fn set_state(account: &mut Account, new: AccountState) -> Option<SwitchChange> {
+  let old = account.state();
+  if old == new {
+    return None;
+  }
+  account.enabled = new != AccountState::Disabled;
+  match new {
+    AccountState::Active => account.tier = AccountTier::Active,
+    AccountState::Fallback => account.tier = AccountTier::Fallback,
+    AccountState::Disabled => {}
+  }
+  Some(SwitchChange {
+    id: account.id.clone(),
+    provider: account.provider.clone(),
+    old,
+    new,
+  })
 }
 
 fn lookup_provider(accounts: &[Account], id: &str) -> Result<String> {

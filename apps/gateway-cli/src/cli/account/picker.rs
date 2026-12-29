@@ -1,227 +1,402 @@
-use super::{state_label, state_sort_key, Account, AccountState, SwitchArgs};
+use super::{set_state, state_label, state_sort_key, Account, AccountState, SwitchArgs, SwitchChange};
 use anyhow::{bail, Result};
-use inquire::{error::InquireResult, validator::MinLengthValidator, InquireError, MultiSelect, Select};
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use std::collections::BTreeMap;
-use std::fmt::{self, Display};
 use std::io::{self, IsTerminal};
+use std::path::Path;
+use terminal::Menu;
 
-fn answer<T>(result: InquireResult<T>) -> Result<Option<T>> {
-  match result {
-    Ok(value) => Ok(Some(value)),
-    Err(InquireError::OperationCanceled | InquireError::OperationInterrupted) => {
-      eprintln!("Cancelled. No changes saved.");
-      Ok(None)
-    }
-    Err(err) => Err(err.into()),
-  }
-}
+mod terminal;
+#[cfg(test)]
+mod tests;
 
-enum Choice<'a> {
-  One(&'a Account),
-  All { includes_disabled: bool },
-  Several,
-}
-
-impl Display for Choice<'_> {
-  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    match self {
-      Self::One(account) => {
-        write!(f, "{} [{}]", account.id, state_label(account.state()))?;
-        if let Some(label) = account.label.as_deref().filter(|s| !s.is_empty() && *s != account.id) {
-          write!(f, " · {label}")?;
-        }
-        Ok(())
-      }
-      Self::All {
-        includes_disabled: true,
-      } => f.write_str("All accounts (including disabled)"),
-      Self::All { .. } => f.write_str("All enabled accounts"),
-      Self::Several => f.write_str("Choose multiple accounts…"),
-    }
-  }
-}
-
-fn choices<'a>(members: &[&'a Account]) -> Vec<Choice<'a>> {
-  let includes_disabled = members.iter().any(|a| !a.enabled);
-  let mut choices: Vec<_> = members.iter().copied().map(Choice::One).collect();
-  if members.len() > 1 {
-    choices.push(Choice::All { includes_disabled });
-  }
-  if members.len() > 2 {
-    choices.push(Choice::Several);
-  }
-  choices
-}
-
-fn choose_several(members: &[&Account], active: usize) -> Result<Option<Vec<String>>> {
-  let labels = members.iter().map(|a| Choice::One(a).to_string()).collect();
-  let selected: Vec<_> = (0..active).collect();
-  let result = MultiSelect::new("Active accounts", labels)
-    .with_default(&selected)
-    .with_help_message("Space to toggle · Enter to select · Esc to cancel")
-    .with_validator(MinLengthValidator::new(1).with_message("Choose at least one active account"))
-    .with_formatter(&|items| {
-      items
-        .iter()
-        .map(|i| members[i.index].id.as_str())
-        .collect::<Vec<_>>()
-        .join(", ")
-    })
-    .raw_prompt();
-  Ok(answer(result)?.map(|items| items.into_iter().map(|i| members[i.index].id.clone()).collect()))
-}
-
-fn providers<'a>(accounts: &'a [Account], args: &SwitchArgs) -> Result<BTreeMap<&'a str, Vec<&'a Account>>> {
-  if accounts.is_empty() {
-    bail!("no saved accounts. Run `tokn-gateway account add` first");
-  }
-  if let Some(provider) = &args.provider {
-    if !accounts.iter().any(|a| &a.provider == provider) {
-      bail!("no accounts for provider '{provider}'");
-    }
-  }
-  let mut groups = BTreeMap::<&str, Vec<&Account>>::new();
-  for account in accounts {
-    if args.provider.as_ref().is_some_and(|p| p != &account.provider) {
-      continue;
-    }
-    if account.enabled || args.include_disabled {
-      groups.entry(&account.provider).or_default().push(account);
-    }
-  }
-  if groups.is_empty() {
-    bail!("all matching accounts are disabled. Use --include-disabled to show them");
-  }
-  Ok(groups)
-}
-
-pub(super) fn choose(accounts: &[Account], mut args: SwitchArgs) -> Result<Option<SwitchArgs>> {
+pub(super) async fn choose(
+  accounts: &mut [Account],
+  args: &mut SwitchArgs,
+  _config: &Path,
+) -> Result<Option<Vec<SwitchChange>>> {
   if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
     bail!("account selection needs a terminal. Use --only <ID>, --all --provider <ID>, or repeated --account <ID>");
   }
-  let mut groups = providers(accounts, &args)?;
-  let (provider, mut members) = if groups.len() == 1 {
-    groups.pop_first().expect("one provider")
-  } else {
-    let ids = groups.keys().copied().collect();
-    let Some(provider) = answer(Select::new("Provider", ids).prompt())? else {
-      return Ok(None);
-    };
-    groups.remove_entry(provider).expect("selected provider")
-  };
-
-  members.sort_by_key(|a| state_sort_key(a.state()));
-  let active = members.iter().take_while(|a| a.state() == AccountState::Active).count();
-  let options = choices(&members);
-  // With several active accounts, Enter should preserve the current set.
-  let cursor = if active > 1 { options.len() - 1 } else { 0 };
-  let prompt = format!("Active account for {provider}");
-  let result = Select::new(&prompt, options)
-    .with_starting_cursor(cursor)
-    .with_help_message("Type to filter · ↑/↓ to move · Enter to select · Esc to cancel")
-    .with_formatter(&|choice| match choice.value {
-      Choice::One(account) => account.id.clone(),
-      _ => choice.to_string(),
-    })
-    .prompt();
-  let Some(choice) = answer(result)? else {
+  let mut picker = Picker::new(accounts, args.provider.as_deref())?;
+  #[cfg(unix)]
+  if !args.reload {
+    match tokn_gateway::control::runtime_status(_config).await {
+      Ok(status) => picker.ask_reload = status.is_some(),
+      Err(err) => eprintln!("Could not check for a running gateway ({err})."),
+    }
+  }
+  let Some(_reload) = terminal::run(&mut picker)? else {
     return Ok(None);
   };
-  match choice {
-    Choice::One(account) => {
-      args.only = Some(account.id.clone());
-    }
-    Choice::Several => {
-      let Some(ids) = choose_several(&members, active)? else {
-        return Ok(None);
-      };
-      args.account_multi = ids;
-    }
-    Choice::All { .. } => {
-      args.provider = Some(provider.to_owned());
-      args.all = true;
-    }
+  #[cfg(unix)]
+  {
+    args.reload |= _reload;
   }
-  // A single or multiple selection may only re-enable the accounts it names.
-  args.include_disabled = args.all && args.include_disabled;
-  Ok(Some(args))
+  Ok(Some(picker.apply(accounts)))
 }
 
-#[cfg(unix)]
-pub(super) async fn choose_reload(config: &std::path::Path, changed: bool) -> Result<Option<bool>> {
-  match tokn_gateway::control::runtime_status(config).await {
-    Ok(Some(_)) => answer(
-      inquire::Confirm::new(if changed {
-        "Reload the gateway after saving?"
-      } else {
-        "Selection already saved. Reload the gateway?"
-      })
-      .with_default(changed)
-      .with_help_message("Reload applies all pending configuration edits · Esc to cancel")
-      .prompt(),
-    ),
-    Ok(None) => Ok(Some(false)),
-    Err(err) => {
-      eprintln!("Could not check for a running gateway ({err}).");
-      Ok(Some(false))
-    }
-  }
+// Keep the original store index through sorting and filtering. Never copy credentials into the menu.
+struct Row {
+  index: usize,
+  name: String,
+  original: AccountState,
+  state: AccountState,
 }
 
-#[cfg(test)]
-mod tests {
-  use super::*;
-
-  fn accounts() -> Vec<Account> {
-    serde_json::from_value(serde_json::json!([
-      {"id":"primary", "provider":"work", "access_token":"secret", "label":"Main"},
-      {"id":"backup", "provider":"work", "tier":"fallback"},
-      {"id":"retired", "provider":"work", "enabled":false},
-      {"id":"other", "provider":"personal"}
-    ]))
-    .unwrap()
-  }
-
-  #[test]
-  fn picker_groups_saved_providers_and_shows_safe_current_tiers() {
-    let accounts = accounts();
-    let groups = providers(&accounts, &SwitchArgs::default()).unwrap();
-    assert_eq!(groups.keys().copied().collect::<Vec<_>>(), ["personal", "work"]);
-    assert_eq!(choices(&groups["personal"]).len(), 1);
-    let rows = choices(&groups["work"]);
-    assert_eq!(
-      rows.iter().map(ToString::to_string).collect::<Vec<_>>(),
-      ["primary [active] · Main", "backup [fallback]", "All enabled accounts"]
-    );
-  }
-
-  #[test]
-  fn picker_scopes_disabled_accounts_and_offers_subsets_for_larger_groups() {
-    let accounts = accounts();
-    let mut args = SwitchArgs {
-      provider: Some("work".into()),
-      ..Default::default()
+impl Row {
+  fn label(&self) -> String {
+    let checkbox = match self.state {
+      AccountState::Active => "[x]",
+      AccountState::Fallback => "[ ]",
+      AccountState::Disabled => "[-]",
     };
-    assert!(providers(&accounts[2..], &args).is_err());
-    args.include_disabled = true;
-    let groups = providers(&accounts, &args).unwrap();
-    assert_eq!(groups.len(), 1);
-    let rows = choices(&groups["work"]);
-    assert_eq!(rows[2].to_string(), "retired [disabled]");
-    assert!(matches!(
-      rows[3],
-      Choice::All {
-        includes_disabled: true
-      }
-    ));
-    assert!(matches!(rows[4], Choice::Several));
+    format!("{checkbox} {:8}  {}", state_label(self.state), self.name)
+  }
+}
+
+struct Provider {
+  name: String,
+  rows: Vec<Row>,
+}
+
+impl Provider {
+  fn changed(&self) -> bool {
+    self.rows.iter().any(|row| row.original != row.state)
   }
 
-  #[test]
-  fn cancellation_is_distinct_from_a_failed_terminal() {
-    for err in [InquireError::OperationCanceled, InquireError::OperationInterrupted] {
-      assert_eq!(answer::<bool>(Err(err)).unwrap(), None);
+  fn edit(&mut self, selected: usize, action: Action) {
+    let state = self.rows[selected].state;
+    match action {
+      Action::Toggle => {
+        self.rows[selected].state = match state {
+          AccountState::Active => AccountState::Fallback,
+          AccountState::Fallback | AccountState::Disabled => AccountState::Active,
+        };
+      }
+      Action::ToggleDisabled => {
+        self.rows[selected].state = match state {
+          AccountState::Disabled => AccountState::Fallback,
+          _ => AccountState::Disabled,
+        };
+      }
+      Action::Only | Action::AllEnabled => {
+        let tier = if action == Action::Only {
+          AccountState::Fallback
+        } else {
+          AccountState::Active
+        };
+        for row in self.rows.iter_mut().filter(|row| row.state != AccountState::Disabled) {
+          row.state = tier;
+        }
+        if action == Action::Only {
+          self.rows[selected].state = AccountState::Active;
+        }
+      }
     }
-    assert!(answer::<bool>(Err(InquireError::NotTTY)).is_err());
+  }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Action {
+  Toggle,
+  Only,
+  ToggleDisabled,
+  AllEnabled,
+}
+
+const ADVANCED: [Action; 3] = [Action::Only, Action::ToggleDisabled, Action::AllEnabled];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Screen {
+  Providers,
+  Accounts,
+  Advanced { row: usize, cursor: usize },
+  Reload(bool),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Step {
+  Continue,
+  Cancel,
+  Save { reload: bool },
+}
+
+struct Picker {
+  providers: Vec<Provider>,
+  provider: usize,
+  screen: Screen,
+  filter: String,
+  cursor: usize,
+  ask_reload: bool,
+}
+
+impl Picker {
+  fn new(accounts: &[Account], scope: Option<&str>) -> Result<Self> {
+    if accounts.is_empty() {
+      bail!("no saved accounts. Run `tokn-gateway account add` first");
+    }
+    let mut groups = BTreeMap::<&str, Vec<Row>>::new();
+    for (index, account) in accounts.iter().enumerate() {
+      if scope.is_some_and(|provider| provider != account.provider) {
+        continue;
+      }
+      let mut name = account.id.clone();
+      if let Some(label) = account.label.as_deref().filter(|s| !s.is_empty() && *s != account.id) {
+        name.push_str(" · ");
+        name.push_str(label);
+      }
+      groups.entry(&account.provider).or_default().push(Row {
+        index,
+        name,
+        original: account.state(),
+        state: account.state(),
+      });
+    }
+    if groups.is_empty() {
+      bail!("no accounts for provider '{}'", scope.unwrap_or_default());
+    }
+    let screen = if groups.len() == 1 {
+      Screen::Accounts
+    } else {
+      Screen::Providers
+    };
+    let providers = groups
+      .into_iter()
+      .map(|(name, mut rows)| {
+        rows.sort_by_key(|row| state_sort_key(row.state));
+        Provider {
+          name: name.into(),
+          rows,
+        }
+      })
+      .collect();
+    Ok(Self {
+      providers,
+      provider: 0,
+      screen,
+      filter: String::new(),
+      cursor: 0,
+      ask_reload: false,
+    })
+  }
+
+  fn current(&self) -> &Provider {
+    &self.providers[self.provider]
+  }
+
+  fn apply(self, accounts: &mut [Account]) -> Vec<SwitchChange> {
+    self
+      .current()
+      .rows
+      .iter()
+      .filter_map(|row| set_state(&mut accounts[row.index], row.state))
+      .collect()
+  }
+
+  fn visible(&self) -> Vec<usize> {
+    let filter = self.filter.to_lowercase();
+    let matches = |name: &str| filter.is_empty() || name.to_lowercase().contains(&filter);
+    if self.screen == Screen::Providers {
+      self
+        .providers
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| matches(&p.name))
+        .map(|(i, _)| i)
+        .collect()
+    } else {
+      self
+        .current()
+        .rows
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| matches(&row.name))
+        .map(|(i, _)| i)
+        .collect()
+    }
+  }
+
+  fn key(&mut self, key: KeyEvent) -> Step {
+    if key.kind == KeyEventKind::Release {
+      return Step::Continue;
+    }
+    if key.modifiers.contains(KeyModifiers::CONTROL) {
+      return if matches!(key.code, KeyCode::Char('c' | 'C')) {
+        Step::Cancel
+      } else {
+        Step::Continue
+      };
+    }
+    use KeyCode::*;
+    match self.screen {
+      Screen::Advanced { row, cursor } => {
+        let action = match key.code {
+          Esc | Tab | BackTab => None,
+          Up | Down => {
+            self.screen = Screen::Advanced {
+              row,
+              cursor: move_cursor(cursor, ADVANCED.len(), key.code),
+            };
+            return Step::Continue;
+          }
+          Enter | Char(' ') => Some(ADVANCED[cursor]),
+          _ => return Step::Continue,
+        };
+        if let Some(action) = action {
+          self.providers[self.provider].edit(row, action);
+        }
+        self.screen = Screen::Accounts;
+        Step::Continue
+      }
+      Screen::Reload(reload) => {
+        match key.code {
+          Esc => self.screen = Screen::Accounts,
+          Up | Down | Left | Right | Char(' ') => self.screen = Screen::Reload(!reload),
+          Char('y' | 'Y') => self.screen = Screen::Reload(true),
+          Char('n' | 'N') => self.screen = Screen::Reload(false),
+          Enter => return Step::Save { reload },
+          _ => {}
+        }
+        Step::Continue
+      }
+      Screen::Accounts | Screen::Providers => self.list_key(key.code),
+    }
+  }
+
+  fn list_key(&mut self, key: KeyCode) -> Step {
+    use KeyCode::*;
+    let visible = self.visible();
+    let selected = visible.get(self.cursor).copied();
+    match key {
+      Esc if !self.filter.is_empty() => {
+        self.filter.clear();
+        self.cursor = selected.unwrap_or_default();
+      }
+      Esc if self.screen == Screen::Accounts => {
+        self.screen = Screen::Providers;
+        self.cursor = self.provider;
+      }
+      Up | Down if !visible.is_empty() => self.cursor = move_cursor(self.cursor, visible.len(), key),
+      Home => self.cursor = 0,
+      End => self.cursor = visible.len().saturating_sub(1),
+      Backspace => {
+        self.filter.pop();
+        self.cursor = 0;
+      }
+      Enter if self.screen == Screen::Providers => {
+        if let Some(index) = selected {
+          self.provider = index;
+          self.screen = Screen::Accounts;
+          self.filter.clear();
+          self.cursor = 0;
+        }
+      }
+      Enter if selected.is_some() => {
+        if !self.ask_reload {
+          return Step::Save { reload: false };
+        }
+        self.screen = Screen::Reload(self.current().changed());
+      }
+      Tab | BackTab if self.screen == Screen::Accounts => {
+        if let Some(row) = selected {
+          self.screen = Screen::Advanced { row, cursor: 0 };
+        }
+      }
+      Char(' ') => {
+        if let (Screen::Accounts, Some(index)) = (self.screen, selected) {
+          self.providers[self.provider].edit(index, Action::Toggle);
+        }
+      }
+      Char(c) if !c.is_control() => {
+        self.filter.push(c);
+        self.cursor = 0;
+      }
+      _ => {}
+    }
+    Step::Continue
+  }
+
+  fn menu(&self) -> Menu {
+    let provider = self.current();
+    let mut menu = match self.screen {
+      Screen::Advanced { row, cursor } => {
+        let row = &provider.rows[row];
+        let disable = if row.state == AccountState::Disabled {
+          "Enable as fallback"
+        } else {
+          "Disable"
+        };
+        return Menu {
+          title: format!("Advanced · {} · {}", provider.name, row.name),
+          items: vec![
+            "Only this account (other enabled accounts become fallback)".into(),
+            disable.into(),
+            "Activate all enabled accounts".into(),
+          ],
+          cursor,
+          help: "↑/↓ Move · Enter Select · Tab Back",
+        };
+      }
+      Screen::Reload(reload) => {
+        return Menu {
+          title: if provider.changed() {
+            "Reload the gateway after saving?"
+          } else {
+            "Selection already saved. Reload the gateway?"
+          }
+          .into(),
+          items: vec![
+            "Yes, reload all pending configuration edits".into(),
+            "No, keep the gateway running as is".into(),
+          ],
+          cursor: usize::from(!reload),
+          help: "↑/↓ or Y/N Choose · Enter Confirm",
+        }
+      }
+      Screen::Providers => Menu {
+        title: "Provider".into(),
+        items: self
+          .visible()
+          .into_iter()
+          .map(|i| {
+            let p = &self.providers[i];
+            if p.changed() {
+              format!("{} · unsaved", p.name)
+            } else {
+              p.name.clone()
+            }
+          })
+          .collect(),
+        cursor: self.cursor,
+        help: "↑/↓ Move · Type to filter · Enter Open",
+      },
+      Screen::Accounts => {
+        let active = provider
+          .rows
+          .iter()
+          .filter(|row| row.state == AccountState::Active)
+          .count();
+        let unsaved = if provider.changed() { " · unsaved" } else { "" };
+        Menu {
+          title: format!("Accounts · {} · {active} active{unsaved}", provider.name),
+          items: self.visible().into_iter().map(|i| provider.rows[i].label()).collect(),
+          cursor: self.cursor,
+          help: "↑/↓ Move · Space Toggle · Tab Advanced · Enter Save · Type to filter",
+        }
+      }
+    };
+    if !self.filter.is_empty() {
+      menu.title.push_str(&format!(" · Filter: {}", self.filter));
+    }
+    menu
+  }
+}
+
+fn move_cursor(cursor: usize, count: usize, key: KeyCode) -> usize {
+  if key == KeyCode::Up {
+    (cursor + count - 1) % count
+  } else {
+    (cursor + 1) % count
   }
 }
