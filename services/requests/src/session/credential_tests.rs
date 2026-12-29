@@ -165,16 +165,14 @@ fn cancelling_refresh_owner_wakes_waiter_and_releases_credential_lease() {
   assert!(owner.as_mut().poll(&mut context).is_pending());
   assert_eq!(calls.refresh.load(Ordering::SeqCst), 1);
 
-  let mut waiter = Box::pin(
-    Session::new(
-      state.clone(),
-      input("surviving"),
-      Http::new(calls.clone(), false),
-      Time,
-      events.clone(),
-    )
-    .run(),
+  let surviving = Session::new(
+    state.clone(),
+    input("surviving"),
+    Http::new(calls.clone(), false),
+    Time,
+    events.clone(),
   );
+  let mut waiter = core::pin::pin!(surviving.run());
   assert!(waiter.as_mut().poll(&mut context).is_pending());
   assert_eq!(
     calls.refresh.load(Ordering::SeqCst),
