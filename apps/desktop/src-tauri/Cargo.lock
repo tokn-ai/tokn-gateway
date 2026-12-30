@@ -4277,6 +4277,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "tokn-control"
+version = "0.2.4"
+dependencies = [
+ "anyhow",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokn-accounts",
+ "tokn-auth",
+ "tokn-core",
+ "tokn-gateway-service",
+ "tokn-policy",
+ "tokn-router-config",
+ "tokn-viewer",
+ "toml_edit 0.25.13+spec-1.1.0",
+ "uuid",
+]
+
+[[package]]
 name = "tokn-core"
 version = "0.2.4"
 dependencies = [
@@ -4307,23 +4327,18 @@ dependencies = [
  "anyhow",
  "nix",
  "reqwest",
- "rusqlite",
  "serde",
  "serde_json",
- "sha2 0.10.9",
  "tauri",
  "tauri-build",
  "tempfile",
  "tokio",
- "tokn-accounts",
  "tokn-auth",
+ "tokn-control",
  "tokn-gateway-service",
- "tokn-persistence",
  "tokn-policy",
  "tokn-router-config",
  "tokn-viewer",
- "toml_edit 0.25.13+spec-1.1.0",
- "url",
 ]
 
 [[package]]

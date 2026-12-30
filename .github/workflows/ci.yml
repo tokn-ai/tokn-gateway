@@ -104,6 +104,9 @@ jobs:
       - name: Build desktop frontend
         run: pnpm build
 
+      - name: Check gateway browser assets
+        run: pnpm build:control --check
+
   clippy:
     runs-on: ubuntu-latest
     timeout-minutes: 30

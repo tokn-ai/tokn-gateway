@@ -85,6 +85,30 @@ async fn cors_reload_preserves_permissions_after_invalid_edits() {
     .unwrap();
   assert!(preflight_allowed(&client, address, FIRST).await);
   assert!(!preflight_allowed(&client, address, SECOND).await);
+  // In-process serving exposes the local page independently of model CORS.
+  let control = format!("http://{address}/admin/control");
+  let response = client
+    .post(&control)
+    .json(&serde_json::json!({"command":"list_accounts"}))
+    .header("x-tokn-admin", "control")
+    .header(header::ORIGIN, format!("http://{address}"))
+    .send()
+    .await
+    .unwrap();
+  assert!(response.status().is_success());
+  let snapshot: serde_json::Value = response.json().await.unwrap();
+  assert_eq!(snapshot["accounts"][0]["id"], "primary");
+  assert!(!snapshot.to_string().contains("test-key"));
+  let cross_origin = client
+    .post(&control)
+    .json(&serde_json::json!({"command":"list_accounts"}))
+    .header("x-tokn-admin", "control")
+    .header(header::ORIGIN, FIRST)
+    .send()
+    .await
+    .unwrap();
+  assert_eq!(cross_origin.status(), StatusCode::NOT_FOUND);
+  assert!(!cross_origin.headers().contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN));
 
   cors.allowed_origins = vec![SECOND.into()];
   write_config(&config_path, address, &cors);

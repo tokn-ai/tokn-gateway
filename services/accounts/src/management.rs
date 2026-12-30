@@ -8,8 +8,8 @@ use std::{
   time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokn_auth::{
-  AccountConfig, AccountTier, AuthStore, AuthStoreLock, CredentialFlavor, CredentialResult, CredentialSource,
-  DeviceFlowOutcome, MeteredBucket, UsageBucket,
+  AccountConfig, AccountState, AccountTier, AuthStore, AuthStoreLock, CredentialFlavor, CredentialResult,
+  CredentialSource, DeviceFlowOutcome, MeteredBucket, UsageBucket,
 };
 use tokn_core::account::{AuthType, Secret};
 
@@ -54,6 +54,7 @@ pub fn providers(context: &ConfigContext) -> Result<Vec<ProviderOptions>> {
 #[serde(rename_all = "snake_case")]
 pub enum Activation {
   Active,
+  Only,
   Fallback,
   Disabled,
 }
@@ -108,11 +109,30 @@ pub fn summary(account: &AccountConfig) -> AccountSummary {
   }
 }
 
-pub fn list(auth_path: Option<&Path>) -> Result<Vec<AccountSummary>> {
-  let store = AuthStore::load(auth_path, None)?;
+#[derive(Serialize)]
+pub struct AccountDirectory {
+  pub revision: String,
+  pub accounts: Vec<AccountSummary>,
+}
+
+fn directory(store: &AuthStore) -> AccountDirectory {
   let mut accounts: Vec<_> = store.accounts.iter().map(summary).collect();
   accounts.sort_by(|a, b| (&a.provider, &a.id).cmp(&(&b.provider, &b.id)));
-  Ok(accounts)
+  // Compare exactly the fields affected by edits. A credential refresh must
+  // neither invalidate an edit nor be overwritten by it.
+  let selection: Vec<_> = accounts
+    .iter()
+    .map(|a| (&a.provider, &a.id, &a.label, a.enabled, a.tier))
+    .collect();
+  let bytes = serde_json::to_vec(&selection).expect("account settings are JSON scalars");
+  AccountDirectory {
+    revision: tokn_core::util::digest::sha256_hex(&bytes),
+    accounts,
+  }
+}
+
+pub fn list(auth_path: Option<&Path>) -> Result<AccountDirectory> {
+  Ok(directory(&AuthStore::load(auth_path, None)?))
 }
 
 #[derive(Deserialize)]
@@ -128,9 +148,12 @@ pub enum AccountEdit {
   },
 }
 
-pub fn edit(auth_path: Option<&Path>, edit: AccountEdit) -> Result<()> {
+pub fn edit(auth_path: Option<&Path>, revision: &str, edit: AccountEdit) -> Result<AccountDirectory> {
   let lock = AuthStoreLock::acquire(auth_path)?;
   let mut store = AuthStore::load_locked(&lock)?;
+  if directory(&store).revision != revision {
+    bail!("Accounts changed on disk. Refresh the list before saving.");
+  }
   match edit {
     AccountEdit::Update { id, label, activation } => {
       let account = store
@@ -141,20 +164,28 @@ pub fn edit(auth_path: Option<&Path>, edit: AccountEdit) -> Result<()> {
       account.label = label
         .map(|label| label.trim().to_owned())
         .filter(|label| !label.is_empty());
-      account.enabled = !matches!(activation, Activation::Disabled);
-      if account.enabled {
-        account.tier = if matches!(activation, Activation::Active) {
-          AccountTier::Active
-        } else {
-          AccountTier::Fallback
-        };
+      account.set_state(match activation {
+        Activation::Active | Activation::Only => AccountState::Active,
+        Activation::Fallback => AccountState::Fallback,
+        Activation::Disabled => AccountState::Disabled,
+      });
+      if matches!(activation, Activation::Only) {
+        // The account's provider comes from the locked store, never from a
+        // filtered client view. Disabled peers keep their stored tier.
+        let provider = account.provider.clone();
+        for peer in &mut store.accounts {
+          if peer.provider == provider && peer.id != id && peer.enabled {
+            peer.set_state(AccountState::Fallback);
+          }
+        }
       }
     }
     AccountEdit::Remove { id } => {
       store.remove(&id).ok_or_else(|| anyhow!("Account no longer exists"))?;
     }
   }
-  store.save_locked(&lock)
+  store.save_locked(&lock)?;
+  Ok(directory(&store))
 }
 
 pub fn validate_new_id(auth_path: Option<&Path>, id: &str) -> Result<()> {

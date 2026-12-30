@@ -19,6 +19,7 @@ fn edits_preserve_shards_and_unrelated_credentials() {
   let root_before = std::fs::read(&path).unwrap();
   edit(
     Some(&path),
+    &list(Some(&path)).unwrap().revision,
     AccountEdit::Update {
       id: "from-agent".into(),
       label: Some(" Work ".into()),
@@ -42,13 +43,58 @@ fn edits_preserve_shards_and_unrelated_credentials() {
   assert_eq!(account.api_key.as_ref().unwrap().expose(), "test-secret");
   edit(
     Some(&path),
+    &list(Some(&path)).unwrap().revision,
     AccountEdit::Remove {
       id: "from-agent".into(),
     },
   )
   .unwrap();
-  assert_eq!(list(Some(&path)).unwrap().len(), 1);
+  assert_eq!(list(Some(&path)).unwrap().accounts.len(), 1);
   assert_eq!(std::fs::read(&path).unwrap(), root_before);
+}
+
+#[test]
+fn only_edits_the_selected_provider_and_preserves_concurrent_token_refreshes() {
+  let (_dir, path, provider) = fixture();
+  let mut store = AuthStore::load(Some(&path), None).unwrap();
+  store.upsert_in_main(empty_account(&provider, "active".into())).unwrap();
+  let mut target = empty_account(&provider, "target".into());
+  target.set_state(AccountState::Disabled);
+  store.upsert_in_shard("agent", target).unwrap();
+  let mut disabled = empty_account(&provider, "disabled".into());
+  disabled.set_state(AccountState::Disabled);
+  store.upsert_in_main(disabled).unwrap();
+  let other = ResolvedProviderAuth::preset("codex").unwrap();
+  store.upsert_in_main(empty_account(&other, "other".into())).unwrap();
+  store.save().unwrap();
+  let revision = list(Some(&path)).unwrap().revision;
+  store.accounts.iter_mut().find(|a| a.id == "active").unwrap().api_key = Some(Secret::new("rotated".into()));
+  store.save().unwrap();
+  let updated = edit(
+    Some(&path),
+    &revision,
+    AccountEdit::Update {
+      id: "target".into(),
+      label: Some("Work".into()),
+      activation: Activation::Only,
+    },
+  )
+  .unwrap();
+  assert_ne!(updated.revision, revision);
+  assert!(edit(Some(&path), &revision, AccountEdit::Remove { id: "active".into() }).is_err());
+  let current = AuthStore::load(Some(&path), None).unwrap();
+  let find = |id: &str| current.accounts.iter().find(|a| a.id == id).unwrap();
+  assert_eq!(find("active").state(), AccountState::Fallback);
+  assert_eq!(find("active").api_key.as_ref().unwrap().expose(), "rotated");
+  assert_eq!(find("target").state(), AccountState::Active);
+  assert_eq!(find("target").label.as_deref(), Some("Work"));
+  assert_eq!(
+    current.account_source("target"),
+    Some(AuthSource::Shard("agent".into()))
+  );
+  assert_eq!(find("disabled").state(), AccountState::Disabled);
+  assert_eq!(find("disabled").tier, AccountTier::Active);
+  assert_eq!(find("other").state(), AccountState::Active);
 }
 
 #[test]
@@ -94,6 +140,7 @@ fn disabled_state_retains_tier_and_reactivation_sets_requested_tier() {
   for activation in [Activation::Fallback, Activation::Disabled, Activation::Active] {
     edit(
       Some(&path),
+      &list(Some(&path)).unwrap().revision,
       AccountEdit::Update {
         id: "test".into(),
         label: None,
@@ -111,7 +158,7 @@ fn disabled_state_retains_tier_and_reactivation_sets_requested_tier() {
         assert!(!account.enabled);
         assert_eq!(account.tier, AccountTier::Fallback);
       }
-      Activation::Active => {
+      Activation::Active | Activation::Only => {
         assert!(account.enabled);
         assert_eq!(account.tier, AccountTier::Active);
       }
@@ -124,8 +171,13 @@ fn busy_store_rejects_changes_without_overwriting() {
   let (_dir, path, provider) = fixture();
   insert(Some(&path), empty_account(&provider, "test".into())).unwrap();
   let _lock = AuthStoreLock::acquire(Some(&path)).unwrap();
-  assert!(edit(Some(&path), AccountEdit::Remove { id: "test".into() }).is_err());
-  assert_eq!(list(Some(&path)).unwrap().len(), 1);
+  assert!(edit(
+    Some(&path),
+    &list(Some(&path)).unwrap().revision,
+    AccountEdit::Remove { id: "test".into() }
+  )
+  .is_err());
+  assert_eq!(list(Some(&path)).unwrap().accounts.len(), 1);
 }
 
 #[tokio::test]
@@ -269,6 +321,7 @@ fn inferred_ids_use_identity_and_resolve_collisions_without_overwriting() {
   insert_generated(Some(&path), account).unwrap();
   let ids: Vec<_> = list(Some(&path))
     .unwrap()
+    .accounts
     .into_iter()
     .map(|account| account.id)
     .collect();
@@ -285,6 +338,7 @@ fn inferred_ids_fall_back_to_provider_identity_then_provider() {
   insert_generated(Some(&path), empty_account(&provider, String::new())).unwrap();
   let ids: Vec<_> = list(Some(&path))
     .unwrap()
+    .accounts
     .into_iter()
     .map(|account| account.id)
     .collect();

@@ -1,4 +1,4 @@
-import { api } from "../lib/tauri";
+import { api } from "../lib/api";
 import { inspectQuery } from "../lib/inspect-query";
 import type { LlmItemDetail } from "./types";
 

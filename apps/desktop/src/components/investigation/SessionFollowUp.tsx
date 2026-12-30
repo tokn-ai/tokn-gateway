@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { ArrowUpRight, History } from "lucide-react";
-import { api } from "../../lib/tauri";
+import { api } from "../../lib/api";
 import type { RequestPage, RequestSummary } from "../../lib/types";
 import { formatTimestamp, requestOutcome } from "../../inspect/format";
 import type { ContextProps } from "./RequestContext";

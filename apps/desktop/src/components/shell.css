@@ -222,3 +222,46 @@
     }
   }
 }
+
+/* Browser windows have no macOS traffic lights or minimum width. */
+[data-host="browser"] .window-toolbar {
+  padding-left: 16px;
+}
+@media (max-width: 850px) {
+  [data-host="browser"] .app-shell {
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  [data-host="browser"] .window-toolbar {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-rows: 44px 38px;
+    gap: 0 8px;
+    padding-inline: 12px;
+  }
+  [data-host="browser"] .main-navigation {
+    grid-area: 2 / 1 / 3 / -1;
+    justify-content: space-between;
+  }
+  [data-host="browser"] .main-navigation button {
+    padding-inline: 4px;
+    gap: 4px;
+    font-size: 12px;
+  }
+  [data-host="browser"] .drawer-layer {
+    top: 83px;
+  }
+  [data-host="browser"] .control-drawer {
+    width: 100%;
+    border: 0;
+  }
+  [data-host="browser"] .drawer-content {
+    padding-inline: 14px;
+  }
+}
+@media (max-width: 420px) {
+  [data-host="browser"] .main-navigation button > svg,
+  [data-host="browser"] .endpoint-shortcut,
+  [data-host="browser"] .app-brand span {
+    display: none;
+  }
+}

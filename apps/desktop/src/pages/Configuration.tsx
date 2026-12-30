@@ -14,7 +14,7 @@ import {
 import { TomlEditor } from "../components/configuration/TomlEditor";
 import { Empty, ErrorMessage } from "../components/Feedback";
 import { useConfigurationWorkspace } from "../lib/configuration";
-import { api } from "../lib/tauri";
+import { api } from "../lib/api";
 import type { ConfigField, ConfigSection } from "../lib/types";
 import "./configuration.css";
 

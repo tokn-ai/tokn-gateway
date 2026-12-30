@@ -5,7 +5,7 @@ import {
   useState,
   type ComponentProps,
 } from "react";
-import { api } from "../../lib/tauri";
+import { api } from "../../lib/api";
 import { OperationSummary } from "./OperationSummary";
 import type { OperationResults } from "./trends";
 

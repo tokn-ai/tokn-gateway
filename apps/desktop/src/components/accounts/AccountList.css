@@ -226,3 +226,16 @@
     grid-row: 1 / 3;
   }
 }
+
+@container (max-width: 500px) {
+  .account-directory-group {
+    --quota-width: 34px;
+    --row-padding: 11px;
+  }
+  .account-quota-shortcut span {
+    display: none;
+  }
+  .account-quota-shortcut svg {
+    flex-shrink: 0;
+  }
+}

@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useState } from "react";
 import type { ThemePreference } from "./types";
 
-import { api } from "./tauri";
+import { api } from "./api";
 
 const storage_key = "tokn.theme";
 

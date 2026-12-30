@@ -19,6 +19,7 @@ import {
 import gatewayIcon from "../../src-tauri/icons/source.svg";
 import { Live } from "../pages/Live";
 import { Overview } from "../pages/Overview";
+import { browser } from "../lib/api";
 import { appendRequestFilters } from "../lib/inspect-query";
 import { Accounts, useAccountDirectory } from "../pages/Accounts";
 import { Configuration } from "../pages/Configuration";
@@ -50,6 +51,15 @@ const tools = [
   { id: "accounts", label: "Accounts", icon: UsersRound, shortcut: 4 },
   { id: "configuration", label: "Configuration", icon: Settings2, shortcut: 6 },
 ] as const;
+
+function navigationHint(title: string, shortcut: number) {
+  return browser
+    ? { title }
+    : {
+        title: `${title} (⌘${shortcut})`,
+        "aria-keyshortcuts": `Meta+${shortcut} Control+${shortcut}`,
+      };
+}
 
 function openHistory(
   day: string,
@@ -143,7 +153,13 @@ export function AppShell() {
         closePanel();
         return;
       }
-      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey)
+      // Browsers reserve these combinations for zoom and tab selection.
+      if (
+        browser ||
+        !(event.metaKey || event.ctrlKey) ||
+        event.altKey ||
+        event.shiftKey
+      )
         return;
       const next =
         event.key === "3"
@@ -186,10 +202,7 @@ export function AppShell() {
                   type="button"
                   key={id}
                   aria-current={space === id ? "page" : undefined}
-                  title={title + " (⌘" + shortcut + ")"}
-                  aria-keyshortcuts={
-                    "Meta+" + shortcut + " Control+" + shortcut
-                  }
+                  {...navigationHint(title, shortcut)}
                   onClick={() => navigate(id)}
                 >
                   <Icon size={16} aria-hidden="true" />
@@ -209,10 +222,7 @@ export function AppShell() {
                   key={id}
                   aria-label={label}
                   aria-expanded={panel === id}
-                  aria-keyshortcuts={
-                    "Meta+" + shortcut + " Control+" + shortcut
-                  }
-                  title={label + " (⌘" + shortcut + ")"}
+                  {...navigationHint(label, shortcut)}
                   onClick={() => navigate(id)}
                 >
                   <Icon size={17} aria-hidden="true" />
@@ -345,7 +355,10 @@ export function AppShell() {
                 )}
               </div>
               <div className="drawer-content" hidden={panel !== "accounts"}>
-                <Accounts directory_state={directory} />
+                <Accounts
+                  active={panel === "accounts"}
+                  directory_state={directory}
+                />
               </div>
               <div
                 className="drawer-content"

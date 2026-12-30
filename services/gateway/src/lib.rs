@@ -17,7 +17,7 @@ pub mod events;
 #[cfg(feature = "runtime")]
 mod reload;
 #[cfg(feature = "runtime")]
-pub use reload::ConfigWatch;
+pub use reload::{ConfigStatus, ConfigUpdates, ConfigWatch};
 #[cfg(feature = "runtime")]
 pub mod runtime;
 #[cfg(feature = "runtime")]

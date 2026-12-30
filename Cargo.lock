@@ -2893,6 +2893,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "tokn-control"
+version = "0.2.4"
+dependencies = [
+ "anyhow",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokn-accounts",
+ "tokn-auth",
+ "tokn-core",
+ "tokn-gateway-service",
+ "tokn-persistence",
+ "tokn-policy",
+ "tokn-router-config",
+ "tokn-viewer",
+ "toml_edit",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "tokn-convert"
 version = "0.2.4"
 dependencies = [
@@ -3024,6 +3048,7 @@ dependencies = [
  "tokn-agent-migration",
  "tokn-auth",
  "tokn-catalogue",
+ "tokn-control",
  "tokn-convert",
  "tokn-core",
  "tokn-gateway-service",
@@ -3055,6 +3080,7 @@ name = "tokn-gateway-service"
 version = "0.2.4"
 dependencies = [
  "anyhow",
+ "axum",
  "futures",
  "http-body-util",
  "hyper",

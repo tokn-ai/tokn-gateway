@@ -1,3 +1,5 @@
+mod control;
+
 use crate::cli::config_context::log_warnings;
 use anyhow::{Context, Result};
 use clap::Args;
@@ -69,11 +71,12 @@ impl RuntimeSource {
   pub(super) fn watch(&self) -> Result<tokn_gateway::ConfigWatch> {
     let config = self.config_path.clone();
     let auth = self.auth_path.clone();
-    tokn_gateway::ConfigWatch::new(move || {
+    let watch = tokn_gateway::ConfigWatch::new(move || {
       let mut paths = tokn_auth::AuthStore::discover_source_paths(&auth)?;
       paths.push(config.clone());
       Ok(paths)
-    })
+    })?;
+    Ok(watch.with_control_page(control::routes(self.config_path.clone(), self.auth_path.clone())))
   }
 
   pub(super) fn config_path(&self) -> &Path {

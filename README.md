@@ -25,6 +25,7 @@ gateway settles.
 - Profile-prefixed routes like `/{profile}/v1/chat/completions`.
 - Client API keys with per-key provider allowlists.
 - Multiple accounts per provider with active/fallback/disabled tiers.
+- [Local control page](#local-control-page) with the desktop app’s request history, routing and account controls.
 - Managed routing by model capability, provider-qualified ID, or family.
 - Relay routes for preserving upstream payloads.
 - Streaming support through the shared request pipeline.
@@ -80,6 +81,39 @@ For clients that expect `OPENAI_BASE_URL`, use:
 ```sh
 export OPENAI_BASE_URL=http://127.0.0.1:4141/v1
 ```
+
+## Local control page
+
+Open [http://127.0.0.1:4141/](http://127.0.0.1:4141/) on the gateway host
+after starting `tokn-gateway serve`. The gateway serves the
+[desktop app](apps/desktop/README.md) interface at the root of each local
+`llm_api` listener. Use the listener’s configured port if you changed the
+default. No separate UI server or Tauri installation is required.
+
+- **Live** opens first. Select a recorded request to see its conversation,
+  tools, payloads and metadata in **Investigate**. **Trends** shows usage
+  over time. In-flight worker details require the Unix frontend.
+- **Routing** and **Configuration** share a draft. Validate and save changes
+  together. The gateway watches the files and reports when a restart is needed.
+- **Accounts** groups accounts by provider. Open an account’s settings and
+  choose **Active**, **Fallback**, **Disabled** or **Use only**. The last option
+  makes that account active and moves its provider’s other active accounts to
+  fallback, even if a filter hides them. Disabled peers and other providers
+  keep their settings. Choose **Save changes** to apply across profiles.
+- Select the gateway status in the toolbar for listeners, worker status,
+  persistence and manual reload. Process start and stop, file imports and
+  environment imports stay in the desktop app. The browser supports device
+  sign-in and pasting credentials for providers that offer those methods.
+
+The control page trusts local processes on the host. It can read recorded
+requests and change gateway settings. Both ends of the connection must be
+loopback addresses, including when the API listens on `0.0.0.0`. API keys and
+model CORS rules do not grant remote control access. Keep this endpoint private
+and avoid forwarding it through a reverse proxy or tunnel.
+
+On Unix the frontend owns the page. To upgrade an existing installation,
+restart the frontend with the updated binary once. See
+[frontend lifecycle](docs/version-dispatch.md#start-and-upgrade).
 
 ## Client API Keys
 
@@ -255,8 +289,9 @@ Requests rejected before the pipeline starts are also saved as failed records,
 including their request ID, status, error, timing, URL, and redacted headers.
 Rejected request bodies are omitted.
 
-Inspect the routing decision for each recorded attempt in Desktop under
-Inspect or in the CLI. The command defaults to the 20 newest attempts for
+Inspect the routing decision for each recorded attempt in **Investigate** on the
+[local control page](#local-control-page) or in the desktop app. The CLI
+command defaults to the 20 newest attempts for
 the current UTC day. Use `--day YYYY-MM-DD` for an older live or archived day.
 
 ```sh
@@ -319,11 +354,11 @@ maintenance on older days can run alongside current request-history writes.
 
 ### Inspect request history
 
-Open **Investigate** in the [Tokn Gateway desktop app](apps/desktop/README.md) to
-browse persisted requests and sessions. The former
-`tokn-gateway inspect` command and standalone web server have been removed.
-The viewer reads existing request-day databases, `sessions.db`, and `usage.db`
-locally, including while the gateway is stopped. For an indexed pack, it opens
+Open **Investigate** on the [local control page](#local-control-page) or in the
+[Tokn Gateway desktop app](apps/desktop/README.md) to browse persisted requests
+and sessions. The desktop app can also browse history while the gateway is stopped.
+Both use the same viewer to read existing request-day databases, `sessions.db`,
+and `usage.db` locally. For an indexed pack, it opens
 the metadata snapshot as a private temporary SQLite database and seeks to the
 chunks needed for a requested body. Whole SQLite snapshots (`.db.xz` and
 `.db.zstd`) open through a private temporary database.
@@ -333,8 +368,9 @@ only from `sessions.db`; opening it does not scan request history. Session and
 node metadata load first, while message content is fetched only when a node is
 opened. Large node responses use explicit message, part, and byte bounds, and
 the viewer reports anything omitted or truncated. Database paths follow the
-selected gateway configuration. For a different workspace, launch the desktop app with `TOKN_DESKTOP_CONFIG` pointing to its
-configuration. Stored prompts and responses remain local to the app.
+selected gateway configuration. The browser uses the serving gateway’s workspace.
+For a different workspace, launch the desktop app with `TOKN_DESKTOP_CONFIG`
+pointing to its configuration.
 
 The Requests view opens on the most recent non-empty UTC day. It pages through
 large days, supports provider, status, error, and text filters, and loads stored
@@ -766,7 +802,7 @@ settings require a restart. Service-level outbound transport, request limits,
 persistence and logging settings also require a restart. A forward-proxy listener's
 `request_body_max_bytes` is request policy and can reload. A native config with
 only `forward_proxy` listeners, or with no loopback `llm_api` listener, has no
-HTTP admin endpoint. On Unix use `tokn-gateway reload` via the control socket.
+HTTP reload endpoint at `/admin/config/reload`. On Unix use `tokn-gateway reload` via the control socket.
 
 Native v2 retries are opt-in route policy. Define a bounded exponential
 backoff policy once, then reference it from each route that may retry:

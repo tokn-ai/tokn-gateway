@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { CalendarDays, Database, RefreshCw } from "lucide-react";
 import { formatBytes } from "../lib/format";
-import { api } from "../lib/tauri";
+import { api } from "../lib/api";
 import type { StorageSummary } from "../lib/types";
 import { useResource } from "../lib/useResource";
 import { RequestHistory } from "./overview/RequestHistory";

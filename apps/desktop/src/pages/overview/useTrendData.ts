@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api } from "../../lib/tauri";
+import { api } from "../../lib/api";
 import type { TrendDay } from "../../lib/types";
 import { trendBatches, type TrendRange } from "./trends";
 

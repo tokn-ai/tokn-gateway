@@ -1,6 +1,7 @@
 use anyhow::{anyhow, Result};
 
 pub mod api;
+mod control;
 mod cors;
 pub mod dispatch;
 pub mod frontend;

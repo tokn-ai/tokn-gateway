@@ -7,13 +7,15 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { api } from "./tauri";
+import { api, browser } from "./api";
+import { useGateway } from "./gateway";
 import type { ConfigDocument, ConfigEdit, GatewayRuntime } from "./types";
 
 type Operation = "reading" | "editing" | "validating" | "saving" | "applying";
 type ApplyState = "idle" | "saved" | "reloaded" | "restart_required";
 
 function useWorkspace(enabled: boolean, active: boolean) {
+  const gateway = useGateway();
   const [document, setDocument] = useState<ConfigDocument>();
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [operation, setOperation] = useState<Operation | null>(null);
@@ -161,9 +163,14 @@ function useWorkspace(enabled: boolean, active: boolean) {
     if (load_error)
       return "Refresh the configuration from disk before applying.";
     if (dirty) return "Save your drafts before applying changes.";
-    if (runtime_error) return "Gateway status is unavailable.";
+    if (runtime_error || (browser && gateway.error))
+      return "Gateway status is unavailable.";
     if (runtime === undefined) return "Checking gateway status…";
-    if (runtime === null) return "The gateway is offline.";
+    if (runtime === null) {
+      // In-process listeners can reload without a Unix frontend.
+      if (browser && gateway.data?.state === "running") return null;
+      return "The gateway is offline.";
+    }
     if (runtime.workers.length !== 1)
       return "Apply requires one serving worker.";
     const [worker] = runtime.workers;
@@ -186,6 +193,7 @@ function useWorkspace(enabled: boolean, active: boolean) {
         setDocument(await api.saveConfiguration(document.revision, edits));
         setDrafts({});
         setLoadError(null);
+        if (browser) await gateway.refresh();
         setApplyState("saved");
         setNotice("Configuration saved to disk.");
       } else {
@@ -208,6 +216,7 @@ function useWorkspace(enabled: boolean, active: boolean) {
     setNotice(null);
     try {
       setNotice(await api.applyConfiguration(document.revision));
+      if (browser) await gateway.refresh();
       setApplyState("reloaded");
     } catch (error) {
       const message = String(error);
@@ -217,6 +226,18 @@ function useWorkspace(enabled: boolean, active: boolean) {
       end();
     }
   }
+
+  // The browser receives the listener's real watch result, including
+  // automatic activation and restart-only changes made by another editor.
+  const watched = gateway.error ? undefined : gateway.data?.configuration;
+  const active_state: ApplyState =
+    watched === "restart_required"
+      ? "restart_required"
+      : watched === "current" && apply_state !== "idle"
+        ? "reloaded"
+        : watched && watched !== "current"
+          ? "saved"
+          : apply_state;
 
   return {
     document,
@@ -230,7 +251,8 @@ function useWorkspace(enabled: boolean, active: boolean) {
     loading: operation === "reading" || (!document && !load_error),
     error: error || load_error || apply_error,
     notice,
-    apply_state,
+    watched,
+    apply_state: active_state,
     can_apply,
     apply_block_reason,
     read,

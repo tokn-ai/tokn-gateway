@@ -142,9 +142,12 @@ impl Gateway {
     let coordinator = source.clone();
     let reloader = AdminReloader::new(move || coordinator.clone().reload(None));
     let reloads = Reloads::new(reloader, Some(watch));
-    let frontend = frontend
+    let mut frontend = frontend
       .with_routing_control(pool.clone())
       .with_admin_reloader(reloads.manual());
+    if let Some(page) = reloads.control_page().await {
+      frontend = frontend.with_control_page(page);
+    }
     let frontend = frontend.bind().await?;
     let listener = UnixListener::bind(&path).with_context(|| {
       format!(

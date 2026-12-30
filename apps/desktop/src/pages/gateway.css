@@ -253,3 +253,17 @@
   color: var(--ui-muted);
   font-size: 13px;
 }
+
+@media (max-width: 630px) {
+  .gateway-address {
+    max-width: none;
+    justify-content: space-between;
+    flex-wrap: wrap;
+  }
+  .gateway-lines {
+    opacity: 0.15;
+  }
+  .gateway-table table {
+    min-width: 480px;
+  }
+}

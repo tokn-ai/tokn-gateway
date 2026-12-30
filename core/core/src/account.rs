@@ -75,8 +75,7 @@ pub enum AccountTier {
   Fallback,
 }
 
-/// Effective activation state surfaced by the CLI. Derived from
-/// `(enabled, tier)`; not stored.
+/// Effective activation state derived from `(enabled, tier)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccountState {
   Active,
@@ -85,6 +84,16 @@ pub enum AccountState {
 }
 
 impl AccountConfig {
+  /// Keep the previous tier when disabling an account.
+  pub fn set_state(&mut self, state: AccountState) {
+    self.enabled = state != AccountState::Disabled;
+    match state {
+      AccountState::Active => self.tier = AccountTier::Active,
+      AccountState::Fallback => self.tier = AccountTier::Fallback,
+      AccountState::Disabled => {}
+    }
+  }
+
   /// Compute the effective activation state for display / pool decisions.
   pub fn state(&self) -> AccountState {
     if !self.enabled {

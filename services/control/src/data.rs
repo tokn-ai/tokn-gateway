@@ -1,6 +1,7 @@
 use anyhow::Result;
 use serde::Serialize;
 use std::time::Duration;
+use tokn_viewer::DbPaths;
 
 #[derive(Serialize)]
 pub struct UsageSummary {
@@ -13,10 +14,9 @@ pub struct UsageSummary {
   pub cached_tokens: u64,
 }
 
-pub fn usage() -> Result<Vec<UsageSummary>> {
-  let paths = crate::config::load()?.service().persistence().resolve_paths()?;
+pub fn usage(paths: &DbPaths) -> Result<Vec<UsageSummary>> {
   Ok(
-    tokn_viewer::trends_model_usage(&paths, Duration::from_secs(24 * 60 * 60))?
+    tokn_viewer::trends_model_usage(paths, Duration::from_secs(24 * 60 * 60))?
       .into_iter()
       .map(|row| UsageSummary {
         account: row.account,
@@ -31,7 +31,15 @@ pub fn usage() -> Result<Vec<UsageSummary>> {
   )
 }
 
-pub fn storage_summary() -> Result<tokn_viewer::StorageSummary> {
-  let paths = crate::config::load()?.service().persistence().resolve_paths()?;
-  Ok(tokn_viewer::storage_summary(&paths)?)
+pub fn recent_requests(paths: &DbPaths, active_starts_ms: &[i64]) -> Result<Vec<tokn_viewer::RecentRequest>> {
+  let now_ms: i64 = std::time::SystemTime::now()
+    .duration_since(std::time::UNIX_EPOCH)?
+    .as_millis()
+    .try_into()?;
+  Ok(tokn_viewer::requests_in_window(
+    &paths.requests_dir,
+    now_ms - tokn_gateway::progress::RECENT_WINDOW_MS,
+    now_ms,
+    active_starts_ms,
+  )?)
 }

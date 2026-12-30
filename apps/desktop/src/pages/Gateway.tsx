@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { Check, Copy, Play, RefreshCw, RotateCw, Square } from "lucide-react";
 import { ErrorMessage, PageHeading } from "../components/Feedback";
 import { GatewayPersistence } from "../components/GatewayPersistence";
-import { useGateway } from "../lib/gateway";
-import { api } from "../lib/tauri";
+import { configurationMessage, useGateway } from "../lib/gateway";
+import { api, browser } from "../lib/api";
 import { useResource } from "../lib/useResource";
 import "./gateway.css";
 
@@ -92,7 +92,8 @@ export function Gateway({ active }: { active: boolean }) {
   const external = gateway.data?.ownership === "external";
   const can_start =
     live === null && gateway.data?.ownership === "none" && !gateway.error;
-  const can_reload = !!live;
+  const local = gateway.data?.ownership === "local";
+  const can_reload = local || !!live;
   const endpoint = gateway.data?.address
     ? `http://${gateway.data.address}/v1`
     : "";
@@ -193,7 +194,10 @@ export function Gateway({ active }: { active: boolean }) {
             </span>
             {managed && <span>Managed by Tokn</span>}
             {external && <span>Started outside Tokn</span>}
-            {managed && gateway.data?.pid != null && (
+            {local && gateway.data?.version && (
+              <span>{gateway.data.version}</span>
+            )}
+            {(managed || local) && gateway.data?.pid != null && (
               <span>PID {gateway.data.pid}</span>
             )}
           </div>
@@ -209,18 +213,20 @@ export function Gateway({ active }: { active: boolean }) {
           <p role="status">
             {pending
               ? progress[pending]
-              : managed
-                ? "Stop releases only the process Tokn started. Other workers can keep serving."
-                : external || live
-                  ? "Only the process owner can stop this gateway. Reload uses the saved configuration."
-                  : can_start
-                    ? "Start the local gateway with the saved configuration."
-                    : gateway.error || runtime.error
-                      ? "Refresh to check the local process and frontend."
-                      : "Checking the local process and frontend…"}
+              : local
+                ? configurationMessage(gateway.data)
+                : managed
+                  ? "Stop releases only the process Tokn started. Other workers can keep serving."
+                  : external || live
+                    ? "Only the process owner can stop this gateway. Reload uses the saved configuration."
+                    : can_start
+                      ? "Start the local gateway with the saved configuration."
+                      : gateway.error || runtime.error
+                        ? "Refresh to check the local process and frontend."
+                        : "Checking the local process and frontend…"}
           </p>
           <div className="actions">
-            {(managed || (!external && !live)) && (
+            {!browser && (managed || (!external && !live)) && (
               <button
                 type="button"
                 className={managed ? "" : "primary"}
@@ -267,7 +273,9 @@ export function Gateway({ active }: { active: boolean }) {
             {live
               ? `Frontend listening · PID ${live.frontend_pid}`
               : live === null
-                ? "Frontend offline"
+                ? local
+                  ? "Running in process"
+                  : "Frontend offline"
                 : runtime.error
                   ? "Frontend status unavailable"
                   : "Checking frontend…"}
@@ -388,7 +396,9 @@ export function Gateway({ active }: { active: boolean }) {
             {live
               ? "The frontend is listening. No workers are registered."
               : live === null
-                ? "Workers appear when the gateway starts."
+                ? local
+                  ? "The in-process gateway serves requests without a separate worker."
+                  : "Workers appear when the gateway starts."
                 : runtime.error
                   ? "Worker status is unavailable."
                   : "Checking for workers…"}

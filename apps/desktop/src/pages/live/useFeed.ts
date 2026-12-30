@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useState } from "react";
-import { api } from "../../lib/tauri";
+import { api } from "../../lib/api";
 import type { LiveSnapshot, RecordedRequest } from "../../lib/types";
 
 interface Sample<T> {

@@ -11,7 +11,7 @@ import {
   requestOperation,
   webActionsQuery,
 } from "../lib/inspect-query";
-import { api } from "../lib/tauri";
+import { api } from "../lib/api";
 import { InspectorError, readInspector, isAbortError } from "./api";
 import {
   eventDetail,

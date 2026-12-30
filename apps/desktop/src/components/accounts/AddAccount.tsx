@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { Check, Copy, KeyRound, LoaderCircle, RefreshCw } from "lucide-react";
-import { api } from "../../lib/tauri";
+import { api, browser } from "../../lib/api";
 import { useResource } from "../../lib/useResource";
 import type {
   AccountImport,
@@ -85,17 +85,18 @@ export function AddAccount({
     setPhase("Requesting a device code…");
     let unlisten: (() => void) | undefined;
     try {
-      unlisten = await listen<LoginProgress>(
-        "account-login-progress",
-        ({ payload }) => {
-          if (payload.login_id === login_ref.current)
-            setPhase(
-              payload.phase === "saving"
-                ? "Saving account…"
-                : "Waiting for browser sign-in…",
-            );
-        },
-      );
+      if (!browser)
+        unlisten = await listen<LoginProgress>(
+          "account-login-progress",
+          ({ payload }) => {
+            if (payload.login_id === login_ref.current)
+              setPhase(
+                payload.phase === "saving"
+                  ? "Saving account…"
+                  : "Waiting for browser sign-in…",
+              );
+          },
+        );
       const next = await api.beginAccountLogin(id.trim(), provider.id);
       login_ref.current = next.login_id;
       if (!mounted.current) {

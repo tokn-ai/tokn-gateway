@@ -251,6 +251,28 @@ const starting = requestFeed(
 assert.equal(starting.in_flight, 0);
 assert.equal(requestView(starting, "active", "").rows.length, 1);
 
+// Progress delivery is best effort. A completed attempt can still look
+// active in the worker snapshot, even while another request is streaming.
+const missed = { ...idle, requests: [base] };
+const finished = { ...stored, elapsed_ms: 0, status: 200 };
+const reconciled = requestFeed(missed, [finished], now);
+assert.equal(reconciled.in_flight, 0);
+assert.equal(reconciled.tracked, 0);
+assert.equal(reconciled.rows.length, 1);
+assert.equal(reconciled.rows[0].recorded, finished);
+assert.equal(reconciled.rows[0].tone, "complete");
+assert.equal(reconciled.rows[0].elapsed_ms, 0);
+assert.equal(reconciled.speed, null);
+const mixed = requestFeed(
+  { ...idle, in_flight: 1, requests: [base, { ...base, request_id: "other" }] },
+  [{ ...finished, status: 502, failed: true }],
+  now,
+);
+assert.equal(mixed.tracked, 1);
+assert.equal(mixed.in_flight, 1);
+assert.equal(mixed.rows[0].request_id, "other");
+assert.equal(mixed.errors, 1);
+
 const completed = requestFeed(
   {
     ...snapshot,
@@ -338,6 +360,7 @@ assert.equal(long.rows.length, 1);
 assert.equal(long.rows[0].recorded, stored);
 assert.equal(long.median, null);
 assert.equal(requestFeed(idle, [stored], end).rows.length, 0);
+assert.equal(requestFeed(missed, [finished], end).rows.length, 0);
 
 // Scope the statistics as well as the list. A provider, model, HTTP failure
 // or token count alone is insufficient to identify an LLM operation.

@@ -8,20 +8,15 @@ import {
   SlidersHorizontal,
   Trash2,
 } from "lucide-react";
-import { api } from "../../lib/tauri";
+import { api } from "../../lib/api";
 import type {
-  AccountActivation,
   AccountEdit,
   AccountProbe,
   AccountSummary,
 } from "../../lib/types";
 import { ErrorMessage } from "../Feedback";
 import { AccountUsage } from "../AccountUsage";
-
-export interface AccountDraft {
-  label: string;
-  activation: AccountActivation;
-}
+import { accountDraft, hasChanges, type AccountDraft } from "./draft";
 
 const tabs = [
   { id: "settings", label: "Settings", icon: SlidersHorizontal },
@@ -49,24 +44,26 @@ const words = (value: string) => value.replaceAll("_", " ");
 
 export function AccountDetails({
   account,
+  peers,
   initial_tab,
   working,
   draft,
   message = "",
   load_error = "",
   onDraftChange,
-  onSaved,
+  onSave,
   onChecked,
   onBusyChange,
 }: {
   account: AccountSummary;
+  peers: AccountSummary[];
   initial_tab: AccountTab;
   working: boolean;
   draft: AccountDraft;
   message?: string;
   load_error?: string;
   onDraftChange: (draft: AccountDraft) => void;
-  onSaved: (edit: AccountEdit) => Promise<void>;
+  onSave: (edit: AccountEdit) => Promise<void>;
   onChecked: () => Promise<void>;
   onBusyChange: (busy: boolean) => void;
 }) {
@@ -80,10 +77,21 @@ export function AccountDetails({
   const body_ref = useRef<HTMLDivElement>(null);
   const detail_id = useId();
   const pending = working || !!busy;
-  const original_activation = account.enabled ? account.tier : "disabled";
-  const dirty =
-    draft.label.trim() !== (account.label ?? "") ||
-    draft.activation !== original_activation;
+  const active_peers = peers.filter(
+    (peer) => peer.enabled && peer.tier === "active",
+  );
+  const options = peers.length
+    ? [
+        activation_options[0],
+        {
+          id: "only",
+          label: "Use only",
+          description: `Move other active ${account.provider} accounts to fallback.`,
+        } as const,
+        ...activation_options.slice(1),
+      ]
+    : activation_options;
+  const dirty = hasChanges(account, draft);
 
   function selectTab(tab: AccountTab) {
     setActiveTab(tab);
@@ -138,25 +146,21 @@ export function AccountDetails({
         label: draft.label.trim() || null,
         activation: draft.activation,
       };
-      await api.editAccount(edit);
-      await onSaved(edit);
+      await onSave(edit);
     });
   }
 
   async function remove() {
     await run("removing", async () => {
       const edit: AccountEdit = { action: "remove", id: account.id };
-      await api.editAccount(edit);
-      await onSaved(edit);
+      await onSave(edit);
     });
   }
 
   function discard() {
     if (pending) return;
-    onDraftChange({
-      label: account.label ?? "",
-      activation: original_activation,
-    });
+    setError("");
+    onDraftChange(accountDraft(account));
   }
 
   const progress =
@@ -225,6 +229,11 @@ export function AccountDetails({
                   onChange={(event) =>
                     onDraftChange({ ...draft, label: event.target.value })
                   }
+                  onBlur={() => {
+                    const label = draft.label.trim();
+                    if (label !== draft.label)
+                      onDraftChange({ ...draft, label });
+                  }}
                 />
               </label>
               <div className="account-setting-id">
@@ -233,7 +242,7 @@ export function AccountDetails({
               </div>
               <fieldset className="account-activation-options">
                 <legend>Account activation</legend>
-                {activation_options.map((option) => (
+                {options.map((option) => (
                   <label
                     className={draft.activation === option.id ? "selected" : ""}
                     key={option.id}
@@ -241,6 +250,12 @@ export function AccountDetails({
                     <input
                       type="radio"
                       name={`${detail_id}-activation`}
+                      disabled={
+                        option.id === "only" &&
+                        account.enabled &&
+                        account.tier === "active" &&
+                        !active_peers.length
+                      }
                       aria-label={option.label}
                       aria-describedby={`${detail_id}-${option.id}`}
                       value={option.id}
@@ -257,7 +272,9 @@ export function AccountDetails({
                 ))}
               </fieldset>
               <p className="account-help">
-                Activation applies to all profiles that use this account.
+                {draft.activation === "only" && active_peers.length > 0
+                  ? `Saving moves ${active_peers.map((peer) => peer.label || peer.id).join(", ")} to fallback. Disabled accounts stay disabled.`
+                  : "Activation applies to all profiles that use this account."}
               </p>
             </fieldset>
           </section>
