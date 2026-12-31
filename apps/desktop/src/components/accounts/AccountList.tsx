@@ -1,13 +1,24 @@
-import { useId } from "react";
-import { ChevronRight, Gauge } from "lucide-react";
+import { useId, useMemo } from "react";
+import { ChevronRight, Gauge, LoaderCircle } from "lucide-react";
 import type { AccountSummary } from "../../lib/types";
+import type { RecordedUsage } from "../AccountUsage";
+import { number } from "../Feedback";
 import type { AccountTab } from "./AccountDetails";
+import {
+  quotaLines,
+  quotaWarning,
+  usageByAccount,
+  type QuotaCheck,
+} from "./usage";
 import "./AccountList.css";
 
 interface AccountListProps {
   accounts: AccountSummary[];
   total_count: number;
   draft_ids: ReadonlySet<string>;
+  usage: RecordedUsage;
+  checks: ReadonlyMap<string, QuotaCheck>;
+  checking_id?: string;
   working: boolean;
   onOpen: (id: string, tab: AccountTab) => void;
 }
@@ -33,10 +44,14 @@ export function AccountList({
   accounts,
   total_count,
   draft_ids,
+  usage,
+  checks,
+  checking_id,
   working,
   onOpen,
 }: AccountListProps) {
   const list_id = useId();
+  const totals = useMemo(() => usageByAccount(usage.data ?? []), [usage.data]);
   const groups = new Map<string, AccountSummary[]>();
   for (const account of accounts) {
     const group = groups.get(account.provider);
@@ -60,11 +75,13 @@ export function AccountList({
               {provider || "Unknown provider"}
               <span className="account-provider-count">{group.length}</span>
             </h2>
-            <span aria-hidden="true">Routing</span>
-            <span aria-hidden="true">Credentials</span>
+            <span>Routing</span>
+            <span className="account-credentials-heading">Credentials</span>
+            <span>Last 24h</span>
+            <span>Provider quota</span>
           </header>
           <ul className="account-directory-rows">
-            {group.map((account) => {
+            {group.map((account, row) => {
               const name = account.label || account.username || account.id;
               const identity =
                 account.username &&
@@ -80,6 +97,13 @@ export function AccountList({
                 account.credential_status,
               );
               const has_draft = draft_ids.has(account.id);
+              const { requests, tokens } = totals.get(account.id) ?? {
+                requests: 0,
+                tokens: 0,
+              };
+              const check = checks.get(account.id);
+              const checked_at = check?.probe?.checked_at;
+              const row_id = `${list_id}-${index}-${row}`;
               return (
                 <li key={account.id}>
                   <button
@@ -134,15 +158,67 @@ export function AccountList({
                   </button>
                   <button
                     type="button"
+                    className="account-usage-shortcut"
+                    disabled={working}
+                    aria-haspopup="dialog"
+                    aria-label={`Recorded usage for ${name}`}
+                    aria-describedby={`${row_id}-usage`}
+                    title={
+                      usage.error ||
+                      (usage.data
+                        ? `Last 24h · ${requests.toLocaleString()} requests · ${tokens.toLocaleString()} tokens`
+                        : "Loading recorded usage")
+                    }
+                    onClick={() => onOpen(account.id, "usage")}
+                  >
+                    <span className="account-mobile-heading">Last 24h</span>
+                    <span id={`${row_id}-usage`}>
+                      {usage.error ? (
+                        <span className="account-check-warning">
+                          Unavailable
+                        </span>
+                      ) : !usage.data ? (
+                        "Loading…"
+                      ) : (
+                        <>
+                          <strong>
+                            {number(requests)}{" "}
+                            {requests === 1 ? "request" : "requests"}
+                          </strong>
+                          <span>
+                            {number(tokens)} {tokens === 1 ? "token" : "tokens"}
+                          </span>
+                        </>
+                      )}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
                     className="account-quota-shortcut"
-                    title="Status & quota"
+                    title={
+                      checked_at != null
+                        ? `Status & quota · Checked ${new Date(checked_at * 1000).toLocaleString()}`
+                        : "Status & quota"
+                    }
                     disabled={working}
                     aria-haspopup="dialog"
                     aria-label={`Status & quota for ${name}`}
+                    aria-describedby={`${row_id}-quota`}
                     onClick={() => onOpen(account.id, "credentials")}
                   >
-                    <Gauge size={14} aria-hidden="true" />
-                    <span>Status &amp; quota</span>
+                    <span className="account-mobile-heading">
+                      Provider quota
+                    </span>
+                    <span
+                      id={`${row_id}-quota`}
+                      className="account-quota-lines"
+                    >
+                      <InlineQuota
+                        missing={account.credential_status === "missing"}
+                        checking={checking_id === account.id}
+                        check={check}
+                      />
+                    </span>
                   </button>
                 </li>
               );
@@ -156,5 +232,61 @@ export function AccountList({
         </footer>
       )}
     </section>
+  );
+}
+
+function InlineQuota({
+  missing,
+  checking,
+  check,
+}: {
+  missing: boolean;
+  checking: boolean;
+  check?: QuotaCheck;
+}) {
+  if (missing) return "Missing credential";
+  if (checking)
+    return (
+      <span className="account-quota-prompt">
+        <LoaderCircle
+          className="accounts-loading-icon"
+          size={14}
+          aria-hidden="true"
+        />
+        Checking…
+      </span>
+    );
+  if (!check)
+    return (
+      <span className="account-quota-prompt">
+        <Gauge size={14} aria-hidden="true" />
+        Status &amp; quota
+      </span>
+    );
+  const { probe } = check;
+  const warning = quotaWarning(check);
+  const notice = warning && (
+    <span className="account-check-warning">{warning}</span>
+  );
+  if (probe?.quota_status !== "available") return notice || "Not supported";
+  const lines = quotaLines(probe);
+  return (
+    <>
+      {notice}
+      {!lines.length && (probe.headline || probe.plan || "Not reported")}
+      {lines.map(({ label, value, percent }, index) => (
+        <span
+          className="account-quota-line"
+          data-exhausted={percent != null && percent >= 100}
+          key={index}
+        >
+          <span>{label}</span>
+          {percent != null && (
+            <progress aria-hidden="true" max={100} value={percent} />
+          )}
+          <strong>{value}</strong>
+        </span>
+      ))}
+    </>
   );
 }

@@ -4,14 +4,20 @@ import { api } from "../lib/api";
 import type { AccountSummary } from "../lib/types";
 import { useResource } from "../lib/useResource";
 
+export function useAccountUsage(enabled: boolean) {
+  return useResource(api.usage, enabled);
+}
+export type RecordedUsage = ReturnType<typeof useAccountUsage>;
+
 export function AccountUsage({
   account,
+  usage,
   disabled = false,
 }: {
   account: AccountSummary;
+  usage: RecordedUsage;
   disabled?: boolean;
 }) {
-  const usage = useResource(api.usage);
   const rows = (usage.data ?? []).filter((row) => row.account === account.id);
   return (
     <section

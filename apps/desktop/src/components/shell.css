@@ -167,6 +167,9 @@
 .control-drawer:focus {
   outline: none;
 }
+.control-drawer[data-panel="accounts"] {
+  width: min(940px, calc(100% - 60px));
+}
 .control-drawer[data-panel="configuration"] {
   width: min(980px, calc(100% - 60px));
 }

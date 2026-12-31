@@ -259,12 +259,21 @@ previous workspace and selection.
   **Use only** activates the selected account and moves the other active
   accounts for that provider to fallback. The editor lists affected accounts
   even when the directory is filtered.
-  **Status & quota** opens the Credentials tab. Check authentication and live
-  provider quota on demand, separately from recorded local usage. Add accounts in
-  a floating modal with device-code login or supported credential imports (paste, environment, file,
-  and provider-specific sources). Device login shows progress and can be cancelled.
-  Stored credentials are never returned to the frontend; pasted credentials are
-  cleared from the form when submitted. Account IDs are optional. When omitted, the app uses the provider username,
+  **Last 24h** shows the requests and tokens recorded locally for each account.
+  Select the totals to see the breakdown by model. **Refresh accounts** rereads
+  the local account list and usage.
+
+  **Refresh quotas** checks all accounts with credentials, including disabled
+  accounts and those hidden by filters. The list shows each provider's usage
+  windows, remaining allowances and Codex credits as results arrive. Select a
+  quota or **Status & quota** to see when it was checked, inspect reset times
+  or retry one account. Opening Accounts alone makes no provider requests.
+
+  **Add account** opens a dialog for device-code login or supported credential
+  imports (paste, environment, file, and provider-specific sources). Device login
+  shows progress and can be cancelled. Stored credentials stay out of the
+  frontend. The form clears pasted credentials on submission.
+  Account IDs are optional. When omitted, the app uses the provider username,
   upstream account ID, or provider name, adding a numeric suffix if needed.
   Explicit IDs must be unique.
   Changes preserve credential shards and concurrent token refreshes. If

@@ -230,6 +230,25 @@ base_url = "http://{address}/v1"
   server.await.unwrap();
 }
 
+#[test]
+fn account_probe_exposes_exact_credits_without_private_provider_data() {
+  let mut probe = AccountProbe::default();
+  probe.set_quota(tokn_auth::QuotaSnapshot {
+    credits: Some("53185.1338460000".into()),
+    provider_extra: serde_json::json!({"private": "secret-upstream-body"}),
+    ..Default::default()
+  });
+  let response = serde_json::to_value(&probe).unwrap();
+  assert_eq!(response["quota_status"], "available");
+  assert_eq!(response["credits"], "53185.1338460000");
+  assert!(response.get("provider_extra").is_none());
+  assert!(!response.to_string().contains("secret-upstream-body"));
+
+  probe.set_quota(Default::default());
+  assert_eq!(probe.quota_status, "unsupported");
+  assert!(probe.credits.is_none());
+}
+
 struct RotatingAuth {
   path: std::path::PathBuf,
   fail: bool,

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-export function useResource<T>(load: () => Promise<T>) {
+export function useResource<T>(load: () => Promise<T>, enabled = true) {
   const [data, setValue] = useState<T>();
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -11,24 +11,28 @@ export function useResource<T>(load: () => Promise<T>) {
     setError("");
     setLoading(false);
   }, []);
-  const refresh = useCallback(async () => {
-    const current = ++generation.current;
-    setLoading(true);
-    setError("");
-    try {
-      const result = await load();
-      if (current === generation.current) setValue(result);
-    } catch (error) {
-      if (current === generation.current) setError(String(error));
-    } finally {
-      if (current === generation.current) setLoading(false);
-    }
-  }, [load]);
+  const refresh = useCallback(
+    async (accept?: (value: T) => boolean) => {
+      const current = ++generation.current;
+      setLoading(true);
+      setError("");
+      try {
+        const result = await load();
+        if (current === generation.current && (!accept || accept(result)))
+          setValue(result);
+      } catch (error) {
+        if (current === generation.current) setError(String(error));
+      } finally {
+        if (current === generation.current) setLoading(false);
+      }
+    },
+    [load],
+  );
   useEffect(() => {
-    void refresh();
+    if (enabled) void refresh();
     return () => {
       generation.current++;
     };
-  }, [refresh]);
+  }, [enabled, refresh]);
   return { data, setData, error, loading, refresh };
 }

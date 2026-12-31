@@ -8,15 +8,11 @@ import {
   SlidersHorizontal,
   Trash2,
 } from "lucide-react";
-import { api } from "../../lib/api";
-import type {
-  AccountEdit,
-  AccountProbe,
-  AccountSummary,
-} from "../../lib/types";
+import type { AccountEdit, AccountSummary } from "../../lib/types";
 import { ErrorMessage } from "../Feedback";
-import { AccountUsage } from "../AccountUsage";
+import { AccountUsage, type RecordedUsage } from "../AccountUsage";
 import { accountDraft, hasChanges, type AccountDraft } from "./draft";
+import { usedPercent, type QuotaCheck } from "./usage";
 
 const tabs = [
   { id: "settings", label: "Settings", icon: SlidersHorizontal },
@@ -47,29 +43,35 @@ export function AccountDetails({
   peers,
   initial_tab,
   working,
+  usage,
+  quota,
+  checking_id,
   draft,
   message = "",
   load_error = "",
   onDraftChange,
   onSave,
-  onChecked,
+  onCheck,
   onBusyChange,
 }: {
   account: AccountSummary;
   peers: AccountSummary[];
   initial_tab: AccountTab;
   working: boolean;
+  usage: RecordedUsage;
+  quota?: QuotaCheck;
+  checking_id?: string;
   draft: AccountDraft;
   message?: string;
   load_error?: string;
   onDraftChange: (draft: AccountDraft) => void;
   onSave: (edit: AccountEdit) => Promise<void>;
-  onChecked: () => Promise<void>;
+  onCheck: (force: boolean) => Promise<void>;
   onBusyChange: (busy: boolean) => void;
 }) {
   const [active_tab, setActiveTab] = useState<AccountTab>(initial_tab);
   const [usage_loaded, setUsageLoaded] = useState(initial_tab === "usage");
-  const [probe, setProbe] = useState<AccountProbe>();
+  const probe = quota?.probe;
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [removing, setRemoving] = useState(false);
@@ -77,6 +79,7 @@ export function AccountDetails({
   const body_ref = useRef<HTMLDivElement>(null);
   const detail_id = useId();
   const pending = working || !!busy;
+  const store_busy = pending || checking_id != null;
   const active_peers = peers.filter(
     (peer) => peer.enabled && peer.tier === "active",
   );
@@ -131,10 +134,7 @@ export function AccountDetails({
   }
 
   async function check(force: boolean) {
-    await run(force ? "refreshing" : "checking", async () => {
-      setProbe(await api.probeAccount(account.id, force));
-      await onChecked();
-    });
+    await run(force ? "refreshing" : "checking", () => onCheck(force));
   }
 
   async function save() {
@@ -309,7 +309,7 @@ export function AccountDetails({
                   </button>
                   <button
                     className="danger"
-                    disabled={pending}
+                    disabled={store_busy}
                     onClick={() => void remove()}
                   >
                     {busy === "removing" ? "Removing…" : "Remove account"}
@@ -361,14 +361,16 @@ export function AccountDetails({
             <div className="account-inline-actions">
               <button
                 className="primary"
-                disabled={pending}
+                disabled={store_busy || account.credential_status === "missing"}
                 onClick={() => void check(false)}
               >
                 <ShieldCheck size={15} />
-                {busy === "checking" ? "Checking…" : "Check status & quota"}
+                {busy === "checking" || (checking_id === account.id && !busy)
+                  ? "Checking…"
+                  : "Check status & quota"}
               </button>
               {account.can_refresh && (
-                <button disabled={pending} onClick={() => void check(true)}>
+                <button disabled={store_busy} onClick={() => void check(true)}>
                   <RefreshCw size={15} />
                   {busy === "refreshing"
                     ? "Refreshing…"
@@ -377,6 +379,7 @@ export function AccountDetails({
               )}
             </div>
           </section>
+          {quota?.error && <ErrorMessage error={quota.error} />}
           {probe && (
             <section
               className="account-detail-section account-quota"
@@ -409,8 +412,10 @@ export function AccountDetails({
                 </p>
               ) : (
                 <>
-                  {probe.headline && (
-                    <p className="account-quota-headline">{probe.headline}</p>
+                  {(probe.headline || probe.credits != null) && (
+                    <p className="account-quota-headline">
+                      {probe.headline || `Credits · ${probe.credits}`}
+                    </p>
                   )}
                   <div className="account-quota-grid">
                     {probe.metered && (
@@ -418,43 +423,38 @@ export function AccountDetails({
                         <span className="account-quota-label">
                           {probe.metered.label}
                         </span>
-                        <strong>
-                          {probe.metered.remaining.toLocaleString()}{" "}
-                          <small>remaining</small>
-                        </strong>
                         {probe.metered.entitlement != null ? (
                           <>
-                            <span className="account-help">
-                              of {probe.metered.entitlement.toLocaleString()}{" "}
-                              allowance
-                            </span>
+                            <strong>
+                              {probe.metered.remaining.toLocaleString()}{" "}
+                              <small>remaining</small>
+                            </strong>
                             {probe.metered.entitlement > 0 && (
-                              <progress
-                                aria-label={`${probe.metered.label} remaining`}
-                                max={100}
-                                value={percent(
-                                  (probe.metered.remaining /
-                                    probe.metered.entitlement) *
-                                    100,
-                                )}
-                              />
+                              <>
+                                <span className="account-help">
+                                  of{" "}
+                                  {probe.metered.entitlement.toLocaleString()}{" "}
+                                  allowance
+                                </span>
+                                <progress
+                                  aria-label={`${probe.metered.label} remaining`}
+                                  max={100}
+                                  value={percent(
+                                    (probe.metered.remaining /
+                                      probe.metered.entitlement) *
+                                      100,
+                                  )}
+                                />
+                              </>
                             )}
                           </>
                         ) : (
-                          <span className="account-help">
-                            Unlimited allowance
-                          </span>
+                          <strong>Unlimited</strong>
                         )}
                       </div>
                     )}
                     {probe.secondary.map((bucket, index) => {
-                      const used_percent =
-                        bucket.percent_used ??
-                        (bucket.total != null &&
-                        bucket.total > 0 &&
-                        bucket.used != null
-                          ? (bucket.used / bucket.total) * 100
-                          : undefined);
+                      const used_percent = usedPercent(bucket);
                       const remaining_percent =
                         used_percent != null
                           ? 100 - percent(used_percent)
@@ -484,16 +484,18 @@ export function AccountDetails({
                           {used_percent != null && (
                             <span className="account-help">
                               {used_percent.toFixed(1)}% used
-                              {bucket.total != null
+                              {bucket.total != null && bucket.total > 0
                                 ? ` of ${bucket.total.toLocaleString()}`
                                 : ""}
                             </span>
                           )}
-                          {used_percent == null && bucket.total != null && (
-                            <span className="account-help">
-                              {bucket.total.toLocaleString()} allowance
-                            </span>
-                          )}
+                          {used_percent == null &&
+                            bucket.total != null &&
+                            bucket.total > 0 && (
+                              <span className="account-help">
+                                {bucket.total.toLocaleString()} allowance
+                              </span>
+                            )}
                           {remaining_percent != null && (
                             <progress
                               aria-label={`${bucket.label} remaining`}
@@ -528,7 +530,7 @@ export function AccountDetails({
           hidden={active_tab !== "usage"}
         >
           {usage_loaded && (
-            <AccountUsage account={account} disabled={pending} />
+            <AccountUsage account={account} usage={usage} disabled={pending} />
           )}
         </div>
       </div>
@@ -539,9 +541,11 @@ export function AccountDetails({
         >
           {pending
             ? progress
-            : dirty
-              ? "Unsaved settings"
-              : "All settings saved"}
+            : checking_id != null
+              ? "Refreshing quotas…"
+              : dirty
+                ? "Unsaved settings"
+                : "All settings saved"}
         </span>
         <div className="account-inline-actions">
           <button disabled={pending || !dirty} onClick={discard}>
@@ -549,7 +553,7 @@ export function AccountDetails({
           </button>
           <button
             className="primary"
-            disabled={pending || !dirty}
+            disabled={store_busy || !dirty}
             onClick={() => void save()}
           >
             <Check size={15} />

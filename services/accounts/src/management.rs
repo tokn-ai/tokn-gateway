@@ -323,10 +323,33 @@ pub struct AccountProbe {
   pub quota_status: String,
   pub plan: Option<String>,
   pub headline: Option<String>,
+  pub credits: Option<String>,
   pub reset_date: Option<String>,
   pub metered: Option<MeteredBucket>,
   pub secondary: Vec<UsageBucket>,
   pub message: Option<String>,
+}
+
+impl AccountProbe {
+  fn set_quota(&mut self, quota: tokn_auth::QuotaSnapshot) {
+    self.quota_status = if quota.plan.is_none()
+      && quota.headline.is_none()
+      && quota.credits.is_none()
+      && quota.metered.is_none()
+      && quota.secondary.is_empty()
+    {
+      "unsupported"
+    } else {
+      "available"
+    }
+    .into();
+    self.plan = quota.plan;
+    self.headline = quota.headline;
+    self.credits = quota.credits;
+    self.reset_date = quota.reset_date;
+    self.metered = quota.metered;
+    self.secondary = quota.secondary;
+  }
 }
 
 /// Hold the cooperative lock through refresh, and save rotation *before* probing
@@ -397,20 +420,7 @@ async fn probe_locked(
     }
   }
   match tokio::time::timeout(auth.quota_timeout(), auth.probe_quota(&client, &account)).await {
-    Ok(Ok(quota)) => {
-      result.quota_status =
-        if quota.plan.is_none() && quota.headline.is_none() && quota.metered.is_none() && quota.secondary.is_empty() {
-          "unsupported"
-        } else {
-          "available"
-        }
-        .into();
-      result.plan = quota.plan;
-      result.headline = quota.headline;
-      result.reset_date = quota.reset_date;
-      result.metered = quota.metered;
-      result.secondary = quota.secondary;
-    }
+    Ok(Ok(quota)) => result.set_quota(quota),
     Ok(Err(tokn_auth::AuthError::Unsupported(_))) => result.quota_status = "unsupported".into(),
     _ => {
       result.message = Some("Provider quota is currently unavailable. Local usage is still available.".into());
