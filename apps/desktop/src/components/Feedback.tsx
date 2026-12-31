@@ -17,7 +17,7 @@ export function PageHeading({
   children,
 }: {
   title: string;
-  description?: string;
+  description?: React.ReactNode;
   children?: React.ReactNode;
 }) {
   return (

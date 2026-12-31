@@ -594,6 +594,7 @@ export interface AccountProbe {
   quota_status: string;
   plan: string | null;
   headline: string | null;
+  credits: string | null;
   reset_date: string | null;
   metered: { label: string; remaining: number; entitlement?: number } | null;
   secondary: {

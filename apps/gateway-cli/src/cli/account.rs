@@ -14,7 +14,7 @@ mod picker;
 
 #[derive(Subcommand, Debug)]
 pub enum AccountCmd {
-  /// List configured accounts (grouped by provider, sorted by tier)
+  /// List configured accounts by provider and tier, with live quota and credits when available
   List(ListArgs),
   /// Remove an account by id
   Remove { id: String },
@@ -385,6 +385,9 @@ fn render_account(a: &Account, q: &QuotaResult) {
 fn render_snapshot(snap: &tokn_auth::QuotaSnapshot) {
   if let Some(plan) = &snap.plan {
     println!("  plan        : {plan}");
+  }
+  if let Some(credits) = &snap.credits {
+    println!("  credits     : {credits}");
   }
   let reset = snap
     .reset_date

@@ -73,6 +73,29 @@
   padding-inline: 9px;
 }
 
+.accounts-page .page-heading {
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.account-check-warning {
+  color: var(--ui-warning);
+}
+
+.accounts-page .page-description [role="status"] {
+  white-space: nowrap;
+}
+
+@media (max-width: 360px) {
+  .accounts-page .page-heading .actions {
+    gap: 6px;
+  }
+
+  .accounts-page .page-heading button {
+    padding-inline: 8px;
+  }
+}
+
 .accounts-draft-note {
   display: flex;
   align-items: center;
@@ -131,8 +154,11 @@
 }
 
 .accounts-loading-icon {
-  margin-bottom: 10px;
   animation: accounts-spin 1s linear infinite;
+}
+
+.accounts-empty .accounts-loading-icon {
+  margin-bottom: 10px;
 }
 
 @keyframes accounts-spin {
@@ -512,7 +538,8 @@
   letter-spacing: 0;
 }
 
-.account-quota-bucket progress {
+.account-quota-bucket progress,
+.account-quota-line progress {
   width: 100%;
   height: 6px;
   margin: 3px 0;
@@ -524,12 +551,14 @@
   accent-color: var(--ui-accent);
 }
 
-.account-quota-bucket progress::-webkit-progress-bar {
+.account-quota-bucket progress::-webkit-progress-bar,
+.account-quota-line progress::-webkit-progress-bar {
   border-radius: 5px;
   background: var(--ui-border);
 }
 
-.account-quota-bucket progress::-webkit-progress-value {
+.account-quota-bucket progress::-webkit-progress-value,
+.account-quota-line progress::-webkit-progress-value {
   border-radius: 5px;
   background: var(--ui-accent);
 }

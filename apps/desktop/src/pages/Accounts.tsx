@@ -2,6 +2,7 @@ import { createPortal } from "react-dom";
 import { useEffect, useRef, useState } from "react";
 import {
   ChevronDown,
+  Gauge,
   LoaderCircle,
   Plus,
   RefreshCw,
@@ -18,8 +19,11 @@ import type {
 } from "../lib/types";
 import { ErrorMessage, PageHeading } from "../components/Feedback";
 import { Modal } from "../components/Modal";
+import { useAccountUsage } from "../components/AccountUsage";
 import { AccountList } from "../components/accounts/AccountList";
 import { AddAccount } from "../components/accounts/AddAccount";
+import { useAccountQuotas } from "../components/accounts/useAccountQuotas";
+import { quotaWarning } from "../components/accounts/usage";
 import {
   AccountDetails,
   type AccountTab,
@@ -96,6 +100,16 @@ export function Accounts({
         .includes(search.trim().toLowerCase()),
   );
   const account = all_accounts.find((item) => item.id === selected?.id);
+  const usage = useAccountUsage(
+    Boolean((active || account) && all_accounts.length),
+  );
+  const quotas = useAccountQuotas(accounts.data, () =>
+    // Pick up any token rotation once per batch. A quota check must not
+    // silently rebase open drafts onto someone else's settings changes.
+    accounts.refresh((next) => next.revision === accounts.revision),
+  );
+  const { checks, progress } = quotas;
+  const issues = [...checks.values()].filter(quotaWarning).length;
   const draft_ids = new Set(
     all_accounts
       .filter((item) => hasChanges(item, drafts.get(item.id)))
@@ -110,10 +124,10 @@ export function Accounts({
   useEffect(() => {
     // A CLI switch may have happened while this drawer was closed. Preserve
     // the revision underlying any unsaved edits, so stale writes still fail.
-    if (active && !was_active.current && !draft_count && !selected)
+    if (active && !was_active.current && !draft_count && !selected && !progress)
       void accounts.refresh();
     was_active.current = active;
-  }, [active, draft_count, selected, accounts.refresh]);
+  }, [active, draft_count, selected, progress, accounts.refresh]);
 
   function updateDraft(account: AccountSummary, draft: AccountDraft) {
     const changes = draftChanges(account, draft);
@@ -168,27 +182,65 @@ export function Accounts({
       <PageHeading
         title="Accounts"
         description={
-          all_accounts.length
-            ? `${all_accounts.length} ${all_accounts.length === 1 ? "account" : "accounts"} · ${providers.length} ${providers.length === 1 ? "provider" : "providers"}`
-            : undefined
+          all_accounts.length ? (
+            <>
+              {all_accounts.length}{" "}
+              {all_accounts.length === 1 ? "account" : "accounts"} ·{" "}
+              {providers.length}{" "}
+              {providers.length === 1 ? "provider" : "providers"}
+              <span role="status">
+                {progress
+                  ? ` · Checking ${progress.position} of ${progress.total}`
+                  : checks.size > 0 && ` · ${checks.size} checked`}
+                {!progress && issues > 0 && (
+                  <span className="account-check-warning">
+                    {" "}
+                    · {issues} {issues === 1 ? "issue" : "issues"}
+                  </span>
+                )}
+              </span>
+            </>
+          ) : undefined
         }
       >
         <div className="actions">
           <button
             type="button"
             className="accounts-refresh"
-            disabled={accounts.loading || working}
-            onClick={() => void accounts.refresh()}
+            disabled={accounts.loading || working || !!progress}
+            onClick={() => {
+              void accounts.refresh();
+              if (all_accounts.length) void usage.refresh();
+            }}
             aria-label="Refresh accounts"
-            title="Refresh accounts"
+            title="Refresh accounts and recorded usage"
           >
             <RefreshCw size={15} aria-hidden="true" />
           </button>
+          {all_accounts.length > 0 && (
+            <button
+              type="button"
+              disabled={accounts.loading || working || !quotas.canRefresh}
+              title="Check provider quotas for all accounts with credentials, including filtered accounts"
+              onClick={() => void quotas.refresh()}
+            >
+              {progress ? (
+                <LoaderCircle
+                  className="accounts-loading-icon"
+                  size={15}
+                  aria-hidden="true"
+                />
+              ) : (
+                <Gauge size={15} aria-hidden="true" />
+              )}
+              Refresh quotas
+            </button>
+          )}
           {!empty && (
             <button
               type="button"
               className="primary"
-              disabled={working}
+              disabled={working || !!progress}
               onClick={() => setAdding(true)}
             >
               <Plus size={16} aria-hidden="true" />
@@ -314,6 +366,9 @@ export function Accounts({
           accounts={visible}
           total_count={all_accounts.length}
           draft_ids={draft_ids}
+          usage={usage}
+          checks={checks}
+          checking_id={progress?.id}
           working={working}
           onOpen={open}
         />
@@ -339,12 +394,15 @@ export function Accounts({
                   other.provider === account.provider,
               )}
               working={working}
+              usage={usage}
+              quota={checks.get(account.id)}
+              checking_id={progress?.id}
               message={message}
               load_error={accounts.error}
               draft={accountDraft(account, drafts.get(account.id))}
               onDraftChange={(draft) => updateDraft(account, draft)}
               onSave={save}
-              onChecked={accounts.refresh}
+              onCheck={(force) => quotas.check(account, force)}
               onBusyChange={setWorking}
             />
           </Modal>,

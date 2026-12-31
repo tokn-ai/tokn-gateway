@@ -9,6 +9,7 @@
 
 use reqwest::{Client, Url};
 use serde::Deserialize;
+use serde_json::Value;
 use tokn_auth::{AuthError, QuotaSnapshot, Result, UsageBucket};
 use tokn_core::account::AccountConfig;
 use tokn_core::upstream_url::{CanonicalUpstreamUrl, CleartextHttpPolicy};
@@ -74,7 +75,7 @@ pub(crate) async fn fetch(client: &Client, account: &AccountConfig) -> Result<Qu
       "codex usage request failed (HTTP {status})"
     )));
   }
-  let raw: serde_json::Value = response
+  let raw: Value = response
     .json()
     .await
     .map_err(|error| AuthError::Decode(format!("codex usage: {error}")))?;
@@ -100,20 +101,42 @@ pub(crate) async fn fetch(client: &Client, account: &AccountConfig) -> Result<Qu
       append_windows(&mut secondary, rate_limit, Some(label))?;
     }
   }
-  let headline = secondary.first().map(|bucket| {
+  let credits = credit_balance(&raw["credits"]);
+  let usage_summary = secondary.first().map(|bucket| {
     format!(
       "{}: {:.1}% used",
       bucket.label,
       bucket.percent_used.expect("Codex reports percentage usage")
     )
   });
+  let headline = match (usage_summary, credits.as_deref()) {
+    (Some(summary), Some(balance)) => Some(format!("{summary} · credits: {balance}")),
+    (None, Some(balance)) => Some(format!("credits: {balance}")),
+    (summary, None) => summary,
+  };
   Ok(QuotaSnapshot {
     plan: Some(usage.plan_type),
     headline,
+    credits,
     secondary,
     provider_extra: raw,
     ..QuotaSnapshot::default()
   })
+}
+
+// Credits are independent of the percentage windows. Preserve the reported
+// decimal precision, and let an unreadable balance fall back to availability.
+fn credit_balance(credits: &Value) -> Option<String> {
+  if credits["unlimited"] == true {
+    return Some("unlimited".into());
+  }
+  match &credits["balance"] {
+    Value::String(value) if value.trim().parse::<f64>().is_ok_and(f64::is_finite) => Some(value.trim().into()),
+    Value::Number(value) => Some(value.to_string()),
+    _ => credits["has_credits"]
+      .as_bool()
+      .map(|available| if available { "available" } else { "none" }.into()),
+  }
 }
 
 fn append_windows(buckets: &mut Vec<UsageBucket>, rate_limit: RateLimit, prefix: Option<&str>) -> Result<()> {
@@ -212,6 +235,40 @@ mod tests {
     Client::builder().no_proxy().build().unwrap()
   }
 
+  #[test]
+  fn credits_preserve_balances_and_distinguish_unreported_availability() {
+    for (credits, expected) in [
+      (json!({"balance": " 1234.5000 "}), Some("1234.5000")),
+      (json!({"balance": "0.00", "has_credits": false}), Some("0.00")),
+      (json!({"balance": 0.25}), Some("0.25")),
+      (json!({"balance": 0, "unlimited": true}), Some("unlimited")),
+      (json!({"balance": null, "has_credits": true}), Some("available")),
+      (json!({"has_credits": false}), Some("none")),
+      (json!({"balance": "invalid", "has_credits": true}), Some("available")),
+      (json!({"balance": "NaN"}), None),
+      (json!({"balance": "5\ninvalid"}), None),
+      (json!({"unlimited": false}), None),
+      (json!(null), None),
+    ] {
+      assert_eq!(credit_balance(&credits).as_deref(), expected, "{credits}");
+    }
+  }
+
+  #[tokio::test]
+  async fn credits_are_visible_without_usage_windows() {
+    let server = server(MockResponse::json(json!({
+      "plan_type": "pro",
+      "credits": {"unlimited": true, "has_credits": true, "balance": null}
+    })))
+    .await;
+    let quota = fetch(&client(), &account(&server.url("/backend-api/codex")))
+      .await
+      .unwrap();
+    assert_eq!(quota.credits.as_deref(), Some("unlimited"));
+    assert_eq!(quota.headline.as_deref(), Some("credits: unlimited"));
+    assert!(quota.secondary.is_empty());
+  }
+
   #[tokio::test]
   async fn fetches_usage_windows_with_account_auth_and_independent_resets() {
     let server = server(MockResponse::json(json!({
@@ -240,7 +297,8 @@ mod tests {
       .unwrap();
 
     assert_eq!(quota.plan.as_deref(), Some("plus"));
-    assert_eq!(quota.headline.as_deref(), Some("5h usage: 24.0% used"));
+    assert_eq!(quota.credits.as_deref(), Some("none"));
+    assert_eq!(quota.headline.as_deref(), Some("5h usage: 24.0% used · credits: none"));
     assert!(quota.metered.is_none());
     assert_eq!(quota.secondary.len(), 2);
     let primary = &quota.secondary[0];
@@ -276,6 +334,7 @@ mod tests {
         .unwrap();
       assert_eq!(quota.plan.as_deref(), Some("pro"));
       assert!(quota.secondary.is_empty());
+      assert!(quota.credits.is_none());
       assert!(quota.headline.is_none());
       assert!(quota.metered.is_none());
     }

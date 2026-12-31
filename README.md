@@ -448,10 +448,13 @@ tokn-gateway account switch --all --provider codex
 
 For Codex OAuth accounts, `account refresh` forces a token exchange and saves
 rotated credentials. `account list` reports live usage percentages and reset
-times for the available quota windows. `account status` includes a compact
-usage summary. Both refresh expired access tokens before checking usage.
-Both accept `--provider ID` to filter accounts and `--no-quota` to skip
-network requests.
+times for each quota window. `account status` shows a compact summary.
+Both commands show the Codex credit balance when reported. If Codex only
+reports availability, the credits field shows `available`, `none`, or
+`unlimited`. If Codex omits credit information, the field stays hidden.
+
+The commands refresh expired access tokens before checking usage. Use
+`--provider ID` to filter accounts or `--no-quota` to skip network requests.
 
 Non-interactive imports support `env`, `string`, `file`, `stdin`, and
 provider-specific sources:
