@@ -158,6 +158,7 @@ impl ProviderAuth for ZaiAuth {
     Ok(QuotaSnapshot {
       plan: raw.level.clone(),
       headline,
+      credits: None,
       reset_date: None,
       metered: None,
       secondary,

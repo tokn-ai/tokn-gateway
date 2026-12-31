@@ -236,8 +236,8 @@ pub struct VerifyOutcome {
 }
 
 /// Provider-agnostic snapshot of remote quota / plan state, returned by
-/// [`ProviderAuth::probe_quota`]. Renderers (CLI status) interpret the
-/// `provider_extra` blob for provider-specific detail.
+/// [`ProviderAuth::probe_quota`]. Providers prepare the display fields so
+/// renderers can leave `provider_extra` private.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct QuotaSnapshot {
   /// Human-readable plan name (e.g. `"copilot_pro"`, `"GLM Coding Plan"`).
@@ -247,6 +247,9 @@ pub struct QuotaSnapshot {
   /// Used by `account status`; `account list` prefers `metered` for richer formatting.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub headline: Option<String>,
+  /// Remaining credits as a decimal balance or an availability label.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub credits: Option<String>,
   /// ISO-8601 reset date if the upstream advertises one.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub reset_date: Option<String>,

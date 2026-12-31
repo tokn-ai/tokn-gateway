@@ -219,6 +219,7 @@ impl ProviderAuth for CopilotAuth {
     Ok(QuotaSnapshot {
       plan: info.copilot_plan.clone(),
       headline,
+      credits: None,
       reset_date: info.quota_reset_date.clone(),
       metered,
       secondary: Vec::new(),
